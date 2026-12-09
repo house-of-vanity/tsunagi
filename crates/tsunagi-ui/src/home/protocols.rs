@@ -52,11 +52,12 @@ pub(super) fn draw_protocols(
                     false,
                 )
                 .show_header(ui, |ui| {
-                    let mut checked = all;
-                    let checkbox =
-                        egui::Checkbox::new(&mut checked, egui::RichText::new(group).strong())
-                            .indeterminate(enabled != 0 && !all);
-                    if ui.add_enabled(!agent.busy(), checkbox).changed() {
+                    let state = (all || enabled == 0).then_some(all);
+                    if ui
+                        .add_enabled_ui(!agent.busy(), |ui| super::toggle_link(ui, group, state))
+                        .inner
+                        .clicked()
+                    {
                         set_members(&mut selected, &members, !all);
                     }
                     ui.weak(format!("{enabled}/{}", members.len()));
@@ -67,15 +68,15 @@ pub(super) fn draw_protocols(
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.;
                                 let position = selected.iter().position(|n| n == &p.name);
-                                let mut enabled = position.is_some();
+                                let enabled = position.is_some();
                                 if ui
-                                    .add_enabled(
-                                        !agent.busy(),
-                                        egui::Checkbox::new(&mut enabled, &p.label),
-                                    )
-                                    .changed()
+                                    .add_enabled_ui(!agent.busy(), |ui| {
+                                        super::toggle_link(ui, &p.label, Some(enabled))
+                                    })
+                                    .inner
+                                    .clicked()
                                 {
-                                    set_members(&mut selected, &[p], enabled);
+                                    set_members(&mut selected, &[p], !enabled);
                                 }
                                 widgets::info(ui, &p.summary);
                                 if let Some(i) = position {
@@ -97,7 +98,7 @@ pub(super) fn draw_protocols(
                                     ] {
                                         let r = ui.add_enabled(
                                             next.is_some() && !agent.busy(),
-                                            egui::Button::new(glyph).small().frame(false),
+                                            egui::Link::new(glyph),
                                         );
                                         if widgets::hint(r, help).clicked()
                                             && let Some(j) = next

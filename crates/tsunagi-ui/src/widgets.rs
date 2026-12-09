@@ -53,7 +53,7 @@ pub fn hint(response: Response, description: &str) -> Response {
 
 /// A compact help button. Tapping reveals the same detail as desktop hover.
 pub(crate) fn info(ui: &mut Ui, description: &str) {
-    let r = ui.add(egui::Button::new(egui::RichText::new(icon::INFO).weak()).frame(false));
+    let r = ui.link(icon::INFO);
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, description));
     if r.clicked() && ui.ctx().os() == egui::os::OperatingSystem::Android {
         let until = ui.input(|i| i.time) + 2.5;

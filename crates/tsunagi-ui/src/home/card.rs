@@ -1,5 +1,5 @@
-//! The one-line network summary and the exit clients alongside its metadata.
-use super::{draw_metadata, exit, format, widgets};
+//! The one-line network summary and traffic chart with its exit clients.
+use super::{exit, format, widgets};
 use crate::stats::{Series, Unit};
 use egui::{
     Align, Align2, Color32, FontId, Layout, Rect, Sense, TextStyle, Ui, UiBuilder, pos2, vec2,
@@ -91,7 +91,7 @@ pub(super) fn header(
     let title_font = FontId::new(font.size + 4., egui::FontFamily::Name("Bold".into()));
     let strong = ui.visuals().strong_text_color();
     let title = painter.layout_no_wrap(net.name.clone(), title_font.clone(), strong);
-    let mut spare = right - left - title.size().x.min(64.);
+    let mut spare = right - left - title.size().x.min(rect.width() * 0.55);
     const GAP: f32 = 8.;
     let mut reserve = |text| {
         let galley = painter.layout_no_wrap(text, font.clone(), ink);
@@ -102,17 +102,19 @@ pub(super) fn header(
         spare -= width;
         Some(galley)
     };
-    // Reserve the address first. Peer counts grow as sessions reconnect.
+    // Expanded cards already show the local address and full traffic history.
     let address = net.overlay.as_ref().and_then(|o| o.address.as_deref());
-    let ip = address.and_then(|s| reserve(s.to_owned()));
     let peers = reserve(format!("{} {online}/{known}", icon::DEVICES));
+    let ip = address
+        .filter(|_| !open)
+        .and_then(|s| reserve(s.to_owned()));
     let clients = if users > 0 {
         reserve(format!("{} {users}", icon::SIGN_IN))
     } else {
         None
     };
     let width = (rect.width() * 0.15).min(64.).min(spare - GAP);
-    if width >= 26. {
+    if !open && width >= 26. {
         let plot = Rect::from_center_size(pos2(right - width / 2., center), vec2(width, 14.));
         format::mini_traffic(&painter, plot, series, unit, quiet, net.active);
         right = plot.left() - GAP;
@@ -143,6 +145,12 @@ pub(super) fn header(
             format::rate(series.rate(unit), unit)
         ));
     }
+    response.context_menu(|ui| {
+        if ui.link("Copy network name").clicked() {
+            ui.ctx().copy_text(net.name.clone());
+            ui.close_menu();
+        }
+    });
     widgets::hint(
         response.on_hover_cursor(egui::CursorIcon::PointingHand),
         &hint,
@@ -153,36 +161,14 @@ fn user_count(count: usize) -> String {
     format!("{count} exit user{}", if count == 1 { "" } else { "s" })
 }
 
-pub(super) fn metadata(ui: &mut Ui, net: &NetworkReport, own_id: &str) {
-    let right = ui.max_rect().right();
-    let top = ui.next_widget_position();
-    let width = ui.available_width();
-    let metadata_width = if ui.ctx().os() == egui::os::OperatingSystem::Android {
-        (width * 0.43).min(140.)
-    } else {
-        (width * 0.46).min(158.)
-    };
-    // Keep identical geometry with zero, one or many exit users. The scroll pane
-    // is bounded by the metadata the card already drew.
-    let left = ui
-        .scope_builder(
-            UiBuilder::new()
-                .max_rect(Rect::from_min_size(
-                    top,
-                    vec2(metadata_width, ui.available_height()),
-                ))
-                .layout(Layout::top_down(Align::Min)),
-            |ui| {
-                ui.set_max_width(metadata_width);
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                draw_metadata(ui, net, own_id);
-            },
-        )
-        .response
-        .rect;
+pub(super) fn traffic(ui: &mut Ui, net: &NetworkReport, series: Option<&Series>, unit: Unit) {
     if !net.exit.offering {
+        format::sparkline(ui, series, unit, 32.);
         return;
     }
+    // Reserve room for two exit users even before the first one connects.
+    let row = ui.text_style_height(&TextStyle::Body).ceil() + 1.;
+    let height = TextStyle::Body.resolve(ui.style()).size + 10. + 2. * row;
     let mut users: Vec<_> = net
         .peers
         .iter()
@@ -197,18 +183,21 @@ pub(super) fn metadata(ui: &mut Ui, net: &NetworkReport, own_id: &str) {
         })
         .collect();
     if users.is_empty() {
+        format::sparkline(ui, series, unit, height);
         return;
     }
     users.sort_unstable();
-    // The roster is a small block attached to the metadata, even on a wide window.
-    let x = top.x + metadata_width + 6.;
-    let rect = Rect::from_min_max(
-        pos2(x, left.top()),
-        pos2(right.min(x + 142.), left.bottom()),
+    let (band, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let mut rect = band;
+    rect.min.x = band.right() - (band.width() * 0.53).min(154.);
+    let mut chart = band;
+    chart.max.x = (rect.left() - 6.).max(band.left());
+    let mut plot = ui.new_child(
+        UiBuilder::new()
+            .max_rect(chart)
+            .layout(Layout::top_down(Align::Min)),
     );
-    if rect.width() < 34. {
-        return;
-    }
+    format::sparkline(&mut plot, series, unit, height);
     let mut pane = ui.new_child(
         UiBuilder::new()
             .id_salt("exit users")

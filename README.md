@@ -187,10 +187,11 @@ tsng protocols home none                # control plane only
 Exact network names, full ids and unique id prefixes work here. The choice is
 local to this device, saved per network and applied immediately; an offline
 change applies on the next start. In the tray or on Android, click the network
-name to expand its card. Open **Data transports** to toggle a family or expand it to select individual
-transports. Checking a partial or unchecked family enables every member. The
+name to expand its card. The header shows online and known device counts. Select a network ID, subnet or device address to copy it. The network header’s context menu can copy the full name.
+Open **Data transports** to toggle a family or expand it to select individual
+transports. Selecting a partially enabled or disabled family enables every member. The
 number beside an enabled transport is its priority across all groups. The arrow
-buttons change it. Hover or tap the information icon for protocol details. **Show devices** lists peers and their reported
+links change it. Hover or tap the information icon for protocol details. **Devices** lists peers and their reported
 Tsunagi versions. On Android, tap a device to see its version and traffic.
 
 Select a peer’s speedometer in **Devices** to measure download and upload
@@ -240,7 +241,7 @@ tsng network forget-node home 10.13.37.143
 
 Networks accept exact names, full ids or unique id prefixes; nodes accept those
 id selectors, exact hostnames or overlay IPv4 addresses. Ambiguous selectors
-change nothing. Start the network first if it is stopped. In **Show devices**,
+change nothing. Start the network first if it is stopped. In **Devices**,
 click **Forget** beside an offline node and confirm its identity.
 
 Every member has the same cleanup right. The signed cleanup frees the observed

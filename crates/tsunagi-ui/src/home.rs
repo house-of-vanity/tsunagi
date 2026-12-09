@@ -14,8 +14,6 @@ use tsunagi::ipc::{NetworkReport, StatusReport};
 use zeroize::{Zeroize, Zeroizing};
 
 const BAD: egui::Color32 = egui::Color32::from_rgb(0xd0, 0x4a, 0x3c);
-/// A neutral, not-garish red for the Leave button.
-const LEAVE_RED: egui::Color32 = egui::Color32::from_rgb(0xa8, 0x3a, 0x3a);
 
 /// Join form fields.
 #[derive(Default)]
@@ -245,70 +243,96 @@ pub fn draw_network_details(
     report: &StatusReport,
     offer_exit: bool,
 ) {
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .button(format!("{} Copy secret", icon::COPY))
-            .on_hover_text("Copy this network's secret to the clipboard")
-            .clicked()
-        {
-            agent.send(Command::CopySecret {
-                network_id: network.network_id.clone(),
-            });
-        }
-        if ui.button("Show devices").clicked() {
-            state.open_devices.insert(network.network_id.clone());
-        }
-        if widgets::hint(
-            ui.button(format!("{} VIP", icon::NETWORK)),
-            "Manage virtual IP services",
-        )
-        .clicked()
-        {
-            state
-                .vip_windows
-                .entry(network.network_id.clone())
-                .or_default();
-        }
-    });
-    ui.separator();
+    let ink = ui
+        .visuals()
+        .hyperlink_color
+        .lerp_to_gamma(ui.visuals().text_color(), 0.4);
+    ui.visuals_mut().hyperlink_color = ink;
+    if detail_row(
+        ui,
+        "Copy secret",
+        "Copy this network's secret to the clipboard",
+        |ui| {
+            widgets::network_id(ui);
+            format::copy_field(ui, &format::short(&network.network_id), &network.network_id);
+        },
+    ) {
+        agent.send(Command::CopySecret {
+            network_id: network.network_id.clone(),
+        });
+    }
+    if detail_row(ui, "VIP", "Manage virtual IP services", |ui| {
+        widgets::range(ui);
+        address_field(ui, network.range.as_deref());
+    }) {
+        state
+            .vip_windows
+            .entry(network.network_id.clone())
+            .or_default();
+    }
+    if detail_row(ui, "Devices", "Show devices on this network", |ui| {
+        widgets::device_address(ui);
+        address_field(
+            ui,
+            network.overlay.as_ref().and_then(|o| o.address.as_deref()),
+        );
+    }) {
+        state.open_devices.insert(network.network_id.clone());
+    }
     agent.ai_card(ui, &network.network_id, &report.endpoint_id);
-    card::metadata(ui, network, &report.endpoint_id);
     draw_protocols(ui, agent, network, &report.available_protocols);
-    format::sparkline(ui, traffic.network(&network.network_id), state.unit, 34.0);
+    card::traffic(
+        ui,
+        network,
+        traffic.network(&network.network_id),
+        state.unit,
+    );
     network_settings(ui, agent, network, offer_exit)
 }
 
-fn draw_metadata(ui: &mut egui::Ui, network: &NetworkReport, own_id: &str) {
-    egui::Grid::new(ui.id().with("metadata"))
-        .num_columns(2)
-        .min_col_width(0.)
-        .max_col_width(ui.available_width())
-        .spacing([3.0, 3.0])
-        .show(ui, |ui| {
-            widgets::field(ui, icon::TAG, "", "Network name");
-            format::copy_field(ui, &network.name, &network.name);
-            ui.end_row();
-            widgets::network_id(ui);
-            format::copy_field(ui, &format::short(&network.network_id), &network.network_id);
-            ui.end_row();
-            if let Some(range) = &network.range {
-                widgets::range(ui);
-                format::copy_field(ui, range, range);
-                ui.end_row();
-            }
-            if let Some(address) = network.overlay.as_ref().and_then(|o| o.address.as_ref()) {
-                widgets::device_address(ui);
-                format::copy_field(ui, address, address);
-                ui.end_row();
-            }
-            widgets::field(ui, icon::DEVICES, "", "Online and known peers");
-            ui.label(format!(
-                "{} online · {} known",
-                devices::online_count(network, own_id),
-                devices::known_count(network, own_id)
-            ));
-            ui.end_row();
+fn detail_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    hint: &str,
+    field: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    let mut clicked = false;
+    widgets::menu_row(ui, |ui| {
+        clicked = widgets::hint(ui.link(label), hint).clicked();
+        widgets::row_start(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 3.;
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            field(ui);
         });
+    });
+    clicked
+}
+
+fn address_field(ui: &mut egui::Ui, value: Option<&str>) {
+    if let Some(value) = value {
+        format::copy_field(ui, value, value);
+    } else {
+        ui.weak("—");
+    }
+}
+
+/// Keep state readable in monochrome and expose it to keyboard and screen-reader users.
+fn toggle_link(ui: &mut egui::Ui, label: &str, state: Option<bool>) -> egui::Response {
+    let glyph = match state {
+        Some(true) => icon::CHECK,
+        Some(false) => icon::CIRCLE,
+        None => icon::MINUS,
+    };
+    let mut link = ui.link(format!("{glyph} {label}"));
+    link.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Checkbox, link.enabled(), label);
+        info.selected = state;
+        info
+    });
+    if link.clicked() {
+        link.mark_changed();
+    }
+    link
 }
 
 fn network_settings(
@@ -330,45 +354,40 @@ fn network_settings(
         }
     }
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = ui.spacing().item_spacing.x.min(4.);
         if !network.active && !network.range_conflicts.is_empty() {
-            if ui.button("Switch to this network").clicked() {
+            if ui.link("Switch to this network").clicked() {
                 agent.send(Command::SetActive {
                     network_id: network.network_id.clone(),
                     active: true,
                 });
             }
-            if network.auto_start && ui.button("Keep stopped").clicked() {
+            if network.auto_start && ui.link("Keep stopped").clicked() {
                 agent.send(Command::SetActive {
                     network_id: network.network_id.clone(),
                     active: false,
                 });
             }
-        } else {
-            let mut active = network.active;
-            if ui.checkbox(&mut active, "active").changed() {
+        } else if widgets::hint(toggle_link(ui, "Active", Some(network.active)), "Start or stop this network").clicked() {
                 agent.send(Command::SetActive {
                     network_id: network.network_id.clone(),
-                    active,
+                    active: !network.active,
                 });
-            }
         }
-        let mut broadcast = network.broadcast;
-        if ui.checkbox(&mut broadcast, "broadcast").changed() {
+        if widgets::hint(toggle_link(ui, "Broadcast", Some(network.broadcast)), "Toggle broadcast on this network").clicked() {
             agent.send(Command::SetBroadcast {
                 network_id: network.network_id.clone(),
-                enabled: broadcast,
+                enabled: !network.broadcast,
             });
         }
         if offer_exit {
-            let mut offering = network.exit.offering;
-            if ui
-                .checkbox(&mut offering, "exit node")
-                .on_hover_text("Let members send all their internet traffic through this device, which can see it.")
-                .changed()
+            let offering = network.exit.offering;
+            if widgets::hint(toggle_link(ui, "Exit node", Some(offering)),
+                "Let members send all their internet traffic through this device, which can see it.").clicked()
             {
                 agent.send(Command::SetExitOffer {
                     network_id: network.network_id.clone(),
-                    enabled: offering,
+                    enabled: !offering,
                 });
             }
             #[cfg(target_os = "macos")]
@@ -376,7 +395,7 @@ fn network_settings(
                 && network.exit.offer_rules.as_ref().is_some_and(|rules| {
                     !rules.ok && tsunagi::overlay::hostrules::macos_exit_needs_authorization(&rules.detail)
                 })
-                && ui.add_enabled(!agent.busy(), egui::Button::new("Authorize…"))
+                && ui.add_enabled(!agent.busy(), egui::Link::new("Authorize…"))
                     .on_hover_text("Allow this network to share the Mac’s internet connection")
                     .clicked()
             {
@@ -386,9 +405,10 @@ fn network_settings(
                 });
             }
         }
-        let leave = egui::Button::new(egui::RichText::new("Leave").color(egui::Color32::WHITE))
-            .fill(LEAVE_RED);
-        if ui.add(leave).clicked() {
+        let ink = ui.visuals().error_fg_color.lerp_to_gamma(ui.visuals().text_color(), 0.25);
+        let width = ui.painter().layout_no_wrap("Leave".into(), egui::TextStyle::Body.resolve(ui.style()), ink).size().x;
+        ui.add_space((ui.available_size_before_wrap().x - width).floor().max(0.));
+        if widgets::hint(ui.link(egui::RichText::new("Leave").color(ink)), "Leave this network").clicked() {
             agent.send(Command::Leave {
                 network_id: network.network_id.clone(),
             });
@@ -408,9 +428,7 @@ fn draw_selected_exit(ui: &mut egui::Ui, network: &NetworkReport, via: &str, sta
             ui.label(egui::RichText::new(icon::SIGN_OUT).color(color));
             ui.label(format!("Exit via {name}"));
         } else {
-            let button = ui.add(
-                egui::Button::new(egui::RichText::new(icon::SIGN_OUT).color(color)).frame(false),
-            );
+            let button = ui.link(egui::RichText::new(icon::SIGN_OUT).color(color));
             let clicked = widgets::hint(button, "Stop using this exit node").clicked();
             if widgets::hint(
                 ui.link(format!("Exit via {name}")),

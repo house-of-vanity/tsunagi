@@ -132,63 +132,58 @@ impl AiUi {
                 state.starting = None;
             }
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.;
-            ui.strong("Network AI");
-            if let Some(view) = &state.view {
-                ui.small(format!(
-                    "{} endpoints · {} models",
-                    view.rows.len(),
-                    view.rows.iter().map(|r| r.models.len()).sum::<usize>()
-                ))
-                .on_hover_text("Published endpoints / loaded models");
-            }
-            if ui.small_button("Endpoints…").clicked() {
-                state.open = true;
-                state.filter = None;
-                if state.error.is_some() {
-                    state.refresh = None;
-                    state.error = None;
-                }
-            }
-            if let Some(action) = launch::control(ui, &state.webui, state.view.is_some()).1 {
-                state.launch_error = None;
-                let result = match action {
-                    launch::Action::Start => webui::start(owner, id),
-                    launch::Action::Restart => webui::restart(owner, id),
-                    launch::Action::Stop => {
-                        state.stopping = true;
-                        let (owner, id) = (owner.to_owned(), id.to_owned());
-                        let nets = Arc::clone(&self.nets);
-                        let ctx = ui.ctx().clone();
-                        self.runtime.spawn(async move {
-                            let result = webui::stop(&owner, &id).await;
-                            let mut nets = nets.lock().unwrap_or_else(|e| e.into_inner());
-                            let state = nets.entry(id).or_default();
-                            state.stopping = false;
-                            state.status_checked = None;
-                            state.launch_error = result.err();
-                            ctx.request_repaint();
-                        });
-                        Ok(())
-                    }
-                };
-                match result {
-                    Ok(()) => {
-                        state.starting = (action != launch::Action::Stop).then(Instant::now);
-                        state.webui = match action {
-                            launch::Action::Start => Status::Starting,
-                            launch::Action::Restart => Status::Restarting,
-                            launch::Action::Stop => Status::Stopping,
-                        }
-                    }
-                    Err(e) => {
-                        state.launch_error = Some(e.clone());
-                        state.webui = Status::Failed(e);
-                    }
-                }
-            }
+        let counts = state.view.as_ref().map(|view| {
+            (
+                view.rows.len(),
+                view.rows.iter().map(|r| r.models.len()).sum(),
+            )
         });
+        let (browse, action) = launch::row(ui, &state.webui, counts);
+        if browse {
+            state.open = true;
+            state.filter = None;
+            if state.error.is_some() {
+                state.refresh = None;
+                state.error = None;
+            }
+        }
+        if let Some(action) = action {
+            state.launch_error = None;
+            let result = match action {
+                launch::Action::Start => webui::start(owner, id),
+                launch::Action::Restart => webui::restart(owner, id),
+                launch::Action::Stop => {
+                    state.stopping = true;
+                    let (owner, id) = (owner.to_owned(), id.to_owned());
+                    let nets = Arc::clone(&self.nets);
+                    let ctx = ui.ctx().clone();
+                    self.runtime.spawn(async move {
+                        let result = webui::stop(&owner, &id).await;
+                        let mut nets = nets.lock().unwrap_or_else(|e| e.into_inner());
+                        let state = nets.entry(id).or_default();
+                        state.stopping = false;
+                        state.status_checked = None;
+                        state.launch_error = result.err();
+                        ctx.request_repaint();
+                    });
+                    Ok(())
+                }
+            };
+            match result {
+                Ok(()) => {
+                    state.starting = (action != launch::Action::Stop).then(Instant::now);
+                    state.webui = match action {
+                        launch::Action::Start => Status::Starting,
+                        launch::Action::Restart => Status::Restarting,
+                        launch::Action::Stop => Status::Stopping,
+                    }
+                }
+                Err(e) => {
+                    state.launch_error = Some(e.clone());
+                    state.webui = Status::Failed(e);
+                }
+            }
+        }
         if let Some(e) = state.launch_error.as_ref().or(match &state.webui {
             Status::Failed(e) => Some(e),
             _ => None,

@@ -551,6 +551,94 @@ fn collapsed_vpn_keeps_its_address_as_peers_reconnect() {
 }
 
 #[test]
+fn expanded_demo_tile_uses_both_edges_and_keeps_each_value_on_one_line() {
+    let net = NetworkReport {
+        name: "ai-relay-demo".into(),
+        network_id: "7ebchugqlesu-test".into(),
+        range: Some("10.249.2.0/24".into()),
+        active: true,
+        overlay: Some(OverlayReport {
+            address: Some("10.249.2.30".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for width in [245., 288., 360., 600.] {
+        let ctx = Context::default();
+        ctx.set_fonts(crate::app_fonts());
+        let mut state = home::UiState::default();
+        let mut draw = |time, events| {
+            frame(&ctx, egui::vec2(width, 500.), time, events, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    home::draw_network(
+                        ui,
+                        &ReadOnly,
+                        &mut state,
+                        &Traffic::default(),
+                        &net,
+                        &Default::default(),
+                        true,
+                    );
+                    assert!(ui.min_rect().right() <= width);
+                });
+            })
+        };
+        let closed = draw(0., vec![]);
+        let at = label(&closed, &net.name).unwrap().center();
+        draw(0.1, vec![Event::PointerMoved(at), press(at, true)]);
+        draw(0.2, vec![press(at, false)]);
+        let open = draw(0.3, vec![]);
+        let titles: Vec<_> = open
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == net.name => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(titles.len(), 1);
+        assert!(!titles[0].galley.elided);
+        if width >= 288. {
+            assert!(
+                (label(&open, &format!("{} Active", icon::CHECK))
+                    .unwrap()
+                    .center()
+                    .y
+                    - label(&open, "Leave").unwrap().center().y)
+                    .abs()
+                    < 3.
+            );
+        }
+        for (value, action) in [
+            ("7ebchugqlesu…", "Copy secret"),
+            ("10.249.2.0/24", "VIP"),
+            ("10.249.2.30", "Devices"),
+        ] {
+            let field = label(&open, value).unwrap();
+            let action = label(&open, action).unwrap();
+            assert!((field.center().y - action.center().y).abs() < 3.);
+            assert!(field.right() < action.left() && action.center().x > width * 0.6);
+            assert!(!open.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+                if r.fill != egui::Color32::TRANSPARENT && r.rect.contains(action.center()) && r.rect.height() < 30.)),
+                "action text has a button background");
+        }
+        let id = label(&open, "7ebchugqlesu…").unwrap().center();
+        draw(0.4, vec![Event::PointerMoved(id), press(id, true)]);
+        let copied = draw(0.5, vec![press(id, false)]);
+        assert!(copied.platform_output.commands.iter().any(
+            |cmd| matches!(cmd, egui::OutputCommand::CopyText(value) if value == &net.network_id)
+        ));
+        let devices = label(&copied, "Devices").unwrap().center();
+        draw(
+            0.6,
+            vec![Event::PointerMoved(devices), press(devices, true)],
+        );
+        draw(0.7, vec![press(devices, false)]);
+        assert!(state.open_devices.contains(&net.network_id));
+    }
+}
+
+#[test]
 fn exit_users_scroll_a_row_inside_the_existing_card_and_disappear_on_deselection() {
     for (width, os) in [
         (288., egui::os::OperatingSystem::Windows),
@@ -622,11 +710,9 @@ fn exit_users_scroll_a_row_inside_the_existing_card_and_disappear_on_deselection
             icon::LAPTOP
         };
         for (glyph, value) in [
-            (icon::TAG, "office"),
             (icon::HASH, "lab"),
             (icon::TREE_STRUCTURE, "10.2.3.0/24"),
             (address_icon, "10.2.3.4"),
-            (icon::DEVICES, "12 online · 12 known"),
         ] {
             let marker = label(&empty, glyph).unwrap();
             let cell = empty
@@ -658,12 +744,10 @@ fn exit_users_scroll_a_row_inside_the_existing_card_and_disappear_on_deselection
         assert!((h - baseline).abs() < 1.);
         let first = label(&many, "peer-00").unwrap();
         let heading = label(&many, "12 exit users").unwrap();
-        if os == egui::os::OperatingSystem::Android {
-            assert!(
-                heading.left() <= 168.,
-                "mobile roster belongs close to the metadata"
-            );
-        }
+        assert!(
+            heading.left() > width * 0.4,
+            "exit users sit beside the traffic chart"
+        );
         assert!(
             (first.left() - heading.left()).abs() < 3.,
             "roster names align with the heading"
@@ -770,7 +854,7 @@ fn protocol_groups_toggle_in_one_command_and_fit_on_a_phone() {
     draw(0.2, vec![Event::PointerMoved(at), press(at, true)]);
     draw(0.3, vec![press(at, false)]);
     let out = draw(0.4, vec![]);
-    let group = label(&out, "Shoes").unwrap();
+    let group = label(&out, &format!("{} Shoes", icon::MINUS)).unwrap();
     for (step, expected) in [
         vec!["tcp-tls", "ss2022", "vless-xhttp"],
         vec!["tcp-tls"],
@@ -788,12 +872,17 @@ fn protocol_groups_toggle_in_one_command_and_fit_on_a_phone() {
         *selected.borrow_mut() = received[0].clone();
         draw(t + 0.2, vec![]);
     }
-    // The disclosure arrow is before the checkbox and label. Expanding keeps the selection.
-    let at = egui::pos2(group.left() - 37., group.center().y);
+    // The disclosure arrow is immediately before the independent state link.
+    let at = egui::pos2(group.left() - 14., group.center().y);
     draw(5., vec![Event::PointerMoved(at), press(at, true)]);
     draw(5.1, vec![press(at, false)]);
     let out = draw(5.2, vec![]);
-    assert!(label(&out, "Shadowsocks 2022").unwrap().right() < 320.);
+    assert!(
+        label(&out, &format!("{} Shadowsocks 2022", icon::CHECK))
+            .unwrap()
+            .right()
+            < 320.
+    );
     assert!(label(&out, "Details for VLESS + XHTTP").is_none());
     let info = label(&out, icon::INFO).unwrap().center();
     draw(5.3, vec![Event::PointerMoved(info), press(info, true)]);

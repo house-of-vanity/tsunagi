@@ -7,13 +7,8 @@ pub(super) enum Action {
     Restart,
     Stop,
 }
-/// All states occupy the longest label's footprint, including on a wrapping row.
-pub(super) fn control(
-    ui: &mut egui::Ui,
-    status: &Status,
-    enabled: bool,
-) -> (egui::Response, Option<Action>) {
-    let style = egui::TextStyle::Button.resolve(ui.style());
+fn control_size(ui: &egui::Ui) -> egui::Vec2 {
+    let style = egui::TextStyle::Body.resolve(ui.style());
     let width = ui
         .painter()
         .layout_no_wrap("Start Open WebUI".into(), style, ui.visuals().text_color())
@@ -28,16 +23,72 @@ pub(super) fn control(
     let link_width = ui
         .painter()
         .layout_no_wrap(
-            link_label.clone(),
+            link_label,
             egui::TextStyle::Body.resolve(ui.style()),
             ui.visuals().hyperlink_color,
         )
         .size()
         .x;
-    let size = egui::vec2(
+    egui::vec2(
         (width + 2. * ui.spacing().button_padding.x).max(link_width + 40.),
         height,
-    );
+    )
+}
+
+/// Keep catalog and server actions on opposite edges. Very narrow views wrap.
+pub(super) fn row(
+    ui: &mut egui::Ui,
+    status: &Status,
+    counts: Option<(usize, usize)>,
+) -> (bool, Option<Action>) {
+    let size = control_size(ui);
+    ui.horizontal_wrapped(|ui| {
+        let catalog = ui.link("AI endpoints");
+        let summary = counts.map(|(endpoints, models)| {
+            let endpoint_label = if endpoints == 1 {
+                "endpoint"
+            } else {
+                "endpoints"
+            };
+            let model_label = if models == 1 { "model" } else { "models" };
+            format!("{endpoints} {endpoint_label} · {models} {model_label}")
+        });
+        let catalog = catalog.on_hover_text(
+            summary
+                .as_deref()
+                .unwrap_or("Browse this network’s AI endpoints"),
+        );
+        if let Some(summary) = summary {
+            let font = egui::TextStyle::Small.resolve(ui.style());
+            let width = ui
+                .painter()
+                .layout_no_wrap(summary.clone(), font, ui.visuals().weak_text_color())
+                .size()
+                .x;
+            if ui.available_size_before_wrap().x >= width + ui.spacing().item_spacing.x + size.x {
+                ui.small(summary);
+            }
+        }
+        let gap = (ui.available_size_before_wrap().x - size.x).floor();
+        if gap > 0. {
+            ui.add_space(gap);
+        }
+        (
+            catalog.clicked(),
+            control(ui, status, counts.is_some(), size).1,
+        )
+    })
+    .inner
+}
+
+/// All states occupy the longest label's footprint, including on a wrapping row.
+fn control(
+    ui: &mut egui::Ui,
+    status: &Status,
+    enabled: bool,
+    size: egui::Vec2,
+) -> (egui::Response, Option<Action>) {
+    let link_label = format!("{} Open WebUI", egui_phosphor::regular::LINK);
     let (rect, slot) = ui.allocate_exact_size(size, egui::Sense::hover());
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
         egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
@@ -54,28 +105,27 @@ pub(super) fn control(
             right.min.x = rect.right() - 18.;
             let stop = child.put(
                 right,
-                egui::Button::new(
+                egui::Link::new(
                     egui::RichText::new(egui_phosphor::regular::X)
                         .color(egui::Color32::from_rgb(180, 110, 82)),
-                )
-                .small()
-                .frame(false),
+                ),
             );
             stop.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Stop Open WebUI")
+                egui::WidgetInfo::labeled(egui::WidgetType::Link, true, "Stop Open WebUI")
             });
             if stop.on_hover_text("Stop and unload Open WebUI").clicked() {
                 return (slot, Some(Action::Stop));
             }
             right.max.x = right.min.x - 2.;
             right.min.x = left.max.x + 2.;
-            child
-                .put(
-                    right,
-                    egui::Button::new(egui_phosphor::regular::ARROW_CLOCKWISE)
-                        .small()
-                        .frame(false),
-                )
+            let restart = child.put(
+                right,
+                egui::Link::new(egui_phosphor::regular::ARROW_CLOCKWISE),
+            );
+            restart.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Link, true, "Restart Open WebUI")
+            });
+            restart
                 .on_hover_text("Restart Open WebUI")
                 .clicked()
                 .then_some(Action::Restart)
@@ -83,7 +133,7 @@ pub(super) fn control(
         Status::Starting | Status::PreparingRuntime | Status::Restarting | Status::Stopping => {
             let response = child.add_enabled(
                 false,
-                egui::Button::new(if matches!(status, Status::Stopping) {
+                egui::Label::new(if matches!(status, Status::Stopping) {
                     "Stopping…"
                 } else if matches!(status, Status::Restarting) {
                     "Restarting…"
@@ -110,8 +160,13 @@ pub(super) fn control(
             } else {
                 "Retry"
             };
-            child
-                .add_enabled(enabled, egui::Button::new(label))
+            let mut action = child.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            action
+                .add_enabled(enabled, egui::Link::new(label))
                 .clicked()
                 .then_some(Action::Start)
         }
@@ -147,17 +202,10 @@ mod tests {
                     },
                     |ctx| {
                         egui::CentralPanel::default().show(ctx, |ui| {
-                            let slot = ui
-                                .horizontal_wrapped(|ui| {
-                                    ui.strong("Network AI");
-                                    ui.small("2 endpoints · 3 models");
-                                    let _ = ui.small_button("Endpoints…");
-                                    let (slot, start) = control(ui, &status, true);
-                                    assert!(start.is_none());
-                                    slot.rect
-                                })
-                                .inner;
-                            let geometry = (slot, ui.label("Next row").rect.top());
+                            let top = ui.next_widget_position().y;
+                            assert_eq!(row(ui, &status, Some((2, 3))), (false, None));
+                            let geometry = ui.label("Next row").rect.top() - top;
+                            assert!(geometry < 30., "AI controls wrapped at {width} points");
                             if let Some(first) = reference {
                                 assert_eq!(geometry, first);
                             } else {
@@ -186,7 +234,7 @@ mod tests {
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         ui.horizontal(|ui| {
-                            let (response, start) = control(ui, status, true);
+                            let (response, start) = control(ui, status, true, control_size(ui));
                             slot = response.rect;
                             launch = start;
                         });

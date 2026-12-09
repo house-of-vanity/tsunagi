@@ -1,6 +1,6 @@
 # AI endpoints
 
-Open a network card in the tray and select **Endpoints…**. The **Network endpoints** tab lists published endpoints by device. Selecting an endpoint shows its models. In a narrow window the list becomes a selector above the details.
+Open a network card in the tray and select **AI endpoints**. Hover over the link for the endpoint and model counts. The **Network endpoints** tab lists published endpoints by device. Selecting an endpoint shows its models. In a narrow window the list becomes a selector above the details.
 
 **Test** sends a short request to the selected model. Its row shows the result, time to first text and measured tokens per second. Hover over the result for details. **Refresh models** reads the provider's current list. **Copy URL** copies the full API URL for this endpoint.
 
@@ -10,7 +10,7 @@ The copied URL already ends in `/v1`. Append `/models` to list the original mode
 
 ## Open WebUI
 
-Click **Start Open WebUI** on the network card. A spinner appears in the button. Hover over **Starting…** to see whether Tsunagi is preparing the runtime or waiting for the local server. The **Open WebUI** link takes the same space when ready. Click it to open the browser. Startup errors have a **Retry** action. Browsing models, running a test and using the gateway are independent of this process.
+Click **Start Open WebUI** on the network card. A spinner appears beside the startup status. Hover over **Starting…** to see whether Tsunagi is preparing the runtime or waiting for the local server. The **Open WebUI** link takes the same space when ready. Click it to open the browser. Startup errors have a **Retry** action. Browsing models, running a test and using the gateway are independent of this process.
 
 Each running network has its own loopback port and chat data, scoped to the agent identity and local OS user. On Windows the distributed tray executable carries Open WebUI 0.14.0 and portable Python. First use extracts the runtime into local application data. On Linux and macOS, set `TSUNAGI_WEBUI_PYTHON` to the absolute path of a Python environment containing Open WebUI 0.14.0. The process inherits the local tray user's OS permissions and sandbox. The interface-listing tool reads the machine running the chat. Setting `TSUNAGI_AI_HEALTH_URL` to an HTTP(S) loopback URL also exposes a local curl health check for that service.
 

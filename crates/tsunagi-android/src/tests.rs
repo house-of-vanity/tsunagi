@@ -745,7 +745,7 @@ async fn network_cards_start_closed_and_keep_exit_traffic_visible_when_folded() 
     let closed = frame(vec![]);
     let titles = positions(&closed, name.as_str());
     assert_eq!(titles.len(), 2);
-    assert!(positions(&closed, "Show devices").is_empty());
+    assert!(positions(&closed, "Devices").is_empty());
     use egui_phosphor::regular::{ARROW_DOWN, ARROW_UP};
     let font = egui::TextStyle::Body.resolve(&ctx.style());
     for icon in [ARROW_UP, ARROW_DOWN] {
@@ -773,23 +773,22 @@ async fn network_cards_start_closed_and_keep_exit_traffic_visible_when_folded() 
         frame(vec![])
     };
     let opened = click(titles[0]);
-    assert_eq!(positions(&opened, "Show devices").len(), 1);
+    assert_eq!(positions(&opened, "Devices").len(), 1);
     assert!(positions(&opened, "Exit node…").is_empty());
     use egui_phosphor::regular as icon;
-    let vip = format!("{} VIP", icon::NETWORK);
     let y = |label: &str| positions(&opened, label)[0].y;
     assert!((0.0..=26.0).contains(&(y(icon::DESKTOP_TOWER) - y(icon::FINGERPRINT))));
     assert!((0.0..=26.0).contains(&(y(icon::TREE_STRUCTURE) - y(icon::HASH))));
-    let address_row = y(icon::DEVICE_MOBILE);
-    assert!(
-        positions(&opened, icon::DEVICES)
-            .iter()
-            .any(|p| (0.0..=26.0).contains(&(p.y - address_row)))
-    );
-    assert!((y(&vip) - y("Show devices")).abs() < 2.0);
-    assert!((y(&vip) - y(&format!("{} Copy secret", egui_phosphor::regular::COPY))).abs() < 2.0);
+    for (field, action) in [
+        (icon::HASH, "Copy secret"),
+        (icon::TREE_STRUCTURE, "VIP"),
+        (icon::DEVICE_MOBILE, "Devices"),
+    ] {
+        assert!((y(field) - y(action)).abs() < 3.);
+        assert!(positions(&opened, field)[0].x < positions(&opened, action)[0].x);
+    }
     let folded = click(positions(&opened, name.as_str())[0]);
-    assert!(positions(&folded, "Show devices").is_empty());
+    assert!(positions(&folded, "Devices").is_empty());
     assert_eq!(positions(&folded, "Exit via gateway").len(), 1);
     let fab = positions(&folded, icon::SIGN_OUT)
         .into_iter()
@@ -964,7 +963,7 @@ fn rotating_the_phone_keeps_the_selected_network_and_unsaved_vip_draft() {
     };
     click("lab");
     size.set(egui::vec2(800., 360.));
-    let live = click(&format!("{} VIP", egui_phosphor::regular::NETWORK));
+    let live = click("VIP");
     for label in ["Overview", "Configuration", "web.lab", "node:8080"] {
         let p = position(&live, label);
         assert!(
