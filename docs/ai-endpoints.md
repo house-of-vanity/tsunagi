@@ -18,6 +18,10 @@ The Codex adapter runs a worker under the OS account that added it in the tray. 
 
 Switching profiles keeps a started WebUI server and its URL alive while a profile has this network enabled. Its models become reachable again when the network is active. The circular arrow beside **Open WebUI** restarts that network's server, keeps its chat data and reuses the port when available.
 
+The brown × beside the circular arrow stops that network’s Python server and frees its port. Its chat data stays on disk. Closing the management window leaves a server started from the tray running. **Quit** in the tray menu shuts down all servers owned by that tray. Use `tsunagi-tray --open` to launch the tray with its management window visible. A standalone `--window` owns its own servers and unloads them on exit.
+
+The desktop tray starts its Python worker directly. The runtime resolver supplies the interpreter and package directory. The same launcher handles the network configuration, readiness probe, streaming and shutdown on each desktop. Windows contains the worker and its children in a kill-on-close Job Object. On Linux and macOS the worker watches a private pipe from the tray and terminates its process group if the owner exits. The agent can run on a host without Python.
+
 ## Transport and compatibility
 
 The control announcement carries endpoint IDs, names and adapter badges. The publisher keeps its HTTP URL, provider key and executable configuration local. Inference uses its own QUIC connection and authenticates membership in the selected network before admitting a call. Withdrawal blocks new requests.

@@ -4,18 +4,30 @@ import hmac
 import json
 import os
 import re
+import runpy
 import site
 import socket
 import sys
 import secrets
+import threading
 from importlib.metadata import version
 from pathlib import Path
 from urllib.parse import urlsplit
 
 packages, state, gateway, preferred_port = sys.argv[1:]
-nonce = sys.stdin.buffer.read(65).decode("ascii")
-if len(nonce) != 64:
-    raise RuntimeError("Missing Tsunagi startup credential")
+stopping = threading.Event()
+server = None
+
+
+def stop_server():
+    stopping.set()
+    if server is not None:
+        server.should_exit = True
+
+
+# Isolated Python deliberately excludes the script directory from sys.path.
+watch_owner = runpy.run_path(str(Path(__file__).with_name("owner_pipe.py")))["watch_owner"]
+nonce = watch_owner(stop_server)
 if packages:
     site.addsitedir(packages)
 if version("open-webui") != "0.14.0":
@@ -201,5 +213,7 @@ app.mount("/tsunagi/tools", tools)
 app.mount("/", webui)
 app.router.lifespan_context = lambda _: webui.router.lifespan_context(webui)
 (state / "port").write_text(str(port), encoding="ascii")
-uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, loop="none" if os.name == "nt" else "asyncio",
-                              access_log=False, log_level="warning")).run(sockets=[listener])
+server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, loop="none" if os.name == "nt" else "asyncio",
+                                       access_log=False, log_level="warning"))
+if not stopping.is_set():
+    server.run(sockets=[listener])

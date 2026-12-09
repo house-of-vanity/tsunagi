@@ -110,7 +110,8 @@ Below the profile list, choose **My devices → Invite**. On the other
 device select **Enter code** and paste the code, or scan the QR with the
 Android camera. Both devices must be on the same Tsunagi network or known
 from an earlier pairing. **Show QR** opens a large desktop window. The
-five-minute code works once. Select **Review** on the invitation, then **Join group**.
+five-minute code works once. The circular arrow beside its countdown cancels it early.
+Select **Review** on the invitation, then **Join group**.
 After acceptance, all paired devices share one list of profiles, signing keys
 and network join credentials. Matching names include the original hostname,
 with a short profile ID if hostnames also match. Create a profile from any device. To delete one everywhere,

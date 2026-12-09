@@ -5,6 +5,7 @@ use eframe::egui;
 pub(super) enum Action {
     Start,
     Restart,
+    Stop,
 }
 /// All states occupy the longest label's footprint, including on a wrapping row.
 pub(super) fn control(
@@ -23,7 +24,20 @@ pub(super) fn control(
         .interact_size
         .y
         .max(ui.text_style_height(&egui::TextStyle::Button));
-    let size = egui::vec2(width + 2. * ui.spacing().button_padding.x, height);
+    let link_label = format!("{} Open WebUI", egui_phosphor::regular::LINK);
+    let link_width = ui
+        .painter()
+        .layout_no_wrap(
+            link_label.clone(),
+            egui::TextStyle::Body.resolve(ui.style()),
+            ui.visuals().hyperlink_color,
+        )
+        .size()
+        .x;
+    let size = egui::vec2(
+        (width + 2. * ui.spacing().button_padding.x).max(link_width + 40.),
+        height,
+    );
     let (rect, slot) = ui.allocate_exact_size(size, egui::Sense::hover());
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
         egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
@@ -31,15 +45,29 @@ pub(super) fn control(
     let start = match status {
         Status::Ready(url) => {
             let mut left = rect;
-            left.max.x -= 20.;
+            left.max.x -= 40.;
             let mut link = child.new_child(egui::UiBuilder::new().max_rect(left).layout(
                 egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
             ));
-            link.add(egui::Hyperlink::from_label_and_url(
-                format!("{} Open WebUI", egui_phosphor::regular::LINK),
-                url,
-            ));
+            link.add(egui::Hyperlink::from_label_and_url(link_label, url));
             let mut right = rect;
+            right.min.x = rect.right() - 18.;
+            let stop = child.put(
+                right,
+                egui::Button::new(
+                    egui::RichText::new(egui_phosphor::regular::X)
+                        .color(egui::Color32::from_rgb(180, 110, 82)),
+                )
+                .small()
+                .frame(false),
+            );
+            stop.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Stop Open WebUI")
+            });
+            if stop.on_hover_text("Stop and unload Open WebUI").clicked() {
+                return (slot, Some(Action::Stop));
+            }
+            right.max.x = right.min.x - 2.;
             right.min.x = left.max.x + 2.;
             child
                 .put(
@@ -52,10 +80,12 @@ pub(super) fn control(
                 .clicked()
                 .then_some(Action::Restart)
         }
-        Status::Starting | Status::PreparingRuntime | Status::Restarting => {
+        Status::Starting | Status::PreparingRuntime | Status::Restarting | Status::Stopping => {
             let response = child.add_enabled(
                 false,
-                egui::Button::new(if matches!(status, Status::Restarting) {
+                egui::Button::new(if matches!(status, Status::Stopping) {
+                    "Stopping…"
+                } else if matches!(status, Status::Restarting) {
                     "Restarting…"
                 } else {
                     "Starting…"
@@ -69,6 +99,7 @@ pub(super) fn control(
             response.on_disabled_hover_text(match status {
                 Status::PreparingRuntime => "Preparing the Python runtime and Open WebUI files",
                 Status::Restarting => "Restarting this network's Open WebUI server",
+                Status::Stopping => "Unloading this network's Open WebUI server",
                 _ => "Waiting for the local Open WebUI server to respond",
             });
             None
@@ -100,6 +131,7 @@ mod tests {
             for status in [
                 Status::Idle,
                 Status::Starting,
+                Status::Stopping,
                 Status::PreparingRuntime,
                 Status::Restarting,
                 Status::Ready("http://127.0.0.1:1234".into()),
@@ -185,17 +217,19 @@ mod tests {
                 .count();
             assert_eq!(opened, usize::from(matches!(status, Status::Ready(_))));
             if matches!(status, Status::Ready(_)) {
-                let at = egui::pos2(rect.right() - 8., rect.center().y);
-                let event = |pressed| egui::Event::PointerButton {
-                    pos: at,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Default::default(),
-                };
-                draw(&status, vec![egui::Event::PointerMoved(at), event(true)]);
-                let (_, action, commands) = draw(&status, vec![event(false)]);
-                assert_eq!(action, Some(Action::Restart));
-                assert!(commands.is_empty());
+                for (offset, expected) in [(27., Action::Restart), (8., Action::Stop)] {
+                    let at = egui::pos2(rect.right() - offset, rect.center().y);
+                    let event = |pressed| egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    };
+                    draw(&status, vec![egui::Event::PointerMoved(at), event(true)]);
+                    let (_, action, commands) = draw(&status, vec![event(false)]);
+                    assert_eq!(action, Some(expected));
+                    assert!(commands.is_empty());
+                }
             }
         }
     }

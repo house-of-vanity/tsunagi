@@ -31,6 +31,7 @@ struct Network {
     error: Option<String>,
     webui: Status,
     starting: Option<Instant>,
+    stopping: bool,
     status_checked: Option<Instant>,
     launch_error: Option<String>,
     testing: Option<(String, String, String)>,
@@ -104,7 +105,11 @@ impl AiUi {
             .is_none_or(|t| t.elapsed() >= Duration::from_millis(250))
         {
             state.status_checked = Some(Instant::now());
-            let observed = webui::status(owner, id);
+            let observed = if state.stopping {
+                Status::Stopping
+            } else {
+                webui::status(owner, id)
+            };
             state.webui = match (observed, state.starting) {
                 (Status::Idle | Status::Failed(_), Some(t))
                     if t.elapsed() < Duration::from_secs(2) =>
@@ -112,9 +117,8 @@ impl AiUi {
                     Status::Starting
                 }
                 (Status::Idle, Some(_)) => {
-                    state.launch_error =
-                        Some("The Open WebUI supervisor stopped during startup".into());
-                    Status::Failed("The Open WebUI supervisor stopped during startup".into())
+                    state.launch_error = Some("Open WebUI stopped during startup".into());
+                    Status::Failed("Open WebUI stopped during startup".into())
                 }
                 (Status::Idle, None) if state.launch_error.is_some() => {
                     Status::Failed(state.launch_error.clone().unwrap_or_default())
@@ -152,13 +156,30 @@ impl AiUi {
                 let result = match action {
                     launch::Action::Start => webui::start(owner, id),
                     launch::Action::Restart => webui::restart(owner, id),
+                    launch::Action::Stop => {
+                        state.stopping = true;
+                        let (owner, id) = (owner.to_owned(), id.to_owned());
+                        let nets = Arc::clone(&self.nets);
+                        let ctx = ui.ctx().clone();
+                        self.runtime.spawn(async move {
+                            let result = webui::stop(&owner, &id).await;
+                            let mut nets = nets.lock().unwrap_or_else(|e| e.into_inner());
+                            let state = nets.entry(id).or_default();
+                            state.stopping = false;
+                            state.status_checked = None;
+                            state.launch_error = result.err();
+                            ctx.request_repaint();
+                        });
+                        Ok(())
+                    }
                 };
                 match result {
                     Ok(()) => {
-                        state.starting = Some(Instant::now());
+                        state.starting = (action != launch::Action::Stop).then(Instant::now);
                         state.webui = match action {
                             launch::Action::Start => Status::Starting,
                             launch::Action::Restart => Status::Restarting,
+                            launch::Action::Stop => Status::Stopping,
                         }
                     }
                     Err(e) => {

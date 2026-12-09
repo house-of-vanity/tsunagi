@@ -41,6 +41,7 @@ fn narrow_menu_displays_the_entire_code_and_both_export_actions_in_place() {
         ..Default::default()
     };
     let mut menu = GroupMenu::default();
+    let last = std::cell::RefCell::new(None);
     let mut draw = |events: Vec<Event>| {
         ctx.run(
             egui::RawInput {
@@ -52,7 +53,7 @@ fn narrow_menu_displays_the_entire_code_and_both_export_actions_in_place() {
                     ui.set_width(248.);
                     ui.spacing_mut().interact_size.y = 21.;
                     ui.spacing_mut().item_spacing = egui::vec2(4., 2.);
-                    assert!(menu.contents(ui, &group).is_none());
+                    last.replace(menu.contents(ui, &group));
                     ui.label("after menu");
                 });
             },
@@ -84,6 +85,29 @@ fn narrow_menu_displays_the_entire_code_and_both_export_actions_in_place() {
     assert!(code.visual_bounding_rect().right() < label(&shown, icon::COPY).unwrap().left());
     assert!(label(&shown, icon::QR_CODE).is_some());
     assert_eq!(label(&idle, "after menu"), label(&shown, "after menu"));
+    let invalidate = shown
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().contains(icon::ARROW_CLOCKWISE) => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(label(&shown, icon::X).is_none());
+    for pressed in [true, false] {
+        draw(vec![
+            Event::PointerMoved(invalidate),
+            Event::PointerButton {
+                pos: invalidate,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ]);
+    }
+    assert_eq!(last.take(), Some(GroupAction::CancelCode));
 }
 
 #[test]

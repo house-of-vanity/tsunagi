@@ -1,4 +1,6 @@
 //! The only owner of the bundled WebUI. Reading its state never launches anything.
+mod process;
+mod runtime;
 use fs4::FileExt;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -8,8 +10,6 @@ use std::{
     time::Duration,
 };
 
-#[cfg(windows)]
-const VERSION: &str = "open-webui-0.14.0-py3.12.16-1";
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) enum Status {
     #[default]
@@ -19,6 +19,7 @@ pub(crate) enum Status {
     Failed(String),
     PreparingRuntime,
     Restarting,
+    Stopping,
 }
 fn root() -> Result<PathBuf, String> {
     std::env::var_os("TSUNAGI_WEBUI_DIR")
@@ -57,18 +58,28 @@ pub(crate) fn status(agent: &str, n: &str) -> Status {
     status_at(&path)
 }
 
-fn status_at(path: &Path) -> Status {
-    let Ok(file) = File::open(path.join("owner.lock")) else {
-        return Status::Idle;
+fn exclusively_held(lock: &Path) -> bool {
+    let Ok(file) = File::open(lock) else {
+        return false;
     };
-    let running = matches!(
+    matches!(
         FileExt::try_lock_shared(&file),
         Err(fs4::TryLockError::WouldBlock)
-    );
+    )
+}
+
+fn status_at(path: &Path) -> Status {
+    let running = exclusively_held(&path.join("owner.lock"));
     let stored = fs::read(path.join("status.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<Status>(&b).ok());
     match (running, stored) {
+        (true, _)
+            if session(path).is_ok_and(|s| stop_file(path, &s).is_file())
+                && exclusively_held(&path.join("managed.lock")) =>
+        {
+            Status::Stopping
+        }
         (true, Some(Status::Ready(_)))
             if generation(path).is_ok_and(|g| restart_file(path, &g).exists()) =>
         {
@@ -81,28 +92,52 @@ fn status_at(path: &Path) -> Status {
     }
 }
 fn generation(path: &Path) -> Result<String, String> {
-    let g = fs::read_to_string(path.join("generation"))
-        .map_err(|_| "This running instance predates restart support".to_string())?;
+    read_token(path, "generation")
+}
+fn session(path: &Path) -> Result<String, String> {
+    read_token(path, "session")
+}
+fn read_token(path: &Path, file: &str) -> Result<String, String> {
+    let g = fs::read_to_string(path.join(file)).map_err(|e| e.to_string())?;
     if g.len() != 32 || !g.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err("Invalid WebUI generation".into());
     }
     Ok(g)
 }
 fn publish_generation(path: &Path) -> Result<String, String> {
+    write_token(path, "generation")
+}
+fn new_session(path: &Path) -> Result<String, String> {
+    write_token(path, "session")
+}
+fn write_token(path: &Path, file: &str) -> Result<String, String> {
     let g = hex::encode(rand::random::<[u8; 16]>());
-    fs::write(path.join("generation"), &g).map_err(|e| e.to_string())?;
+    fs::write(path.join(file), &g).map_err(|e| e.to_string())?;
     Ok(g)
 }
 fn restart_file(path: &Path, g: &str) -> PathBuf {
     path.join(format!("restart-{g}"))
 }
 fn request_restart(path: &Path) -> Result<(), String> {
+    let g = generation(path)?;
     match status_at(path) {
         Status::Restarting => return Ok(()),
         Status::Ready(_) => {}
         _ => return Err("Open WebUI is not running".into()),
     }
-    let signal = restart_file(path, &generation(path)?);
+    signal(restart_file(path, &g))
+}
+fn stop_file(path: &Path, session: &str) -> PathBuf {
+    path.join(format!("stop-{session}"))
+}
+fn request_stop(path: &Path) -> Result<(), String> {
+    let s = session(path)?;
+    match status_at(path) {
+        Status::Idle | Status::Failed(_) | Status::Stopping => Ok(()),
+        _ => signal(stop_file(path, &s)),
+    }
+}
+fn signal(signal: PathBuf) -> Result<(), String> {
     match File::create_new(signal) {
         Ok(_) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
@@ -111,6 +146,38 @@ fn request_restart(path: &Path) -> Result<(), String> {
 }
 pub(crate) fn restart(agent: &str, network: &str) -> Result<(), String> {
     request_restart(&dir(agent, network)?)
+}
+pub(crate) async fn stop(agent: &str, network: &str) -> Result<(), String> {
+    let path = dir(agent, network)?;
+    if matches!(status_at(&path), Status::Idle | Status::Failed(_)) {
+        return Ok(());
+    }
+    if exclusively_held(&path.join("managed.lock")) {
+        return request_stop(&path);
+    }
+    // Older supervisors have no stop command. Only an explicit user stop may
+    // look for the exact legacy launch script, state directory and parent.
+    let runtime = runtime::resolve().await?;
+    let mut cmd = std::process::Command::new(runtime.python);
+    background(&mut cmd);
+    let output = tokio::process::Command::from(cmd)
+        .args(["-I", "-c", include_str!("webui/stop_legacy.py")])
+        .arg(runtime.packages)
+        .arg(&path)
+        .args([agent, network])
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    let guard = lockfile(&path.join("owner.lock"))?;
+    if FileExt::try_lock(&guard).is_ok() {
+        state(&path, &Status::Idle)?;
+    }
+    Ok(())
 }
 fn take_restart(path: &Path, g: &str) -> Result<bool, String> {
     let signal = restart_file(path, g);
@@ -131,81 +198,116 @@ pub(crate) fn background(cmd: &mut std::process::Command) {
     let _ = cmd;
 }
 pub(crate) fn start(agent: &str, network: &str) -> Result<(), String> {
-    let path = dir(agent, network)?;
-    fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-    if matches!(
-        status_at(&path),
-        Status::Starting | Status::PreparingRuntime | Status::Restarting | Status::Ready(_)
-    ) {
-        return Ok(());
+    if std::env::args_os().any(|a| a == crate::TRAY_WINDOW_ARG) {
+        use std::io::Write;
+        dir(agent, network)?;
+        return writeln!(std::io::stdout().lock(), "webui-start {agent} {network}")
+            .map_err(|e| format!("Cannot reach the tray process: {e}"));
     }
-    let mut cmd = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-    background(&mut cmd);
-    cmd.args(["--webui-supervisor", agent, network])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    Ok(())
-}
-#[cfg(windows)]
-fn extract(exe: &Path, root: &Path) -> Result<PathBuf, String> {
-    use std::io::{Read, Seek, SeekFrom};
-    fs::create_dir_all(root).map_err(|e| e.to_string())?;
-    let guard = lockfile(&root.join("runtime.lock"))?;
-    FileExt::lock(&guard).map_err(|e| e.to_string())?;
-    let dest = root.join(VERSION);
-    if dest.join("complete").is_file() {
-        return Ok(dest);
-    }
-    let mut file = File::open(exe).map_err(|e| e.to_string())?;
-    file.seek(SeekFrom::End(-16)).map_err(|e| e.to_string())?;
-    let mut footer = [0; 16];
-    file.read_exact(&mut footer).map_err(|e| e.to_string())?;
-    if &footer[8..] != b"TSNGWEB1" {
-        return Err("This tray build has no bundled WebUI runtime".into());
-    }
-    let mut archive =
-        zip::ZipArchive::new(file).map_err(|e| format!("Invalid WebUI runtime: {e}"))?;
-    fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
-    archive
-        .extract(&dest)
-        .map_err(|e| format!("Cannot unpack WebUI runtime: {e}"))?;
-    fs::write(dest.join("complete"), VERSION).map_err(|e| e.to_string())?;
-    Ok(dest)
+    start_owned(agent, network)
 }
 
-fn acquire(path: &Path) -> Result<Option<File>, String> {
+/// Only a window spawned by this tray has the write end of this pipe. Closing
+/// the window ends the reader, while each server remains in the tray process.
+pub(crate) fn read_requests(pipe: impl std::io::Read) {
+    use std::io::{BufRead, BufReader, Read};
+    let mut pipe = BufReader::new(pipe);
+    loop {
+        let mut line = String::new();
+        if (&mut pipe).take(160).read_line(&mut line).is_err() || !line.ends_with('\n') {
+            break;
+        }
+        let Some((agent, network)) = line
+            .trim_end()
+            .strip_prefix("webui-start ")
+            .and_then(|s| s.split_once(' '))
+        else {
+            continue;
+        };
+        if let Err(e) = start_owned(agent, network) {
+            tracing::warn!("Cannot start Open WebUI: {e}");
+        }
+    }
+}
+
+// A legacy supervisor holds only owner.lock. A live capability lock prevents a
+// stale session file left by a crashed new tray from identifying a legacy owner.
+struct Ownership {
+    _managed: File,
+    _network: File,
+}
+
+fn acquire(path: &Path) -> Result<Option<Ownership>, String> {
     let guard = lockfile(&path.join("owner.lock"))?;
     match FileExt::try_lock(&guard) {
         Ok(()) => {
+            let managed = lockfile(&path.join("managed.lock"))?;
+            FileExt::lock(&managed).map_err(|e| e.to_string())?;
             state(path, &Status::Starting)?;
-            Ok(Some(guard))
+            Ok(Some(Ownership {
+                _managed: managed,
+                _network: guard,
+            }))
         }
         Err(fs4::TryLockError::WouldBlock) => Ok(None),
         Err(e) => Err(e.to_string()),
     }
 }
 
-pub(crate) async fn supervise(agent: &str, n: &str) -> Result<(), String> {
+fn start_owned(agent: &str, n: &str) -> Result<(), String> {
     let path = dir(agent, n)?;
     fs::create_dir_all(&path).map_err(|e| e.to_string())?;
     tsunagi::storage::restrict_dir_permissions(&path).map_err(|e| e.to_string())?;
-    let Some(_guard) = acquire(&path)? else {
+    let Some(guard) = acquire(&path)? else {
         return Ok(());
     };
-    let result = run(&path, agent, n).await;
-    state(
-        &path,
-        &match &result {
-            Ok(()) => Status::Idle,
-            Err(e) => Status::Failed(e.clone()),
-        },
-    )?;
-    result
+    let session = new_session(&path)?;
+    let stop = stop_file(&path, &session);
+    let (agent, n) = (agent.to_owned(), n.to_owned());
+    std::thread::Builder::new()
+        .name("webui".into())
+        .spawn(move || {
+            let _guard = guard;
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())
+                .and_then(|rt| rt.block_on(run(&path, &agent, &n, &stop)));
+            let _ = state(
+                &path,
+                &match &result {
+                    Ok(()) => Status::Idle,
+                    Err(e) => Status::Failed(e.clone()),
+                },
+            );
+            let _ = fs::remove_file(stop);
+            let _ = fs::remove_file(path.join("session"));
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
-async fn run(path: &Path, agent: &str, n: &str) -> Result<(), String> {
+
+async fn until_stopped(signal: &Path) {
+    while !signal.is_file() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+async fn run(path: &Path, agent: &str, n: &str, stop: &Path) -> Result<(), String> {
+    let server = tokio::select! {
+        biased;
+        () = until_stopped(stop) => return Ok(()),
+        result = prepare(path, agent,n) => result?,
+    };
+    let mut previous_port = 0;
+    while !stop.exists() {
+        match server.serve(path, previous_port, stop).await? {
+            Some(port) => previous_port = port,
+            None => break,
+        }
+    }
+    Ok(())
+}
+async fn prepare(path: &Path, agent: &str, n: &str) -> Result<Server, String> {
     let socket = crate::agent::resolve_socket();
     let network = n.parse().map_err(|_| "Invalid network ID")?;
     let owner = tsunagi::ipc::network_owner(&socket, network)
@@ -221,65 +323,69 @@ async fn run(path: &Path, agent: &str, n: &str) -> Result<(), String> {
     let snapshot: tsunagi_ai::Snapshot =
         serde_json::from_str(&snapshot).map_err(|_| "Invalid network catalog")?;
     state(path, &Status::PreparingRuntime)?;
-    let (python, packages) = python_runtime().await?;
-    let server = Server {
+    Ok(Server {
         socket,
         network,
         owner,
-        python,
-        packages,
+        runtime: runtime::resolve().await?,
         gateway: snapshot.gateway,
-    };
-    let mut previous_port = 0;
-    while let Some(port) = server.serve(path, previous_port).await? {
-        previous_port = port;
-    }
-    Ok(())
+    })
 }
 struct Server {
     socket: PathBuf,
     network: tsunagi::NetworkId,
     owner: (tsunagi::iroh_types::EndpointId, u32),
-    python: PathBuf,
-    packages: PathBuf,
+    runtime: runtime::Runtime,
     gateway: String,
 }
 impl Server {
-    async fn serve(&self, path: &Path, previous_port: u16) -> Result<Option<u16>, String> {
+    async fn serve(
+        &self,
+        path: &Path,
+        previous_port: u16,
+        stop: &Path,
+    ) -> Result<Option<u16>, String> {
         state(path, &Status::Starting)?;
         let script = path.join("launch.py");
+        fs::write(
+            path.join("owner_pipe.py"),
+            include_str!("webui/owner_pipe.py"),
+        )
+        .map_err(|e| e.to_string())?;
         fs::write(&script, include_str!("webui.py")).map_err(|e| e.to_string())?;
         let port_file = path.join("port");
         fs::write(&port_file, "").map_err(|e| e.to_string())?;
         let nonce = hex::encode(rand::random::<[u8; 32]>());
-        let mut cmd = std::process::Command::new(&self.python);
-        background(&mut cmd);
+        let mut cmd = std::process::Command::new(&self.runtime.python);
         let log = File::create(path.join("startup.log")).map_err(|e| e.to_string())?;
-        let mut child = tokio::process::Command::from(cmd)
-            .arg("-I")
+        cmd.arg("-I")
             .arg(script)
-            .arg(&self.packages)
+            .arg(&self.runtime.packages)
             .arg(path)
             .arg(&self.gateway)
             .arg(previous_port.to_string())
             .current_dir(path)
-            .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::from(log))
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| format!("Cannot start Open WebUI Python: {e}"))?;
-        {
-            use tokio::io::AsyncWriteExt;
-            let mut input = child
-                .stdin
-                .take()
-                .ok_or("Missing Open WebUI startup pipe")?;
-            input
-                .write_all(nonce.as_bytes())
-                .await
-                .map_err(|e| e.to_string())?;
-        }
+            .stderr(Stdio::from(log));
+        let mut worker = process::Worker::spawn(cmd, &nonce)
+            .await
+            .map_err(|e| format!("Cannot start managed Open WebUI Python: {e}"))?;
+        let result = tokio::select! {
+            biased;
+            () = until_stopped(stop) => Ok(None),
+            result = self.observe(path, &port_file, &nonce, &mut worker.child) => result,
+        };
+        // Keep the lock until the worker has exited and its port is released.
+        worker.shutdown().await.map_err(|e| e.to_string())?;
+        result
+    }
+    async fn observe(
+        &self,
+        path: &Path,
+        port_file: &Path,
+        nonce: &str,
+        child: &mut tokio::process::Child,
+    ) -> Result<Option<u16>, String> {
         let http = tsunagi_ai::http_client()?
             .no_proxy()
             .timeout(Duration::from_secs(2))
@@ -296,14 +402,14 @@ impl Server {
             if tokio::time::Instant::now() > deadline {
                 return Err("Open WebUI readiness check timed out".into());
             }
-            if let Some(port) = fs::read_to_string(&port_file)
+            if let Some(port) = fs::read_to_string(port_file)
                 .ok()
                 .and_then(|p| p.trim().parse::<u16>().ok())
             {
                 let url = format!("http://127.0.0.1:{port}");
                 if http
                     .get(format!("{url}/tsunagi/ready"))
-                    .bearer_auth(&nonce)
+                    .bearer_auth(nonce)
                     .send()
                     .await
                     .is_ok_and(|r| r.status().is_success())
@@ -327,39 +433,13 @@ impl Server {
                 },
                 _=tokio::time::sleep(Duration::from_millis(350))=>{
                     if take_restart(path,&generation)? {
-                        child.kill().await.map_err(|e|e.to_string())?;
                         return Ok(Some(port));
                     }
                 },
             }
         }
-        let _ = child.kill().await;
         Ok(None)
     }
-}
-
-#[cfg(windows)]
-async fn python_runtime() -> Result<(PathBuf, PathBuf), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let parent = root()?.join("runtime");
-    let runtime = tokio::task::spawn_blocking(move || extract(&exe, &parent))
-        .await
-        .map_err(|e| e.to_string())??;
-    Ok((runtime.join("python/python.exe"), runtime.join("packages")))
-}
-
-#[cfg(not(windows))]
-async fn python_runtime() -> Result<(PathBuf, PathBuf), String> {
-    let python = std::env::var_os("TSUNAGI_WEBUI_PYTHON").ok_or(
-        "Set TSUNAGI_WEBUI_PYTHON to the Python executable in an environment containing open-webui 0.14.0",
-    )?;
-    let python = PathBuf::from(python);
-    if !python.is_absolute() || !python.is_file() {
-        return Err(
-            "TSUNAGI_WEBUI_PYTHON must be the absolute path to the Python executable".into(),
-        );
-    }
-    Ok((python, PathBuf::new()))
 }
 
 #[cfg(test)]
@@ -385,6 +465,41 @@ mod tests {
         assert!(acquire(path).unwrap().is_none());
         drop(guard);
         assert!(matches!(status_at(path), Status::Idle));
+    }
+
+    #[test]
+    fn stop_is_per_session_and_wins_over_a_pending_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path();
+        let owner = acquire(path).unwrap().unwrap();
+        let session = new_session(path).unwrap();
+        publish_generation(path).unwrap();
+        state(path, &Status::Ready("http://127.0.0.1:31000".into())).unwrap();
+        request_restart(path).unwrap();
+        request_stop(path).unwrap();
+        request_stop(path).unwrap();
+        assert!(matches!(status_at(path), Status::Stopping));
+        assert!(request_restart(path).is_err());
+        drop(owner);
+        let _next_owner = acquire(path).unwrap().unwrap();
+        let next = new_session(path).unwrap();
+        assert_ne!(session, next);
+        assert!(!stop_file(path, &next).exists());
+        assert!(matches!(status_at(path), Status::Starting));
+    }
+
+    #[test]
+    fn a_legacy_owner_ignores_a_stale_managed_session_after_a_crash() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path();
+        let owner = acquire(path).unwrap().unwrap();
+        new_session(path).unwrap();
+        request_stop(path).unwrap();
+        drop(owner);
+        let legacy = lockfile(&path.join("owner.lock")).unwrap();
+        FileExt::try_lock(&legacy).unwrap();
+        state(path, &Status::Ready("http://127.0.0.1:31000".into())).unwrap();
+        assert!(matches!(status_at(path), Status::Ready(_)));
     }
 
     #[test]

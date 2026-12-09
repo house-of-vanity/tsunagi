@@ -34,13 +34,20 @@ impl Window {
         let started = std::env::current_exe()
             .map_err(|err| err.to_string())
             .and_then(|exe| {
-                Command::new(exe)
-                    .arg(crate::WINDOW_ARG)
+                let mut cmd = Command::new(exe);
+                crate::webui::background(&mut cmd);
+                cmd.arg(crate::TRAY_WINDOW_ARG)
+                    .stdout(std::process::Stdio::piped())
                     .spawn()
                     .map_err(|err| err.to_string())
             });
         match started {
-            Ok(child) => *slot = Some(child),
+            Ok(mut child) => {
+                if let Some(pipe) = child.stdout.take() {
+                    std::thread::spawn(move || crate::webui::read_requests(pipe));
+                }
+                *slot = Some(child);
+            }
             Err(err) => eprintln!("cannot open the window: {err}"),
         }
     }
@@ -116,6 +123,10 @@ fn show(icon: &TrayIcon, shown: &mut Option<Health>, health: Health) {
 
 /// Acts on menu choices as the platform's loop delivers them.
 fn handle_menu(built: &Built, window: Arc<Window>) {
+    // A desktop launcher may request the same owned window as the Open menu.
+    if std::env::args_os().any(|arg| arg == "--open") {
+        window.open();
+    }
     let (open, quit) = (built.open.clone(), built.quit.clone());
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         if event.id == open {

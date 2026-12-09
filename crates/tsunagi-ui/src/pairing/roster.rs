@@ -158,10 +158,6 @@ impl GroupMenu {
                     );
                 }
                 Page::Code => {
-                    if menu_icon(ui, icon::X, "Invalidate this code").clicked() {
-                        *action = Some(GroupAction::CancelCode);
-                        self.page = Page::Devices;
-                    }
                     if menu_icon(ui, icon::QR_CODE, "Show QR").clicked() {
                         ui.ctx()
                             .data_mut(|d| d.insert_temp(egui::Id::new("pair-qr-open"), true));
@@ -172,12 +168,24 @@ impl GroupMenu {
                             .unwrap_or_default()
                             .as_secs();
                         let left = expires.saturating_sub(now);
-                        hint(
-                            ui.small(format!("{}:{:02}", left / 60, left % 60)),
-                            "Time until this code expires",
-                        );
+                        let label =
+                            format!("{}:{:02} {}", left / 60, left % 60, icon::ARROW_CLOCKWISE);
+                        let button = ui.add(egui::Button::new(label).small().frame(false));
+                        button.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Button,
+                                true,
+                                "Invalidate pairing code",
+                            )
+                        });
+                        if hint(button, "Invalidate this code").clicked() {
+                            *action = Some(GroupAction::CancelCode);
+                            self.page = Page::Devices;
+                        }
                     }
-                    heading(ui, icon::KEY, "Pairing code");
+                    row_start(ui, |ui| {
+                        ui.strong("Pairing code");
+                    });
                 }
                 Page::Enter => {
                     if let Some(error) = &self.pairing.error {

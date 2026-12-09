@@ -49,6 +49,12 @@ gtk = "0.18"
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 winit = "0.30"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", features = ["signal", "process"] }
+
 [lints]
 workspace = true
 
