@@ -1,5 +1,6 @@
 //! Local providers and the HTTP gateway for authenticated mesh inference.
 mod codex;
+pub mod codex_cli;
 mod gateway;
 mod provider;
 mod registry;

@@ -14,7 +14,14 @@ struct Editor {
     name: String,
     codex: bool,
     address: String,
+    executable: String,
+    picker: codex_picker::Picker,
     key: String,
+}
+struct WorkerCheck {
+    url: String,
+    address: Option<String>,
+    status: Option<tsunagi_ai::codex_cli::CliStatus>,
 }
 #[derive(Default)]
 struct Network {
@@ -26,6 +33,9 @@ struct Network {
     manage: bool,
     loaded: Option<String>,
     view: Option<Arc<Snapshot>>,
+    // Keep an explicit owner check across periodic catalog refreshes. The URL
+    // identifies the peer/endpoint and the address identifies its current worker.
+    worker_status: Option<WorkerCheck>,
     busy: bool,
     refresh: Option<Instant>,
     error: Option<String>,
@@ -54,9 +64,38 @@ impl AiUi {
         let ctx = ctx.clone();
         self.runtime.spawn(async move {
             let saving = matches!(&cmd, Command::Save { .. });
+            let checking = match &cmd {
+                Command::CodexStatus { id } => Some(id.clone()),
+                _ => None,
+            };
             let result = request(&net, cmd).await;
             let mut nets = data.lock().unwrap_or_else(|e| e.into_inner());
             let state = nets.entry(net).or_default();
+            if let Some(id) = checking {
+                if let Some(row) = state
+                    .view
+                    .as_ref()
+                    .and_then(|view| view.mine.iter().find(|row| row.id == id))
+                {
+                    let status = result
+                        .ok()
+                        .and_then(|v| {
+                            v.mine
+                                .into_iter()
+                                .find(|r| r.id == id && r.address == row.address)
+                        })
+                        .and_then(|r| r.codex_status);
+                    state.worker_status = Some(WorkerCheck {
+                        url: row.url.clone(),
+                        address: row.address.clone(),
+                        status,
+                    });
+                }
+                state.busy = false;
+                state.refresh = Some(Instant::now());
+                ctx.request_repaint();
+                return;
+            }
             match result {
                 Ok(view) => {
                     state.view = Some(Arc::new(view));
@@ -226,6 +265,12 @@ impl AiUi {
                     let command = egui::CentralPanel::default()
                         .show(ctx, |ui| catalog::show(ui, state))
                         .inner;
+                    if state.manage
+                        && let Some(edit) = &mut state.editor
+                        && edit.codex
+                    {
+                        edit.picker.update(ctx, &mut edit.executable, &self.runtime);
+                    }
                     if !state.busy
                         && let Some(cmd) = command
                     {
@@ -246,8 +291,11 @@ impl AiUi {
     }
 }
 mod catalog;
+mod codex_picker;
+mod codex_search;
 mod launch;
 async fn request(id: &str, mut cmd: Command) -> Result<Snapshot, String> {
+    let mut registration = PendingWorker(None);
     if let Command::Save {
         codex: true,
         address,
@@ -256,31 +304,28 @@ async fn request(id: &str, mut cmd: Command) -> Result<Snapshot, String> {
     } = &mut cmd
         && address.parse::<std::net::SocketAddr>().is_err()
     {
-        let cli = std::env::current_exe()
-            .map_err(|e| e.to_string())?
-            .with_file_name(if cfg!(windows) { "tsng.exe" } else { "tsng" });
-        let mut command = std::process::Command::new(cli);
+        let executable = codex_search::resolve(address).await?;
+        let tray =
+            std::env::current_exe().map_err(|e| format!("Cannot locate Tsunagi tray: {e}"))?;
+        let mut command = std::process::Command::new(tray);
         webui::background(&mut command);
-        command.arg("ai-worker").arg(if address.is_empty() {
-            "codex"
-        } else {
-            address.as_str()
-        });
+        command.arg("--codex-worker").arg(executable);
         let mut child = tokio::process::Command::from(command)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .stdin(std::process::Stdio::null())
             .spawn()
-            .map_err(|e| e.to_string())?;
-        use tokio::io::AsyncBufReadExt;
+            .map_err(|e| format!("Cannot start Tsunagi Codex worker: {e}"))?;
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt};
         let mut line = String::new();
         let out = child
             .stdout
             .take()
             .ok_or("Worker registration pipe unavailable")?;
+        registration.0 = Some(child);
         tokio::time::timeout(
             Duration::from_secs(8),
-            tokio::io::BufReader::new(out).read_line(&mut line),
+            tokio::io::BufReader::new(out.take(1024)).read_line(&mut line),
         )
         .await
         .map_err(|_| "Worker registration timed out")?
@@ -297,5 +342,18 @@ async fn request(id: &str, mut cmd: Command) -> Result<Snapshot, String> {
     let reply = tsunagi::ipc::ai(&crate::agent::resolve_socket(), id, payload)
         .await
         .map_err(|e| format!("AI management unavailable: {e}"))?;
-    serde_json::from_str(&reply).map_err(|_| "Invalid AI management response".into())
+    let view = serde_json::from_str(&reply).map_err(|_| "Invalid AI management response")?;
+    registration.0.take();
+    Ok(view)
+}
+
+// The registered worker serves the agent after the endpoint window closes.
+// Until the agent accepts it, the launching window owns cleanup.
+struct PendingWorker(Option<tokio::process::Child>);
+impl Drop for PendingWorker {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let _ = child.start_kill();
+        }
+    }
 }

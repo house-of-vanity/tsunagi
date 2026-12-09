@@ -159,6 +159,25 @@ fn detail(ui: &mut egui::Ui, state: &mut Network, row: &EndpointRow) -> Option<C
             EndpointBadge::Remote => "HTTP API",
             EndpointBadge::Local => "Codex CLI",
         });
+        if state.manage && row.badge == EndpointBadge::Local {
+            let last = state
+                .worker_status
+                .as_ref()
+                .filter(|check| check.url == row.url && check.address == row.address);
+            super::codex_picker::indicators(ui, last.and_then(|check| check.status));
+            let check = ui
+                .add_enabled(
+                    !state.busy,
+                    egui::Button::new(icon::MAGNIFYING_GLASS)
+                        .small()
+                        .frame(false),
+                )
+                .on_hover_text("Check this worker's Codex CLI and sign-in")
+                .clicked();
+            if !state.busy && (check || last.is_none()) {
+                action = Some(Command::CodexStatus { id: row.id.clone() });
+            }
+        }
         ui.label(&row.peer_name).on_hover_text(&row.peer);
     });
     if state.manage {
@@ -179,8 +198,17 @@ fn detail(ui: &mut egui::Ui, state: &mut Network, row: &EndpointRow) -> Option<C
                         id: Some(row.id.clone()),
                         name: row.name.clone(),
                         codex: row.badge == EndpointBadge::Local,
-                        address: row.address.clone().unwrap_or_default(),
-                        key: String::new(),
+                        address: row
+                            .address
+                            .clone()
+                            .filter(|_| row.badge == EndpointBadge::Remote)
+                            .unwrap_or_default(),
+                        executable: row
+                            .address
+                            .clone()
+                            .filter(|_| row.badge == EndpointBadge::Local)
+                            .unwrap_or_default(),
+                        ..Editor::default()
                     });
                 }
                 if ui.small_button("Delete…").clicked() {
@@ -349,16 +377,14 @@ fn edit(ui: &mut egui::Ui, state: &mut Network) -> Option<Command> {
     } else {
         "API base URL"
     });
-    ui.add(
-        egui::TextEdit::singleline(&mut edit.address)
-            .hint_text(if edit.codex {
-                "codex"
-            } else {
-                "http://127.0.0.1:8000/v1"
-            })
-            .desired_width(f32::INFINITY),
-    );
-    if !edit.codex {
+    if edit.codex {
+        edit.picker.field(ui, &mut edit.executable);
+    } else {
+        ui.add(
+            egui::TextEdit::singleline(&mut edit.address)
+                .hint_text("http://127.0.0.1:8000/v1")
+                .desired_width(f32::INFINITY),
+        );
         ui.label("API key");
         ui.add(
             egui::TextEdit::singleline(&mut edit.key)
@@ -386,8 +412,14 @@ fn edit(ui: &mut egui::Ui, state: &mut Network) -> Option<Command> {
                 id: edit.id.clone(),
                 name: edit.name.trim().into(),
                 codex: edit.codex,
-                address: edit.address.trim().into(),
-                key: (!edit.key.is_empty()).then(|| edit.key.clone()),
+                address: if edit.codex {
+                    &edit.executable
+                } else {
+                    &edit.address
+                }
+                .trim()
+                .into(),
+                key: (!edit.codex && !edit.key.is_empty()).then(|| edit.key.clone()),
             });
         }
         cancel = ui

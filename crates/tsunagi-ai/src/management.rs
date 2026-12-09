@@ -20,6 +20,9 @@ use tsunagi::{
 #[allow(missing_docs)]
 pub enum Command {
     List,
+    CodexStatus {
+        id: String,
+    },
     Save {
         id: Option<String>,
         name: String,
@@ -91,6 +94,8 @@ pub struct EndpointRow {
     pub online: bool,
     pub published: bool,
     pub address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_status: Option<crate::codex_cli::CliStatus>,
     pub url: String,
     pub models: Vec<Model>,
 }
@@ -195,6 +200,7 @@ impl Service {
                 online: true,
                 published,
                 address,
+                codex_status: None,
                 url: format!("{base}/e/{peer}/{id}/v1"),
                 models: history
                     .get(&key)
@@ -316,9 +322,19 @@ impl Service {
     }
     /// Execute an operation on the owner-authorized local control interface.
     pub async fn command(&self, n: NetworkId, cmd: Command) -> Result<Snapshot, String> {
-        let snapshot = self.snapshot(n).await?;
+        let mut snapshot = self.snapshot(n).await?;
         match cmd {
             Command::List => return Ok(snapshot),
+            Command::CodexStatus { id } => {
+                let row = snapshot
+                    .mine
+                    .iter_mut()
+                    .find(|r| r.id == id && r.badge == EndpointBadge::Local)
+                    .ok_or("Unknown local Codex endpoint")?;
+                let endpoint = self.registry.lookup(&parse_id(&id)?)?;
+                row.codex_status = crate::codex::status(&endpoint).await;
+                return Ok(snapshot);
+            }
             Command::Save {
                 id,
                 name,

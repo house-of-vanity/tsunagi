@@ -1,13 +1,16 @@
 //! Owner-side bridge. The mesh service can contact only the loopback worker.
 //! The executable and working directory are supplied by the local worker's owner.
-use super::Endpoint;
+use super::{
+    Endpoint,
+    codex_cli::{self, CliStatus},
+};
 use axum::{
     Json, Router,
     body::Body,
     extract::{DefaultBodyLimit, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
 };
 use serde_json::{Value, json};
 use std::{path::PathBuf, process::Stdio, time::Duration};
@@ -15,7 +18,11 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio_stream::wrappers::ReceiverStream;
 use tsunagi::ai::AiReply;
 
-pub(super) async fn chat(endpoint: &Endpoint, json: &[u8]) -> Result<AiReply, String> {
+fn worker_request(
+    endpoint: &Endpoint,
+    method: reqwest::Method,
+    route: &str,
+) -> Result<reqwest::RequestBuilder, String> {
     let addr = endpoint
         .address
         .parse::<std::net::SocketAddr>()
@@ -32,9 +39,28 @@ pub(super) async fn chat(endpoint: &Endpoint, json: &[u8]) -> Result<AiReply, St
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "Cannot create Codex client")?;
-    let mut res = http
-        .post(format!("http://{addr}/chat"))
-        .bearer_auth(key)
+    Ok(http
+        .request(method, format!("http://{addr}/{route}"))
+        .bearer_auth(key))
+}
+
+pub(super) async fn status(endpoint: &Endpoint) -> Option<CliStatus> {
+    let response = worker_request(endpoint, reqwest::Method::GET, "status")
+        .ok()?
+        .timeout(Duration::from_secs(14))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    if response.content_length()? > 128 {
+        return None;
+    }
+    response.json().await.ok()
+}
+
+pub(super) async fn chat(endpoint: &Endpoint, json: &[u8]) -> Result<AiReply, String> {
+    let mut res = worker_request(endpoint, reqwest::Method::POST, "chat")?
         .header("content-type", "application/json")
         .body(json.to_vec())
         .send()
@@ -97,6 +123,7 @@ pub async fn worker(command: PathBuf) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     let router = Router::new()
+        .route("/status", get(check))
         .route("/chat", post(run))
         .layer(DefaultBodyLimit::max(tsunagi::config::AI_REQUEST_LIMIT))
         .with_state(Worker {
@@ -113,13 +140,24 @@ fn error(status: StatusCode, message: &str) -> Response {
     )
         .into_response()
 }
-async fn run(State(w): State<Worker>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
-    if headers
+fn authorized(w: &Worker, headers: &HeaderMap) -> bool {
+    headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
-        != Some(&w.key)
-    {
+        == Some(w.key.as_str())
+}
+async fn check(State(w): State<Worker>, headers: HeaderMap) -> Response {
+    if !authorized(&w, &headers) {
+        return error(StatusCode::UNAUTHORIZED, "Worker authentication failed");
+    }
+    let Ok(_slot) = w.slots.try_acquire_owned() else {
+        return error(StatusCode::TOO_MANY_REQUESTS, "Codex worker busy");
+    };
+    Json(codex_cli::inspect(&w.command).await).into_response()
+}
+async fn run(State(w): State<Worker>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
+    if !authorized(&w, &headers) {
         return error(StatusCode::UNAUTHORIZED, "Worker authentication failed");
     }
     let Ok(permit) = w.slots.try_acquire_owned() else {
@@ -144,15 +182,7 @@ async fn run(State(w): State<Worker>, headers: HeaderMap, Json(req): Json<Value>
             "Unsupported Codex request option or client tool",
         );
     }
-    let login = tokio::process::Command::new(&w.command)
-        .args(["login", "status"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .status();
-    if !matches!(tokio::time::timeout(Duration::from_secs(8),login).await,Ok(Ok(s)) if s.success())
-    {
+    if crate::codex_cli::login(&w.command).await != crate::codex_cli::CliStatus::SignedIn {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"error": {
@@ -163,7 +193,7 @@ async fn run(State(w): State<Worker>, headers: HeaderMap, Json(req): Json<Value>
         )
             .into_response();
     }
-    let mut cmd = tokio::process::Command::new(&w.command);
+    let mut cmd = crate::codex_cli::command(&w.command);
     cmd.args([
         "exec",
         "--json",

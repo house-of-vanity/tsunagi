@@ -6617,6 +6617,7 @@ dependencies = [
  "eframe",
  "egui-phosphor",
  "fs4",
+ "futures-util",
  "gtk",
  "hex",
  "nix 0.31.3",

@@ -44,8 +44,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // started by it and ends when it is closed. A window that merely hides is
     // not something every platform can do — Wayland has no such thing — and a
     // hidden one that stays is worse than none.
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    if args
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--codex-worker") {
+        let [_, executable] = args.as_slice() else {
+            return Err("Expected one Codex executable path".into());
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(tsunagi_ai::codex_worker(executable.into()))
+            .map_err(Into::into)
+    } else if args
         .iter()
         .any(|arg| arg == WINDOW_ARG || arg == TRAY_WINDOW_ARG)
     {

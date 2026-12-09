@@ -3,6 +3,35 @@ use super::*;
 use std::sync::Arc;
 use tsunagi_ai::{Measurement, Model, Snapshot};
 
+#[test]
+fn only_the_owner_view_checks_codex_and_refreshes_do_not_repeat_it() {
+    let mut row = endpoint("Desktop", "id");
+    row.badge = EndpointBadge::Local;
+    row.address = Some("127.0.0.1:1234".into());
+    let mut state = Network::default();
+    let ctx = egui::Context::default();
+    let _ = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            assert!(detail(ui, &mut state, &row).is_none());
+            state.manage = true;
+            assert!(
+                matches!(detail(ui,&mut state,&row),Some(Command::CodexStatus {id}) if id == row.id)
+            );
+            state.worker_status = Some(super::super::WorkerCheck {
+                url: row.url.clone(),
+                address: row.address.clone(),
+                status: None,
+            });
+            assert!(detail(ui, &mut state, &row).is_none());
+            row.address = Some("127.0.0.1:4567".into());
+            assert!(matches!(
+                detail(ui, &mut state, &row),
+                Some(Command::CodexStatus { .. })
+            ));
+        });
+    });
+}
+
 fn endpoint(peer: &str, id: &str) -> EndpointRow {
     EndpointRow {
         peer: peer.into(),
@@ -13,6 +42,7 @@ fn endpoint(peer: &str, id: &str) -> EndpointRow {
         online: true,
         published: true,
         address: None,
+        codex_status: None,
         url: format!("http://127.0.0.1/n/{peer}/{id}/v1"),
         models: vec![Model {
             id: "demo-chat".into(),

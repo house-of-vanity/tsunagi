@@ -4,7 +4,9 @@ Open a network card in the tray and select **AI endpoints**. Hover over the link
 
 **Test** sends a short request to the selected model. Its row shows the result, time to first text and measured tokens per second. Hover over the result for details. **Refresh models** reads the provider's current list. **Copy URL** copies the full API URL for this endpoint.
 
-Under **My endpoints**, choose **Add endpoint**, enter a display name and select an adapter. For an HTTP API, enter its base URL and optional API key. For Codex, enter the command or executable path. The endpoint starts private. Enable **Publish to this network** for each network that should see it.
+Under **My endpoints**, choose **Add endpoint**, enter a display name and select an adapter. For an HTTP API, enter its base URL and optional API key. Selecting **Codex CLI** finds local installations and prefers a signed-in copy. Choose another installation or enter an executable path manually. The terminal and key icons show whether the CLI runs and whether its user is signed in. Hover for details. After installing Codex or running `codex login`, click the magnifier to check again. A saved Codex endpoint has the same indicators in **My endpoints**.
+
+The endpoint starts private. Enable **Publish to this network** for each network that should see it.
 
 The copied URL already ends in `/v1`. Append `/models` to list the original model IDs or `/chat/completions` to generate an answer. Clients can set `stream` to `true` for incremental SSE responses and close the connection to cancel. A network-wide URL uses a distinct model ID for each peer and endpoint. The consuming gateway binds to loopback by default and requires no API key. The agent's `--ai-bind` option changes who can reach that keyless listener.
 
