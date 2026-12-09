@@ -69,9 +69,16 @@ if not key_file.exists():
 secret = key_file.read_text(encoding="ascii")
 if not re.fullmatch(r"[a-f0-9]{64}", secret):
     raise RuntimeError("Invalid saved Open WebUI secret")
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+browser_port = os.environ.pop("TSUNAGI_BROWSER_PORT", "")
+if browser_port:
+    boundary = runpy.run_path(str(Path(__file__).with_name("profile_origin.py")))
+    browser = boundary["ProfileOrigin"](app, secret, int(browser_port), port)
+else:
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 os.environ.update(
     WEBUI_SECRET_KEY=secret,
-    CORS_ALLOW_ORIGIN=local,
+    CORS_ALLOW_ORIGIN="http://" + browser.host if browser_port else local,
     STATIC_DIR=str(state / "static"), DATA_DIR=str(profile_data), FROM_INIT_PY="true", WEBUI_AUTH="False",
     OPENAI_API_BASE_URLS=local + "/tsunagi/provider/v1", OPENAI_API_KEYS=nonce,
     ENABLE_OLLAMA_API="False", ENABLE_PERSISTENT_CONFIG="False", OFFLINE_MODE="true",
@@ -88,8 +95,14 @@ os.environ.update(
 from open_webui.main import app as webui
 from open_webui.env import FRONTEND_BUILD_DIR
 
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+if browser_port:
+    startup_js = boundary["loader"]((state / "static" / "loader.js").read_text(encoding="utf-8"),
+                                    browser.location)
+
+    @app.get("/static/loader.js")
+    async def profile_loader():
+        return Response(startup_js, media_type="text/javascript", headers={"Cache-Control": "no-store"})
+
 tools = FastAPI(title="This computer", version="1", docs_url=None, redoc_url=None)
 models = {}
 
@@ -253,7 +266,7 @@ app.mount("/tsunagi/tools", tools)
 app.mount("/", webui)
 app.router.lifespan_context = lambda _: webui.router.lifespan_context(webui)
 (state / "port").write_text(str(port), encoding="ascii")
-server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, loop="none" if os.name == "nt" else "asyncio",
-                                       access_log=False, log_level="warning"))
+server = uvicorn.Server(uvicorn.Config(browser if browser_port else app, host="127.0.0.1", port=port, loop="none" if os.name == "nt" else "asyncio",
+                                       access_log=False, proxy_headers=False, log_level="warning"))
 if not stopping.is_set():
     server.run(sockets=[listener])

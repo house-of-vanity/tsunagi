@@ -17,6 +17,16 @@ def test(root):
     prefix = subprocess.check_output([python, "-I", "-c", "import sys; print(sys.base_prefix)"], text=True).strip()
     if not (root / "python").samefile(prefix):
         raise RuntimeError(f"Interpreter resolved outside the package: {prefix}")
+    subprocess.run([python, "-I", "-B", Path(__file__).with_name("test_profile_origin.py")], check=True)
+    subprocess.run([python, "-I", "-B", "-c", """
+import site, sys
+site.addsitedir(sys.argv[1])
+from langchain_text_splitters import MarkdownHeaderTextSplitter
+assert 'sentence_transformers' not in sys.modules
+from langchain_text_splitters import SentenceTransformersTokenTextSplitter
+from langchain_text_splitters.sentence_transformers import SentenceTransformersTokenTextSplitter as original
+assert SentenceTransformersTokenTextSplitter is original
+""", str(root / "packages")], check=True)
     src = Path(__file__).resolve().parents[2] / "crates/tsunagi-tray/src"
     with tempfile.TemporaryDirectory() as work:
         state = Path(work)

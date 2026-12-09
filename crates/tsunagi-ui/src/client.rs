@@ -133,8 +133,6 @@ pub struct Snapshot {
 
 /// Delivers a user gesture to the owning worker without blocking the UI.
 pub trait Client {
-    /// Optional desktop AI controls for one expanded network.
-    fn ai_card(&self, _ui: &mut egui::Ui, _network: &str, _owner: &str) {}
     /// Optional shortcut to one peer's AI endpoints.
     fn ai_peer(&self, _ui: &mut egui::Ui, _network: &str, _peer: &str) {}
     /// Queue an action from a form.

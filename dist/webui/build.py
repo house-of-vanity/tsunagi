@@ -10,6 +10,31 @@ HERE = Path(__file__).resolve().parent
 PYTHON = "3.12.16"
 
 
+def defer_optional_splitter(packages):
+    # The pinned package eagerly re-exports this optional class. Importing the
+    # ordinary Markdown splitter would otherwise initialize PyTorch on each switch.
+    module = packages / "langchain_text_splitters/__init__.py"
+    text = module.read_text(encoding="utf-8")
+    eager = ("from langchain_text_splitters.sentence_transformers import (\n"
+             "    SentenceTransformersTokenTextSplitter,\n)\n")
+    if text.count(eager) != 1 or "def __getattr__(" in text:
+        raise RuntimeError("Review lazy splitter export for the installed langchain-text-splitters")
+    text = text.replace(eager, "")
+    module.write_text(text + '''
+
+def __getattr__(name):
+    if name == "SentenceTransformersTokenTextSplitter":
+        from langchain_text_splitters.sentence_transformers import SentenceTransformersTokenTextSplitter
+        globals()[name] = SentenceTransformersTokenTextSplitter
+        return SentenceTransformersTokenTextSplitter
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()).union(__all__))
+''', encoding="utf-8")
+
+
 def build(root):
     platforms = {"win32": "windows", "linux": "linux"}
     if sys.platform not in platforms:
@@ -30,6 +55,7 @@ def build(root):
     if platform == "linux":
         command.extend(["--torch-backend", "cpu"])
     subprocess.run([*command, "-r", HERE / f"{platform}.lock"], check=True)
+    defer_optional_splitter(root / "packages")
 
 
 if __name__ == "__main__":

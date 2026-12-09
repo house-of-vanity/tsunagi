@@ -279,7 +279,6 @@ pub fn draw_network_details(
     }) {
         state.open_devices.insert(network.network_id.clone());
     }
-    agent.ai_card(ui, &network.network_id, &report.endpoint_id);
     draw_protocols(ui, agent, network, &report.available_protocols);
     card::traffic(
         ui,

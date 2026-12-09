@@ -21,9 +21,6 @@ use tsunagi_ui::client::Client;
 pub(crate) use tsunagi_ui::client::{Command, Snapshot, VipSaveResult};
 
 impl Client for AgentClient {
-    fn ai_card(&self, ui: &mut egui::Ui, network: &str, owner: &str) {
-        self.ai.card(ui, network, owner);
-    }
     fn ai_peer(&self, ui: &mut egui::Ui, network: &str, peer: &str) {
         self.ai.peer(ui, network, peer);
     }

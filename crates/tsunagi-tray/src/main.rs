@@ -70,7 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         window()
     } else if args.first().is_some_and(|arg| arg == "--webui-supervisor") {
-        Err("This tray manages Open WebUI directly. Open its network card to start it.".into())
+        Err("Start Open WebUI from the active profile in the tray.".into())
     } else {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)

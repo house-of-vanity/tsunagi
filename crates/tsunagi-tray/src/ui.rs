@@ -86,7 +86,7 @@ pub(crate) fn draw(
                 }
             });
             if let Some(Ok(profiles)) = &snapshot.profiles {
-                agent.ai.card(
+                agent.ai.profile_card(
                     ui,
                     &format!("profile.{}", profiles.active),
                     &report.endpoint_id,

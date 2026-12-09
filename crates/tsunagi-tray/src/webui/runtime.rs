@@ -10,7 +10,7 @@ pub(super) struct Runtime {
 
 #[cfg(any(test, windows, target_os = "linux"))]
 impl Runtime {
-    fn installed(root: &Path) -> Option<Self> {
+    pub(super) fn installed(root: &Path) -> Option<Self> {
         let python = root.join(if cfg!(windows) {
             "python/python.exe"
         } else {

@@ -1,5 +1,9 @@
 //! The only owner of the bundled WebUI. Reading its state never launches anything.
+mod browser;
 mod process;
+#[cfg(test)]
+#[path = "webui/profile_switch_test.rs"]
+mod profile_switch_test;
 mod runtime;
 pub(crate) const SUPPORTED: bool = cfg!(any(windows, target_os = "linux"));
 use fs4::FileExt;
@@ -41,6 +45,13 @@ fn dir(agent: &str, network: &str) -> Result<PathBuf, String> {
     let _: tsunagi::NetworkId = network.parse().map_err(|_| "Invalid network identity")?;
     Ok(root()?.join("networks").join(agent).join(network))
 }
+fn control_dir(agent: &str, scope: &str) -> Result<PathBuf, String> {
+    let data = dir(agent, scope)?;
+    if scope.starts_with("profile.") {
+        return Ok(data.parent().ok_or("Missing device directory")?.to_owned());
+    }
+    Ok(data)
+}
 fn lockfile(path: &Path) -> Result<File, String> {
     OpenOptions::new()
         .create(true)
@@ -58,7 +69,7 @@ fn state(path: &Path, status: &Status) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 pub(crate) fn status(agent: &str, n: &str) -> Status {
-    let Ok(path) = dir(agent, n) else {
+    let Ok(path) = control_dir(agent, n) else {
         return Status::Idle;
     };
     status_at(&path)
@@ -151,10 +162,10 @@ fn signal(signal: PathBuf) -> Result<(), String> {
     }
 }
 pub(crate) fn restart(agent: &str, network: &str) -> Result<(), String> {
-    request_restart(&dir(agent, network)?)
+    request_restart(&control_dir(agent, network)?)
 }
 pub(crate) async fn stop(agent: &str, network: &str) -> Result<(), String> {
-    let path = dir(agent, network)?;
+    let path = control_dir(agent, network)?;
     if matches!(status_at(&path), Status::Idle | Status::Failed(_)) {
         return Ok(());
     }
@@ -264,7 +275,7 @@ fn start_owned(agent: &str, n: &str) -> Result<(), String> {
     if !SUPPORTED {
         return Err("Open WebUI is available on Windows and Linux".into());
     }
-    let path = dir(agent, n)?;
+    let path = control_dir(agent, n)?;
     fs::create_dir_all(&path).map_err(|e| e.to_string())?;
     tsunagi::storage::restrict_dir_permissions(&path).map_err(|e| e.to_string())?;
     let Some(guard) = acquire(&path)? else {
@@ -281,7 +292,11 @@ fn start_owned(agent: &str, n: &str) -> Result<(), String> {
                 .enable_all()
                 .build()
                 .map_err(|e| e.to_string())
-                .and_then(|rt| rt.block_on(run(&path, &agent, &n, &stop)));
+                .and_then(|rt| {
+                    state(&path, &Status::PreparingRuntime)?;
+                    let socket = crate::agent::resolve_socket();
+                    rt.block_on(run(&path, &agent, &n, &stop, &socket, runtime::resolve()?))
+                });
             let _ = state(
                 &path,
                 &match &result {
@@ -301,31 +316,61 @@ async fn until_stopped(signal: &Path) {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
-async fn run(path: &Path, agent: &str, n: &str, stop: &Path) -> Result<(), String> {
-    let server = tokio::select! {
-        biased;
-        () = until_stopped(stop) => return Ok(()),
-        result = prepare(path, agent,n) => result?,
-    };
-    let mut previous_port = 0;
-    while !stop.exists() {
-        match server.serve(path, previous_port, stop).await? {
-            Some(port) => previous_port = port,
-            None => break,
-        }
-    }
-    Ok(())
-}
-async fn prepare(path: &Path, agent: &str, n: &str) -> Result<Server, String> {
-    let socket = crate::agent::resolve_socket();
-    let profile = n.strip_prefix("profile.");
-    let network = if profile.is_some() {
+async fn run(
+    path: &Path,
+    agent: &str,
+    n: &str,
+    stop: &Path,
+    socket: &Path,
+    runtime: runtime::Runtime,
+) -> Result<(), String> {
+    let network = if n.starts_with("profile.") {
         None
     } else {
         Some(n.parse().map_err(|_| "Invalid network ID")?)
     };
+    let browser = if network.is_none() {
+        Some(browser::Browser::listen(path).await?)
+    } else {
+        None
+    };
+    let mut previous_port = 0;
+    while !stop.exists() {
+        let server = tokio::select! {
+            biased;
+            () = until_stopped(stop) => break,
+            result = prepare(socket, agent, network) => result?,
+        };
+        let (data, _profile_guard) = if browser.is_some() {
+            let data = path.join(server.profile.to_string());
+            fs::create_dir_all(&data).map_err(|e| e.to_string())?;
+            // Older trays supervise this directory directly. Keep their lock
+            // while using its database and outbox, including during shutdown.
+            let guard = acquire(&data)?
+                .ok_or("Another tray is using this profile's Open WebUI. Stop it and retry.")?;
+            (data, Some(guard))
+        } else {
+            (path.to_owned(), None)
+        };
+        let restart = server
+            .serve(path, &data, previous_port, stop, browser.as_ref(), &runtime)
+            .await?;
+        if browser.is_none() {
+            match restart {
+                Some(port) => previous_port = port,
+                None => break,
+            }
+        }
+    }
+    Ok(())
+}
+async fn prepare(
+    socket: &Path,
+    agent: &str,
+    network: Option<tsunagi::NetworkId>,
+) -> Result<Server, String> {
     let owner = if let Some(net) = network {
-        let owner = tsunagi::ipc::network_owner(&socket, net)
+        let owner = tsunagi::ipc::network_owner(socket, net)
             .await
             .map_err(|e| e.to_string())?
             .ok_or("Network is no longer enabled")?;
@@ -336,26 +381,28 @@ async fn prepare(path: &Path, agent: &str, n: &str) -> Result<Server, String> {
     } else {
         None
     };
+    let scope = network.map(|n| n.to_string());
     let snapshot = tsunagi::ipc::ai(
-        &socket,
-        if profile.is_some() { "profile" } else { n },
+        socket,
+        scope.as_deref().unwrap_or("profile"),
         r#"{"action":"workspace"}"#.into(),
     )
     .await
     .map_err(|e| e.to_string())?;
     let snapshot: tsunagi_ai::Snapshot =
         serde_json::from_str(&snapshot).map_err(|_| "Invalid network catalog")?;
-    if snapshot.device != agent || profile.is_some_and(|p| p != snapshot.profile) {
-        return Err("Active identity changed".into());
+    if snapshot.device != agent {
+        return Err("Agent identity changed".into());
     }
-    state(path, &Status::PreparingRuntime)?;
     Ok(Server {
-        socket,
+        socket: socket.to_owned(),
         network,
         owner,
-        runtime: runtime::resolve()?,
         gateway: snapshot.gateway,
-        profile: snapshot.profile,
+        profile: snapshot
+            .profile
+            .parse()
+            .map_err(|_| "Invalid profile identity")?,
         owner_key: snapshot
             .workspace_key
             .ok_or("Profile gateway authorization unavailable")?,
@@ -365,87 +412,111 @@ struct Server {
     socket: PathBuf,
     network: Option<tsunagi::NetworkId>,
     owner: Option<(tsunagi::iroh_types::EndpointId, u32)>,
-    runtime: runtime::Runtime,
     gateway: String,
-    profile: String,
+    profile: tsunagi::iroh_types::EndpointId,
     owner_key: String,
 }
 impl Server {
     async fn serve(
         &self,
         path: &Path,
+        data: &Path,
         previous_port: u16,
         stop: &Path,
+        browser: Option<&browser::Browser>,
+        runtime: &runtime::Runtime,
     ) -> Result<Option<u16>, String> {
         state(path, &Status::Starting)?;
-        let script = path.join("launch.py");
+        let script = data.join("launch.py");
         fs::write(
-            path.join("owner_pipe.py"),
+            data.join("owner_pipe.py"),
             include_str!("webui/owner_pipe.py"),
         )
         .map_err(|e| e.to_string())?;
         fs::write(
-            path.join("client_tools.py"),
+            data.join("client_tools.py"),
             include_str!("webui/client_tools.py"),
         )
         .map_err(|e| e.to_string())?;
         fs::write(
-            path.join("chat_sync.py"),
+            data.join("chat_sync.py"),
             include_str!("webui/chat_sync.py"),
         )
         .map_err(|e| e.to_string())?;
         fs::write(
-            path.join("model_picker.js"),
+            data.join("model_picker.js"),
             include_str!("webui/model_picker.js"),
         )
         .map_err(|e| e.to_string())?;
         fs::write(&script, include_str!("webui.py")).map_err(|e| e.to_string())?;
-        let port_file = path.join("port");
+        let port_file = data.join("port");
         fs::write(&port_file, "").map_err(|e| e.to_string())?;
         let nonce = hex::encode(rand::random::<[u8; 32]>());
-        let mut cmd = std::process::Command::new(&self.runtime.python);
-        let log = File::create(path.join("startup.log")).map_err(|e| e.to_string())?;
-        cmd.env("TSUNAGI_PROFILE", &self.profile)
+        let mut cmd = std::process::Command::new(&runtime.python);
+        let log = File::create(data.join("startup.log")).map_err(|e| e.to_string())?;
+        cmd.env("TSUNAGI_PROFILE", self.profile.to_string())
             .env("TSUNAGI_WORKSPACE_TOKEN", &self.owner_key);
-        cmd.args(["-I", "-B"])
-            .arg(script)
-            .arg(&self.runtime.packages)
-            .arg(path)
+        cmd.arg("-I");
+        if let Some(browser) = browser {
+            fs::write(
+                data.join("profile_origin.py"),
+                include_str!("webui/profile_origin.py"),
+            )
+            .map_err(|e| e.to_string())?;
+            cmd.env("TSUNAGI_BROWSER_PORT", browser.port.to_string())
+                .args([
+                    "-X",
+                    &format!("pycache_prefix={}", path.join("bytecode").display()),
+                ]);
+        } else {
+            cmd.env_remove("TSUNAGI_BROWSER_PORT").arg("-B");
+        }
+        cmd.arg(script)
+            .arg(&runtime.packages)
+            .arg(data)
             .arg(&self.gateway)
             .arg(previous_port.to_string())
-            .current_dir(path)
+            .current_dir(data)
             .stdout(Stdio::null())
             .stderr(Stdio::from(log));
         let mut worker = process::Worker::spawn(cmd, &nonce)
             .await
             .map_err(|e| format!("Cannot start managed Open WebUI Python: {e}"))?;
-        let result = tokio::select! {
-            biased;
-            () = until_stopped(stop) => Ok(None),
-            result = self.observe(path, &port_file, &nonce, &mut worker.child) => result,
-        };
-        // Keep the lock until the worker has exited and its port is released.
-        worker.shutdown().await.map_err(|e| e.to_string())?;
-        result
-    }
-    async fn observe(
-        &self,
-        path: &Path,
-        port_file: &Path,
-        nonce: &str,
-        child: &mut tokio::process::Child,
-    ) -> Result<Option<u16>, String> {
         let http = tsunagi_ai::http_client()?
             .no_proxy()
             .timeout(Duration::from_secs(2))
             .build()
             .map_err(|e| e.to_string())?;
+        let result = tokio::select! {
+            biased;
+            () = until_stopped(stop) => Ok(None),
+            () = self.session_ended(&http) => Ok(None),
+            result = Self::observe(path, &port_file, &nonce, &mut worker.child, browser, &http) => result,
+        };
+        if let Some(browser) = browser {
+            browser.route(None);
+            if !stop.exists() && result.is_ok() {
+                state(path, &Status::Restarting)?;
+            }
+        }
+        // Keep the lock until the worker has exited and its port is released.
+        worker.shutdown().await.map_err(|e| e.to_string())?;
+        result
+    }
+    async fn observe(
+        path: &Path,
+        port_file: &Path,
+        nonce: &str,
+        child: &mut tokio::process::Child,
+        browser: Option<&browser::Browser>,
+        http: &reqwest::Client,
+    ) -> Result<Option<u16>, String> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(150);
         let (port, generation) = loop {
             if let Some(code) = child.try_wait().map_err(|e| e.to_string())? {
                 return Err(format!(
                     "Open WebUI exited ({code}). See {}",
-                    path.join("startup.log").display()
+                    port_file.with_file_name("startup.log").display()
                 ));
             }
             if tokio::time::Instant::now() > deadline {
@@ -464,32 +535,21 @@ impl Server {
                     .is_ok_and(|r| r.status().is_success())
                 {
                     let generation = publish_generation(path)?;
+                    let url = if let Some(browser) = browser {
+                        browser.route(Some(port));
+                        format!("http://127.0.0.1:{}", browser.port)
+                    } else {
+                        url
+                    };
                     state(path, &Status::Ready(url))?;
                     break (port, generation);
                 }
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         };
-        let mut poll = tokio::time::interval(Duration::from_secs(3));
-        let mut last_seen = tokio::time::Instant::now();
         loop {
             tokio::select! {
                 result=child.wait()=>return Err(format!("Open WebUI exited ({})",result.map_err(|e|e.to_string())?)),
-                _=poll.tick()=>{
-                    if let Some(n)=self.network{
-                        match tsunagi::ipc::network_owner(&self.socket,n).await{
-                            Ok(owner) if owner!=self.owner=>break,
-                            Err(_) if last_seen.elapsed()>=Duration::from_secs(12)=>break,
-                            _=>{}
-                        }
-                    }
-                    match http.get(format!("{}/session",self.gateway)).bearer_auth(&self.owner_key).send().await {
-                        Ok(r) if r.status().is_success()=>last_seen=tokio::time::Instant::now(),
-                        Ok(_)=>break,
-                        Err(_) if last_seen.elapsed()>=Duration::from_secs(12)=>break,
-                        Err(_)=>{}
-                    }
-                },
                 _=tokio::time::sleep(Duration::from_millis(350))=>{
                     if take_restart(path,&generation)? {
                         return Ok(Some(port));
@@ -497,7 +557,36 @@ impl Server {
                 },
             }
         }
-        Ok(None)
+    }
+
+    async fn session_ended(&self, http: &reqwest::Client) {
+        let mut poll = tokio::time::interval(if self.network.is_some() {
+            Duration::from_secs(3)
+        } else {
+            Duration::from_millis(750)
+        });
+        let mut last_seen = tokio::time::Instant::now();
+        loop {
+            poll.tick().await;
+            if let Some(n) = self.network {
+                match tsunagi::ipc::network_owner(&self.socket, n).await {
+                    Ok(owner) if owner != self.owner => break,
+                    Err(_) if last_seen.elapsed() >= Duration::from_secs(12) => break,
+                    _ => {}
+                }
+            }
+            match http
+                .get(format!("{}/session", self.gateway))
+                .bearer_auth(&self.owner_key)
+                .send()
+                .await
+            {
+                Ok(r) if r.status().is_success() => last_seen = tokio::time::Instant::now(),
+                Ok(_) => break,
+                Err(_) if last_seen.elapsed() >= Duration::from_secs(12) => break,
+                Err(_) => {}
+            }
+        }
     }
 }
 

@@ -2,13 +2,13 @@
 
 Open **AI endpoints** on the active profile in the tray. Under **My endpoints**, choose **Add endpoint**, a serving device, a display name and an adapter. An HTTP endpoint takes a base URL and optional provider key. **Codex CLI** and **Claude Code** discover installed executables and check the login of the OS user running the tray on the selected device. On a remote device use **Find installed CLI** to select an installation. The serving agent must be reachable for changes, and its desktop tray handles CLI discovery and launch.
 
-An endpoint is immediately available to paired devices using this profile. Use **Network sharing** to publish it to other identities on selected networks. Opening endpoints from a network card also shows **Shared on this network**. **Refresh models** reads the provider catalog. **Test** measures time to first text and generation speed from the consuming device.
+An endpoint is immediately available to paired devices using this profile. Use **Network sharing** to publish it to other identities on selected networks. To see the endpoints a peer shares, open the network’s **Devices** list and choose **AI** beside the peer. **Refresh models** reads the provider catalog. **Test** measures time to first text and generation speed from the consuming device.
 
 The network API URL ends in `/v1`. Append `/models` or `/chat/completions`. Its model IDs identify the serving device, endpoint and upstream model. This listener binds to loopback by default. Changing `--ai-bind` makes published endpoints available on the selected interface. The private profile API has a separate loopback listener and a profile-scoped bearer credential issued by local management IPC.
 
 ## Open WebUI
 
-Choose **Start Open WebUI** on the profile or network card and open its link when ready. Each client stores its local Open WebUI projection and pending sends under the profile. Paired clients on the same active profile share chat IDs, titles, messages, generation progress and deletions. The creating agent orders each conversation. If it is offline, a client can read its replica and queue a turn until that agent returns. Closing the browser window leaves the agent running. Removing a profile or deleting a chat is independent of deleting an endpoint. Earlier network-local chat databases are left on disk and are outside the profile history.
+Choose **Start Open WebUI** under the active profile and open its link when ready. Each client stores its local Open WebUI projection and pending sends under the profile. Paired clients on the same active profile share chat IDs, titles, messages, generation progress and deletions. The creating agent orders each conversation. If it is offline, a client can read its replica and queue a turn until that agent returns. Closing the browser window leaves the agent running. Removing a profile or deleting a chat is independent of deleting an endpoint. Earlier network-local chat databases are left on disk and are outside the profile history.
 
 The model picker shows the endpoint name for CLI models named `auto`. The provider icon identifies Claude Code, Codex CLI, HTTP or a shared CLI whose family is private. The second line identifies the serving node. A monitor means this device and a network icon means a remote device. Hover over the row label for the full model ID, endpoint, host and test status. Search accepts a model, endpoint, node or provider name.
 
@@ -18,7 +18,7 @@ The sending Open WebUI process runs the chat tools. A follower observes the resu
 
 Windows Setup offers the **Open WebUI** component. On Arch the runtime is supplied by `tsunagi-client-openwebui`. It includes Python 3.12.16 and Open WebUI 0.14.0. Linux can also use an existing Python 3.11 or 3.12 environment with `open-webui==0.14.0` installed. Set `TSUNAGI_WEBUI_PYTHON` to its absolute interpreter path. macOS supports serving endpoints to these clients. The agent can run without Python.
 
-Switching the active profile closes the old profile's workspace access. The restart control reopens the WebUI on its previous port when available. The stop control closes the local server and retains the profile's chats. Quitting the tray shuts down its servers.
+Once started, Open WebUI follows the active profile in the same browser tab. Bookmark the loopback link from the tray for a permanent entry point. The tray keeps the port open while it replaces the Python worker. Each profile has its own `*.localhost` name on that port, browser storage, database and gateway credentials. Switching opens the new profile’s chat list. Restarting the same profile reloads the current page. **Stop** releases the port and keeps the chats. The next launch reuses the saved port. Quitting the tray shuts down the worker.
 
 ## Transport and compatibility
 

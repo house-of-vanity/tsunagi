@@ -15,8 +15,8 @@ administrator (it asks):
 
 For unattended setup use `/TYPE=full`, `/COMPONENTS="agent,agent\tray"`, or
 `/TYPE=minimal`. Run Setup again to change components. Removing the web
-component keeps your per-network chat data. Start the interface from its
-network card after installation.
+component keeps your profile’s chat data. Start the interface from the
+active profile in the tray after installation.
 
 Where things live: the device's identity and networks in
 `%ProgramData%\Tsunagi\data` (readable only by administrators and the system),

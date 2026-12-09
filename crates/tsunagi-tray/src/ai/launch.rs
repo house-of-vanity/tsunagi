@@ -60,7 +60,7 @@ pub(super) fn row(
         let catalog = catalog.on_hover_text(
             summary
                 .as_deref()
-                .unwrap_or("Browse this network’s AI endpoints"),
+                .unwrap_or("Manage this profile’s AI endpoints"),
         );
         if let Some(summary) = summary {
             let font = egui::TextStyle::Small.resolve(ui.style());
@@ -155,8 +155,8 @@ fn control(
             egui::Spinner::new().paint_at(&child, spinner);
             response.on_disabled_hover_text(match status {
                 Status::PreparingRuntime => "Preparing the Python runtime and Open WebUI files",
-                Status::Restarting => "Restarting this network's Open WebUI server",
-                Status::Stopping => "Unloading this network's Open WebUI server",
+                Status::Restarting => "Restarting Open WebUI for the active profile",
+                Status::Stopping => "Unloading Open WebUI",
                 _ => "Waiting for the local Open WebUI server to respond",
             });
             None

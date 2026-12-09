@@ -136,12 +136,10 @@ impl AiUi {
             state.manage = false;
             state.filter = Some(peer.into());
             state.refresh = None;
+            state.error = None;
         }
     }
-    pub(crate) fn card(&self, ui: &mut egui::Ui, id: &str, owner: &str) {
-        let mut nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
-        let state = nets.entry(id.into()).or_default();
-        let mut fetch = false;
+    fn refresh_catalog(&self, ctx: &egui::Context, id: &str, state: &mut Network) {
         if !state.busy
             && state
                 .refresh
@@ -149,8 +147,12 @@ impl AiUi {
             && (state.view.is_some() || state.error.is_none())
         {
             state.busy = true;
-            fetch = true;
+            self.request(ctx, id, Command::List, None);
         }
+    }
+    pub(crate) fn profile_card(&self, ui: &mut egui::Ui, id: &str, owner: &str) {
+        let mut nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
+        let state = nets.entry(id.into()).or_default();
         if webui::SUPPORTED
             && state
                 .status_checked
@@ -186,19 +188,8 @@ impl AiUi {
         }
         let counts = state.view.as_ref().map(|view| {
             (
-                if id.starts_with("profile.") {
-                    view.mine.len()
-                } else {
-                    view.rows.len()
-                },
-                (if id.starts_with("profile.") {
-                    &view.mine
-                } else {
-                    &view.rows
-                })
-                .iter()
-                .map(|r| r.models.len())
-                .sum(),
+                view.mine.len(),
+                view.mine.iter().map(|r| r.models.len()).sum(),
             )
         });
         let (browse, action) = launch::row(ui, &state.webui, counts);
@@ -254,9 +245,7 @@ impl AiUi {
         }) {
             ui.colored_label(ui.visuals().error_fg_color, e);
         }
-        if fetch {
-            self.request(ui.ctx(), id, Command::List, None);
-        }
+        self.refresh_catalog(ui.ctx(), id, state);
         ui.ctx()
             .request_repaint_after(Duration::from_millis(if state.starting.is_some() {
                 250
@@ -349,6 +338,10 @@ impl AiUi {
                             cmd,
                             state.view.as_ref().map(|v| v.profile.clone()),
                         );
+                    }
+                    if !id.starts_with("profile.") {
+                        self.refresh_catalog(ctx, &id, state);
+                        ctx.request_repaint_after(Duration::from_secs(3));
                     }
                 },
             );
