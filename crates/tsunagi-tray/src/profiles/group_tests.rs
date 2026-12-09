@@ -25,11 +25,74 @@ fn label(out: &FullOutput, target: &str) -> Option<Rect> {
 }
 
 #[test]
+fn narrow_menu_displays_the_entire_code_and_both_export_actions_in_place() {
+    let ctx = Context::default();
+    ctx.set_fonts(tsunagi_ui::app_fonts());
+    let value = "C0DE-1234-ABCD-EFGH-IJKL-MNOP";
+    let code = tsunagi::identity::PairingCode::parse(value).unwrap();
+    let expiry = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 300;
+    let group = DeviceGroup {
+        members: vec![peer()],
+        code: Some((code, expiry)),
+        ..Default::default()
+    };
+    let mut menu = GroupMenu::default();
+    let mut draw = |events: Vec<Event>| {
+        ctx.run(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_width(248.);
+                    ui.spacing_mut().interact_size.y = 21.;
+                    ui.spacing_mut().item_spacing = egui::vec2(4., 2.);
+                    assert!(menu.contents(ui, &group).is_none());
+                    ui.label("after menu");
+                });
+            },
+        )
+    };
+    let idle = draw(vec![]);
+    let pos = label(&idle, "Invite").unwrap().center();
+    for pressed in [true, false] {
+        draw(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ]);
+    }
+    let shown = draw(vec![]);
+    let code = shown
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == value => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    assert!(!code.galley.elided);
+    assert!(code.visual_bounding_rect().right() < label(&shown, icon::COPY).unwrap().left());
+    assert!(label(&shown, icon::QR_CODE).is_some());
+    assert_eq!(label(&idle, "after menu"), label(&shown, "after menu"));
+}
+
+#[test]
 fn unlink_requires_confirmation_for_the_selected_device() {
     let ctx = Context::default();
     let device = peer();
     let group = DeviceGroup {
         members: vec![device.clone()],
+        networks: vec![(tsunagi::NetworkId::from_bytes([7; 32]), "Home".into())],
         ..Default::default()
     };
     let mut state = GroupMenu::default();
@@ -44,6 +107,7 @@ fn unlink_requires_confirmation_for_the_selected_device() {
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     action = state.contents(ui, &group);
+                    ui.label("after menu");
                 });
             },
         );
@@ -56,9 +120,22 @@ fn unlink_requires_confirmation_for_the_selected_device() {
         modifiers: Default::default(),
     };
     let (out, _) = draw(vec![]);
+    let bottom = label(&out, "after menu").unwrap().top();
     let at = label(&out, icon::LINK_BREAK).unwrap().center();
     draw(vec![Event::PointerMoved(at), button(at, true)]);
     assert!(draw(vec![button(at, false)]).1.is_none());
+    let (confirm, _) = draw(vec![]);
+    assert!((label(&confirm, "after menu").unwrap().top() - bottom).abs() < 1.);
+    assert!(label(&confirm, "Invite").is_none());
+    let rotate = label(&confirm, "Revoke access…").unwrap().center();
+    draw(vec![Event::PointerMoved(rotate), button(rotate, true)]);
+    draw(vec![button(rotate, false)]);
+    let (keys, _) = draw(vec![]);
+    assert!((label(&keys, "after menu").unwrap().top() - bottom).abs() < 1.);
+    assert!(label(&keys, "Home").is_some());
+    let back = label(&keys, icon::ARROW_LEFT).unwrap().center();
+    draw(vec![Event::PointerMoved(back), button(back, true)]);
+    draw(vec![button(back, false)]);
     let (confirm, _) = draw(vec![]);
     let at = label(&confirm, "Unlink").unwrap().center();
     draw(vec![Event::PointerMoved(at), button(at, true)]);
@@ -102,7 +179,7 @@ fn profile_popup_keeps_pairing_and_deletion_actions_reachable() {
         let out = ctx.run(
             egui::RawInput {
                 events,
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(360., 600.))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(288., 500.))),
                 ..Default::default()
             },
             |ctx| {
@@ -146,10 +223,14 @@ fn profile_popup_keeps_pairing_and_deletion_actions_reachable() {
         )))
         .is_none()
     );
+    let baseline = at("This device").y;
     assert!(click(at("Enter code")).is_none());
-    at("Paste");
+    at(icon::CLIPBOARD);
+    assert!(click(at(icon::ARROW_LEFT)).is_none());
+    assert!((at("This device").y - baseline).abs() < 1.);
     assert!(click(at(icon::TRASH)).is_none());
-    assert!(click(at("Cancel")).is_none());
+    assert!((at("This device").y - baseline).abs() < 1.);
+    assert!(click(at(icon::X)).is_none());
     assert!(click(at(icon::TRASH)).is_none());
-    assert!(matches!(click(at("Delete profile")),Some(ProfileAction::Delete(id)) if id==active));
+    assert!(matches!(click(at("Delete for all")),Some(ProfileAction::Delete(id)) if id==active));
 }

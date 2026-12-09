@@ -1,139 +1,441 @@
-//! Device management for the desktop profile menu and Android pairing screen.
+//! Device management in a bounded panel shared by desktop and Android.
+use crate::widgets::{hint, menu_icon, menu_row, row_start};
+use egui::{Label, RichText, Ui};
 use egui_phosphor::regular as icon;
-use tsunagi::identity::{DeviceGroup, GroupAction, GroupDevice};
+use std::collections::BTreeSet;
+use tsunagi::NetworkId;
+use tsunagi::identity::{DeviceGroup, GroupAction, GroupDevice, GroupInvite};
 use tsunagi::iroh_types::EndpointId;
 
-/// Roster actions and pairing form shared by both clients.
-#[derive(Clone, Default)]
-pub struct GroupMenu {
-    unlink: Option<EndpointId>,
-    /// State of code entry and camera or clipboard requests.
-    pub pairing: super::Form,
-    rotate: bool,
-    networks: std::collections::BTreeSet<tsunagi::NetworkId>,
-    leave: bool,
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Page {
+    #[default]
+    Devices,
+    Code,
+    Enter,
+    Review(EndpointId, [u8; 16]),
+    Unlink(EndpointId),
+    Networks(EndpointId),
+    Leave,
 }
 
-fn name(ui: &mut egui::Ui, device: &GroupDevice) {
-    let id = device.id.to_string();
-    let short = &id[..10];
-    let label = if device.name.is_empty() {
-        short
+/// Current device-management view and its temporary selection.
+#[derive(Clone, Default)]
+pub struct GroupMenu {
+    page: Page,
+    /// State of code entry and camera or clipboard requests.
+    pub pairing: super::Form,
+    networks: BTreeSet<NetworkId>,
+    reveal_code: bool,
+    waiting: Option<std::time::Instant>,
+}
+
+fn name(device: &GroupDevice) -> String {
+    if device.name.is_empty() {
+        device.id.to_string()[..10].to_owned()
     } else {
-        &device.name
+        device.name.clone()
+    }
+}
+
+fn identity(ui: &mut Ui, device: &GroupDevice) {
+    hint(
+        ui.add(Label::new(name(device)).truncate()),
+        &format!("{}\n{}", name(device), device.id),
+    );
+}
+
+fn status(ui: &mut Ui, online: bool) {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(12., 14.), egui::Sense::hover());
+    let color = if online {
+        egui::Color32::from_rgb(63, 180, 90)
+    } else {
+        ui.visuals().weak_text_color()
     };
-    ui.add(egui::Label::new(label).truncate())
-        .on_hover_text(format!("{label}\n{id}"));
+    ui.painter().circle_filled(rect.center(), 3., color);
+    hint(r, if online { "Online" } else { "Offline" });
+}
+
+fn heading(ui: &mut Ui, glyph: &str, title: &str) {
+    row_start(ui, |ui| {
+        ui.weak(glyph);
+        ui.add(Label::new(RichText::new(title).strong()).truncate());
+    });
+}
+
+fn warning(ui: &mut Ui, title: &str, detail: &str) {
+    hint(
+        ui.add(Label::new(RichText::new(title).small()).truncate()),
+        detail,
+    );
 }
 
 impl GroupMenu {
-    /// Render device membership, invitation and revocation controls.
-    pub fn contents(&mut self, ui: &mut egui::Ui, group: &DeviceGroup) -> Option<GroupAction> {
-        if self
-            .unlink
-            .is_some_and(|id| !group.members.iter().any(|d| d.id == id))
-        {
-            self.unlink = None;
+    /// Switch pages in place. The number of visible rows depends on the roster,
+    /// so entering a code or reviewing a destructive action never shifts the menu.
+    pub fn contents(&mut self, ui: &mut Ui, group: &DeviceGroup) -> Option<GroupAction> {
+        let find_device = |id| group.members.iter().find(|d| d.id == id);
+        let find_invite = |id, nonce| {
+            group
+                .invites
+                .iter()
+                .find(|i| i.device.id == id && i.nonce == nonce && i.incoming)
+        };
+        self.page = match self.page {
+            Page::Devices if self.reveal_code && group.code.is_some() => Page::Code,
+            Page::Code if group.code.is_none() => Page::Devices,
+            Page::Enter if !group.members.is_empty() => Page::Devices,
+            Page::Leave if group.members.is_empty() => Page::Devices,
+            Page::Unlink(id) | Page::Networks(id) if find_device(id).is_none() => Page::Devices,
+            Page::Review(id, nonce) if find_invite(id, nonce).is_none() => Page::Devices,
+            page => page,
+        };
+        if self.page != Page::Devices {
+            self.reveal_code = false;
         }
-        ui.horizontal(|ui| {
-            ui.label(format!(
-                "{} My devices · {}",
-                icon::DEVICES,
-                group.members.len() + 1
-            ));
-        });
-        let mut action = self.pairing.show(
-            ui,
-            group,
-            ui.ctx().os() == egui::os::OperatingSystem::Android,
-        );
-        for device in &group.members {
-            ui.horizontal(|ui| {
-                let color = if device.online {
-                    egui::Color32::from_rgb(60, 176, 74)
+        let page = self.page;
+        let mut action = None;
+        self.header(ui, group, page, &mut action);
+
+        let mobile = ui.ctx().os() == egui::os::OperatingSystem::Android;
+        let slots =
+            (1 + group.members.len() + group.invites.len()).clamp(1, if mobile { 8 } else { 3 });
+        let row = ui.spacing().interact_size.y;
+        let gap = ui.spacing().item_spacing.y;
+        let height = slots as f32 * (row + gap) - gap;
+        egui::ScrollArea::vertical()
+            .id_salt(("group-body", std::mem::discriminant(&page)))
+            .auto_shrink([false, false])
+            .min_scrolled_height(height)
+            .max_height(height)
+            .show(ui, |ui| self.body(ui, group, page, mobile, &mut action));
+        action
+    }
+
+    fn header(
+        &mut self,
+        ui: &mut Ui,
+        group: &DeviceGroup,
+        page: Page,
+        action: &mut Option<GroupAction>,
+    ) {
+        menu_row(ui, |ui| {
+            if page != Page::Devices && menu_icon(ui, icon::ARROW_LEFT, "Back").clicked() {
+                self.page = if let Page::Networks(id) = page {
+                    Page::Unlink(id)
                 } else {
-                    ui.visuals().weak_text_color()
+                    Page::Devices
                 };
-                ui.colored_label(color, "●")
-                    .on_hover_text(if device.online { "Online" } else { "Offline" });
-                name(ui, device);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .small_button(icon::LINK_BREAK)
-                        .on_hover_text("Unlink device")
-                        .clicked()
-                    {
-                        self.unlink = Some(device.id);
-                        self.rotate = false;
-                        self.networks.clear();
+                self.pairing = Default::default();
+                self.networks.clear();
+            }
+            match page {
+                Page::Devices => {
+                    if group.members.is_empty() && ui.small_button("Enter code").clicked() {
+                        self.page = Page::Enter;
+                        self.pairing = super::Form {
+                            focus: true,
+                            ..Default::default()
+                        };
                     }
-                });
-            });
-            if self.unlink == Some(device.id) {
-                ui.label(egui::RichText::new("Stop syncing with this device?").small());
-                if !group.networks.is_empty() {
-                    ui.checkbox(&mut self.rotate, "Also replace network keys");
-                    if self.rotate {
-                        ui.label(egui::RichText::new("Selected networks get a new ID and secret. Other devices outside this group must join again.").small());
-                        for (id, name) in &group.networks {
-                            let mut on = self.networks.contains(id);
-                            if ui
-                                .checkbox(&mut on, format!("{} · {}", name, &id.to_string()[..7]))
-                                .on_hover_text(id.to_string())
-                                .changed()
-                            {
-                                if on {
-                                    self.networks.insert(*id);
-                                } else {
-                                    self.networks.remove(id);
-                                }
-                            }
+                    if hint(
+                        ui.small_button("Invite"),
+                        "Create or show a single-use pairing code",
+                    )
+                    .clicked()
+                    {
+                        if group.code.is_some() {
+                            self.page = Page::Code;
+                        } else {
+                            self.reveal_code = true;
+                            *action = Some(GroupAction::CreateCode);
                         }
                     }
+                    heading(
+                        ui,
+                        icon::DEVICES,
+                        &format!("My devices · {}", group.members.len() + 1),
+                    );
                 }
-                ui.horizontal(|ui| {
-                    if ui.small_button("Cancel").clicked() {
-                        self.unlink = None;
+                Page::Code => {
+                    if menu_icon(ui, icon::X, "Invalidate this code").clicked() {
+                        *action = Some(GroupAction::CancelCode);
+                        self.page = Page::Devices;
                     }
+                    if menu_icon(ui, icon::QR_CODE, "Show QR").clicked() {
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(egui::Id::new("pair-qr-open"), true));
+                    }
+                    if let Some((_, expires)) = &group.code {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs();
+                        let left = expires.saturating_sub(now);
+                        hint(
+                            ui.small(format!("{}:{:02}", left / 60, left % 60)),
+                            "Time until this code expires",
+                        );
+                    }
+                    heading(ui, icon::KEY, "Pairing code");
+                }
+                Page::Enter => {
+                    if let Some(error) = &self.pairing.error {
+                        let label = ui.add(
+                            Label::new(
+                                RichText::new("Invalid code").color(ui.visuals().error_fg_color),
+                            )
+                            .truncate(),
+                        );
+                        hint(label, error);
+                    }
+                    heading(ui, icon::KEY, "Enter code");
+                }
+                Page::Review(_, _) => heading(ui, icon::USER_PLUS, "Join group?"),
+                Page::Unlink(_) => heading(ui, icon::LINK_BREAK, "Unlink device?"),
+                Page::Networks(id) => {
+                    let allowed: Vec<_> = group
+                        .networks
+                        .iter()
+                        .map(|(net, _)| *net)
+                        .filter(|net| self.networks.contains(net))
+                        .collect();
                     if ui
-                        .add_enabled(
-                            !self.rotate || !self.networks.is_empty(),
-                            egui::Button::new(if self.rotate {
-                                "Unlink and replace keys"
-                            } else {
-                                "Unlink"
-                            })
-                            .small(),
-                        )
+                        .add_enabled(!allowed.is_empty(), egui::Button::new("Revoke").small())
                         .clicked()
                     {
-                        action = Some(if self.rotate {
-                            GroupAction::Revoke(device.id, self.networks.iter().copied().collect())
-                        } else {
-                            GroupAction::Unlink(device.id)
-                        });
-                        self.unlink = None;
+                        *action = Some(GroupAction::Revoke(id, allowed));
+                        self.page = Page::Devices;
                     }
+                    heading(ui, icon::KEY, "Revoke access");
+                }
+                Page::Leave => heading(ui, icon::SIGN_OUT, "Leave group?"),
+            }
+        });
+    }
+
+    fn body(
+        &mut self,
+        ui: &mut Ui,
+        group: &DeviceGroup,
+        page: Page,
+        mobile: bool,
+        action: &mut Option<GroupAction>,
+    ) {
+        match page {
+            Page::Devices => self.roster(ui, group, mobile, action),
+            Page::Code => {
+                if let Some((code, _)) = &group.code {
+                    super::issued(ui, code);
+                }
+            }
+            Page::Enter => {
+                if let Some(claim) = self.pairing.entry(ui) {
+                    *action = Some(claim);
+                    self.page = Page::Devices;
+                    self.waiting = Some(std::time::Instant::now());
+                }
+            }
+            Page::Review(id, nonce) => {
+                if let Some(i) = group
+                    .invites
+                    .iter()
+                    .find(|i| i.device.id == id && i.nonce == nonce && i.incoming)
+                {
+                    self.review(ui, i, action);
+                }
+            }
+            Page::Unlink(id) => {
+                if let Some(d) = group.members.iter().find(|d| d.id == id) {
+                    menu_row(ui, |ui| {
+                        if ui.small_button("Unlink").clicked() {
+                            *action = Some(GroupAction::Unlink(id));
+                            self.page = Page::Devices;
+                        }
+                        row_start(ui, |ui| identity(ui, d));
+                    });
+                    menu_row(ui, |ui| {
+                        if !group.networks.is_empty()
+                            && hint(
+                                ui.small_button("Revoke access…"),
+                                "Unlink and replace keys for selected networks",
+                            )
+                            .clicked()
+                        {
+                            self.page = Page::Networks(id);
+                        }
+                        row_start(ui, |ui| {
+                            warning(
+                                ui,
+                                "Keeps existing keys",
+                                "Unlinking stops future synchronization. Replace keys to revoke access to selected networks.",
+                            )
+                        });
+                    });
+                }
+            }
+            Page::Networks(id) => {
+                if let Some(device) = group.members.iter().find(|d| d.id == id) {
+                    menu_row(ui, |ui| {
+                        row_start(ui, |ui| {
+                            warning(
+                                ui,
+                                &format!("{} · Other peers must rejoin", name(device)),
+                                "Each selected network receives a new ID and secret. Devices outside this group must rejoin.",
+                            );
+                        })
+                    });
+                }
+                self.network_choices(ui, group);
+            }
+            Page::Leave => {
+                menu_row(ui, |ui| {
+                    if ui.small_button("Leave").clicked() {
+                        *action = Some(GroupAction::Leave);
+                        self.page = Page::Devices;
+                    }
+                    row_start(ui, |ui| {
+                        warning(
+                            ui,
+                            "Stop syncing this device",
+                            "This device keeps the keys it has already received.",
+                        )
+                    });
                 });
             }
         }
-        if !group.members.is_empty()
-            && ui
-                .small_button(if self.leave {
-                    "Confirm leave"
-                } else {
-                    "Leave group…"
-                })
+    }
+
+    fn roster(
+        &mut self,
+        ui: &mut Ui,
+        group: &DeviceGroup,
+        mobile: bool,
+        action: &mut Option<GroupAction>,
+    ) {
+        for i in &group.invites {
+            menu_row(ui, |ui| {
+                if menu_icon(
+                    ui,
+                    icon::X,
+                    if i.incoming {
+                        "Decline invitation"
+                    } else {
+                        "Cancel invitation"
+                    },
+                )
                 .clicked()
-        {
-            if self.leave {
-                action = Some(GroupAction::Leave);
+                {
+                    *action = Some(GroupAction::Dismiss(i.device.id, i.nonce));
+                }
+                if i.incoming && ui.small_button("Review").clicked() {
+                    self.page = Page::Review(i.device.id, i.nonce);
+                }
+                row_start(ui, |ui| {
+                    hint(
+                        ui.weak(if i.incoming {
+                            icon::ENVELOPE
+                        } else {
+                            icon::CLOCK
+                        }),
+                        if i.incoming {
+                            "Incoming invitation"
+                        } else {
+                            "Waiting for acceptance"
+                        },
+                    );
+                    identity(ui, &i.device);
+                });
+            });
+        }
+        menu_row(ui, |ui| {
+            if !group.members.is_empty()
+                && menu_icon(ui, icon::SIGN_OUT, "Leave this group").clicked()
+            {
+                self.page = Page::Leave;
             }
-            self.leave = !self.leave;
+            row_start(ui, |ui| {
+                ui.weak(if mobile {
+                    icon::DEVICE_MOBILE
+                } else {
+                    icon::DESKTOP
+                });
+                if self.waiting.is_some_and(|at| at.elapsed().as_secs() < 8)
+                    && group.invites.is_empty()
+                    && group.members.is_empty()
+                {
+                    ui.weak("Waiting for invitation…");
+                } else {
+                    ui.weak("This device");
+                }
+            });
+        });
+        for d in &group.members {
+            menu_row(ui, |ui| {
+                if menu_icon(ui, icon::LINK_BREAK, "Unlink device").clicked() {
+                    self.page = Page::Unlink(d.id);
+                    self.networks.clear();
+                }
+                row_start(ui, |ui| {
+                    status(ui, d.online);
+                    identity(ui, d);
+                });
+            });
         }
-        if self.leave && ui.small_button("Stay in group").clicked() {
-            self.leave = false;
+    }
+
+    fn network_choices(&mut self, ui: &mut Ui, group: &DeviceGroup) {
+        for (net, label) in &group.networks {
+            let mut checked = self.networks.contains(net);
+            let name = if group
+                .networks
+                .iter()
+                .any(|(other, n)| other != net && n == label)
+            {
+                format!("{label} · {}", &net.to_string()[..7])
+            } else {
+                label.clone()
+            };
+            menu_row(ui, |ui| {
+                row_start(ui, |ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                    let check = ui.checkbox(&mut checked, name);
+                    if hint(check, &format!("{label}\n{net}")).changed() {
+                        if checked {
+                            self.networks.insert(*net);
+                        } else {
+                            self.networks.remove(net);
+                        }
+                    }
+                })
+            });
         }
-        action
+    }
+
+    fn review(&mut self, ui: &mut Ui, invite: &GroupInvite, action: &mut Option<GroupAction>) {
+        menu_row(ui, |ui| {
+            if ui.small_button("Join group").clicked() {
+                *action = Some(GroupAction::Accept(invite.device.id, invite.nonce));
+                self.page = Page::Devices;
+            }
+            row_start(ui, |ui| identity(ui, &invite.device));
+        });
+        menu_row(ui, |ui| {
+            row_start(ui, |ui| {
+                warning(
+                    ui,
+                    "Share profile and network keys with:",
+                    "All of the following devices will receive your profile signing keys and network join credentials.",
+                );
+            })
+        });
+        for d in &invite.recipients {
+            menu_row(ui, |ui| {
+                row_start(ui, |ui| {
+                    ui.weak(icon::DEVICES);
+                    identity(ui, d);
+                })
+            });
+        }
     }
 }

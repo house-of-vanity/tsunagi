@@ -1,5 +1,6 @@
 //! Pair a device using a one-time code or its equivalent QR symbol.
 mod roster;
+use crate::widgets::{hint, menu_icon, menu_row, row_start};
 use egui::{Color32, Context, Ui};
 use egui_phosphor::regular as icon;
 use qrcodegen::{QrCode, QrCodeEcc};
@@ -16,182 +17,99 @@ pub enum Input {
     Scan,
 }
 
-/// Transient editing state, separate from the agent's authoritative invitation.
+/// Transient state for manual entry, the clipboard and Android camera.
 #[derive(Clone, Default)]
 pub struct Form {
-    entering: bool,
-    draft: String,
+    draft: zeroize::Zeroizing<String>,
     error: Option<String>,
     requested: Option<Input>,
-    waiting: Option<std::time::Instant>,
+    focus: bool,
 }
 impl Form {
-    /// Handle a scanned or pasted value. Joining always requires a user gesture.
+    /// Load a scanned or pasted code into the field for review.
     pub fn receive(&mut self, text: &str) {
-        self.entering = true;
+        self.draft.zeroize();
         match PairingCode::parse(text) {
             Ok(code) => {
-                self.draft = code.expose().to_owned();
+                self.draft.push_str(code.expose());
                 self.error = None;
             }
             Err(e) => self.error = Some(e.to_string()),
         }
     }
+
     /// Consume the next platform input request.
     pub fn take_input(&mut self) -> Option<Input> {
         self.requested.take()
     }
-    /// Render code generation, entry and group consent.
-    pub fn show(&mut self, ui: &mut Ui, group: &DeviceGroup, mobile: bool) -> Option<GroupAction> {
-        let mut action = None;
-        if let Some((code, expires)) = &group.code {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            let left = expires.saturating_sub(now);
-            ui.horizontal(|ui| {
-                ui.strong("Pairing code");
-                ui.small(format!("{}:{:02}", left / 60, left % 60));
-                if ui
-                    .small_button(icon::X)
-                    .on_hover_text("Cancel code")
-                    .clicked()
-                {
-                    action = Some(GroupAction::CancelCode);
+
+    fn entry(&mut self, ui: &mut Ui) -> Option<GroupAction> {
+        let mobile = ui.ctx().os() == egui::os::OperatingSystem::Android;
+        let mut submit = false;
+        menu_row(ui, |ui| {
+            let enabled = !self.draft.trim().is_empty();
+            submit = ui
+                .add_enabled_ui(enabled, |ui| {
+                    menu_icon(ui, icon::ARROW_RIGHT, "Continue with this code")
+                })
+                .inner
+                .clicked();
+            if mobile && menu_icon(ui, icon::SCAN, "Scan QR with camera").clicked() {
+                self.requested = Some(Input::Scan);
+            }
+            let paste = menu_icon(ui, icon::CLIPBOARD, "Paste pairing code").clicked();
+            row_start(ui, |ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut *self.draft)
+                        .hint_text("Pairing code")
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(ui.available_width())
+                        .char_limit(64),
+                );
+                if field.changed() {
+                    self.error = None;
                 }
-            });
-            ui.monospace(code.expose());
-            ui.small("Use on your other device to share profiles and network keys.");
-            ui.horizontal(|ui| {
-                if ui.small_button(format!("{} Copy", icon::COPY)).clicked() {
-                    ui.ctx().copy_text(code.expose().into());
+                if std::mem::take(&mut self.focus) || paste {
+                    field.request_focus();
                 }
-                if ui
-                    .small_button(format!("{} Show QR", icon::QR_CODE))
-                    .clicked()
-                {
-                    ui.ctx()
-                        .data_mut(|d| d.insert_temp(egui::Id::new("pair-qr-open"), true));
-                }
-            });
-        } else if self.entering {
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut self.draft)
-                    .hint_text("Pairing code")
-                    .desired_width(f32::INFINITY)
-                    .char_limit(64),
-            );
-            ui.horizontal(|ui| {
-                if ui.small_button("Paste").clicked() {
+                if paste {
                     if mobile {
                         self.requested = Some(Input::Paste);
                     } else {
-                        field.request_focus();
                         ui.ctx()
                             .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                     }
                 }
-                if mobile && ui.small_button("Scan QR").clicked() {
-                    self.requested = Some(Input::Scan);
-                }
-                if ui
-                    .add_enabled(
-                        !self.draft.trim().is_empty(),
-                        egui::Button::new("Continue").small(),
-                    )
-                    .clicked()
-                {
-                    match PairingCode::parse(&self.draft) {
-                        Ok(code) => {
-                            action = Some(GroupAction::UseCode(code));
-                            self.draft.zeroize();
-                            self.error = None;
-                            self.entering = false;
-                            self.waiting = Some(std::time::Instant::now());
-                        }
-                        Err(e) => self.error = Some(e.to_string()),
-                    }
-                }
-                if ui.small_button(icon::X).on_hover_text("Cancel").clicked() {
-                    self.entering = false;
-                    self.error = None;
+                submit |=
+                    enabled && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            });
+        });
+        if submit {
+            match PairingCode::parse(&self.draft) {
+                Ok(code) => {
                     self.draft.zeroize();
+                    return Some(GroupAction::UseCode(code));
                 }
-            });
-            if let Some(error) = &self.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
+                Err(e) => self.error = Some(e.to_string()),
             }
-        } else {
-            ui.horizontal(|ui| {
-                if ui
-                    .small_button("Create code")
-                    .on_hover_text("Invite another device on this network for five minutes")
-                    .clicked()
-                {
-                    action = Some(GroupAction::CreateCode);
-                }
-                if group.members.is_empty() && ui.small_button("Enter code").clicked() {
-                    self.entering = true;
-                    self.waiting = None;
-                }
-            });
         }
-        if !group.invites.is_empty() || !group.members.is_empty() {
-            self.waiting = None;
-        }
-        if self
-            .waiting
-            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(8))
-        {
-            ui.weak("Waiting for invitation…");
-        }
-        for invite in &group.invites {
-            let peer = &invite.device;
-            let name = if peer.name.is_empty() {
-                peer.id.to_string()[..10].to_owned()
-            } else {
-                peer.name.clone()
-            };
-            if invite.incoming {
-                ui.strong(format!("Join {name}’s group?"))
-                    .on_hover_text(peer.id.to_string());
-                ui.small("All paired devices share profile keys and network credentials.");
-                ui.collapsing(
-                    format!("Devices with access ({})", invite.recipients.len()),
-                    |ui| {
-                        for d in &invite.recipients {
-                            let label = if d.name.is_empty() {
-                                d.id.to_string()[..10].to_owned()
-                            } else {
-                                d.name.clone()
-                            };
-                            ui.label(label).on_hover_text(d.id.to_string());
-                        }
-                    },
-                );
-            } else {
-                ui.small(format!("Waiting for {name}"))
-                    .on_hover_text(peer.id.to_string());
-            }
-            ui.horizontal(|ui| {
-                if invite.incoming && ui.small_button("Join group").clicked() {
-                    action = Some(GroupAction::Accept(peer.id, invite.nonce));
-                }
-                if ui
-                    .small_button(if invite.incoming {
-                        "Decline"
-                    } else {
-                        "Cancel invitation"
-                    })
-                    .clicked()
-                {
-                    action = Some(GroupAction::Dismiss(peer.id, invite.nonce));
-                }
-            });
-        }
-        action
+        None
     }
+}
+
+fn issued(ui: &mut Ui, code: &PairingCode) {
+    menu_row(ui, |ui| {
+        if menu_icon(ui, icon::COPY, "Copy pairing code").clicked() {
+            ui.ctx().copy_text(code.expose().into());
+        }
+        row_start(ui, |ui| {
+            let label = ui.add(
+                egui::Label::new(egui::RichText::new(code.expose()).monospace().strong())
+                    .truncate(),
+            );
+            hint(label, "Enter this code on your other device to pair it.");
+        });
+    });
 }
 
 /// Display a large QR in its own desktop viewport or in the phone viewport.

@@ -553,6 +553,7 @@ fn collapsed_vpn_keeps_its_address_as_peers_reconnect() {
 #[test]
 fn exit_users_scroll_a_row_inside_the_existing_card_and_disappear_on_deselection() {
     for (width, os) in [
+        (288., egui::os::OperatingSystem::Windows),
         (360., egui::os::OperatingSystem::Android),
         (860., egui::os::OperatingSystem::Mac),
     ] {

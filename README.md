@@ -100,17 +100,17 @@ Machines are called `tsunagi-<id>` until you rename them: `tsng id hostname lapt
 ### Desktop profiles
 
 The selector beside the device ID shows the active profile. Select another
-name to switch its signing identity and configured networks, or enter a name
-and press **+** to create and switch. Each device starts with **Default**,
+name to switch its signing identity and configured networks. Choose **+**,
+enter a name and press Enter to create and switch. Each device starts with **Default**,
 including networks configured before the upgrade. The device keeps its Peer ID
 across switches. The agent remembers the selected profile and each network's
 start setting after a restart.
 
-Below the profile list, open **My devices → Create code**. On the other
+Below the profile list, choose **My devices → Invite**. On the other
 device select **Enter code** and paste the code, or scan the QR with the
 Android camera. Both devices must be on the same Tsunagi network or known
 from an earlier pairing. **Show QR** opens a large desktop window. The
-five-minute code works once. Review the group and select **Join group**.
+five-minute code works once. Select **Review** on the invitation, then **Join group**.
 After acceptance, all paired devices share one list of profiles, signing keys
 and network join credentials. Matching names include the original hostname,
 with a short profile ID if hostnames also match. Create a profile from any device. To delete one everywhere,
@@ -118,8 +118,8 @@ click the trash icon beside its name and confirm. A device using the deleted
 profile switches to a remaining one. Offline devices catch up on reconnect.
 Keep at least one profile. Each device chooses its active profile independently.
 To remove a device, select its unlink icon.
-It keeps the credentials it already received. Select **Also replace network
-keys** for networks that need fresh credentials. Group members synchronize
+It keeps the credentials it already received. Choose **Revoke access…**, select
+the networks that need fresh credentials and confirm with **Revoke**. Group members synchronize
 the replacements when they reconnect. Devices outside the group must join
 the new networks separately. Use a fresh invitation to pair a device again.
 

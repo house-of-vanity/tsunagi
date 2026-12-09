@@ -70,7 +70,7 @@ fn window() -> Result<(), Box<dyn std::error::Error>> {
             .with_title("tsunagi")
             .with_app_id(icon::APP_ID)
             .with_icon(icon::window())
-            .with_inner_size([360.0, 600.0])
+            .with_inner_size([288.0, 500.0])
             .with_resizable(false),
         ..Default::default()
     };

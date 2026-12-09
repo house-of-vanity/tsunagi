@@ -70,6 +70,58 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, description: &str) -> Response {
     hint(r, description)
 }
 
+/// One full-width menu row. Reserve the trailing actions first, then give the
+/// leading content the remaining width, even for long names and input fields.
+pub fn menu_row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(
+        size,
+        egui::Layout::right_to_left(egui::Align::Center),
+        contents,
+    );
+}
+
+/// Render the leading part of a menu row from its left edge.
+pub fn row_start(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), contents);
+}
+
+/// A quiet square action with a pointer, touch and accessibility description.
+pub fn menu_icon(ui: &mut Ui, glyph: &str, description: &str) -> Response {
+    let side = ui.spacing().interact_size.y;
+    let r = ui.add_sized([side, side], egui::Button::new(glyph).frame(false));
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, r.enabled(), description));
+    hint(r, description)
+}
+
+/// A full-width, left-aligned menu choice with a check beside the active name.
+pub fn menu_choice(ui: &mut Ui, label: &str, selected: bool) -> Response {
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    r.widget_info(|| {
+        WidgetInfo::selected(WidgetType::SelectableLabel, r.enabled(), selected, label)
+    });
+    let visuals = ui.style().interact_selectable(&r, selected);
+    if r.hovered() || r.has_focus() || selected {
+        ui.painter().rect_filled(rect, 3., visuals.weak_bg_fill);
+    }
+    let ink = visuals.fg_stroke.color;
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    if selected {
+        ui.painter().text(
+            rect.left_center() + egui::vec2(9., 0.),
+            egui::Align2::CENTER_CENTER,
+            icon::CHECK,
+            font.clone(),
+            ink,
+        );
+    }
+    let mut name = rect.shrink2(egui::vec2(3., 0.));
+    name.min.x += 17.;
+    single_line(ui.painter(), name, egui::Align::Min, label, font, ink);
+    r
+}
+
 /// A field caption, or just its icon when the adjacent value is self-explanatory.
 pub(crate) fn field(ui: &mut Ui, glyph: &str, caption: &str, description: &str) {
     let label = if caption.is_empty() {

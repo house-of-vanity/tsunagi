@@ -4,10 +4,10 @@ Download `tsunagi-android-<version>-arm64-v8a.apk` from the project's GitHub rel
 
 ## Pair devices
 
-The devices icon on the home screen opens **My devices**. Choose **Create
-code → Show QR** to invite another device or **Enter code → Scan QR** to
+The devices icon on the home screen opens **My devices**. Choose **Invite**
+and tap the QR icon to invite another device, or choose **Enter code** and tap the scanner icon to
 read an invitation using the camera. Pasting works without camera access.
-Review the group and tap **Join group** to share profile keys and network credentials.
+Tap **Review**, then **Join group** to share profile keys and network credentials.
 
 ## Build from source
 

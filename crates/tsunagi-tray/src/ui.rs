@@ -53,7 +53,6 @@ pub(crate) fn draw(
                 ui.separator();
                 ui.selectable_value(&mut state.unit, Unit::Bytes, "bytes");
                 ui.selectable_value(&mut state.unit, Unit::Packets, "pkts");
-                ui.label("show:");
             });
         });
         ui.add_space(4.0);
