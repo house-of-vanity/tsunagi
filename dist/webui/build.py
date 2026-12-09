@@ -11,6 +11,10 @@ PYTHON = "3.12.16"
 
 
 def build(root):
+    platforms = {"win32": "windows", "linux": "linux"}
+    if sys.platform not in platforms:
+        raise SystemExit("The Open WebUI component supports Windows and Linux.")
+    platform = platforms[sys.platform]
     root = root.resolve()
     root.mkdir(parents=True, exist_ok=False)
     subprocess.run(["uv", "python", "install", PYTHON], check=True)
@@ -22,15 +26,10 @@ def build(root):
     ).strip()
     shutil.copytree(prefix, root / "python", symlinks=os.name != "nt",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    platform = {"win32": "windows", "darwin": "macos", "linux": "linux"}[sys.platform]
     command = ["uv", "pip", "install", "--python", python, "--target", root / "packages"]
-    env = os.environ.copy()
     if platform == "linux":
         command.extend(["--torch-backend", "cpu"])
-    if platform == "macos":
-        env["MACOSX_DEPLOYMENT_TARGET"] = "14.0"
-        command.extend(["--python-platform", "aarch64-apple-darwin"])
-    subprocess.run([*command, "-r", HERE / f"{platform}.lock"], check=True, env=env)
+    subprocess.run([*command, "-r", HERE / f"{platform}.lock"], check=True)
 
 
 if __name__ == "__main__":

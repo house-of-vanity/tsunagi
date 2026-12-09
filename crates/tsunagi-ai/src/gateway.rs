@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Weak};
 use tsunagi::{
     NetworkId,
-    ai::{AiCall, AiReply},
+    ai::{AiCall, AiReply, EndpointBadge},
     iroh_types::EndpointId,
 };
 type Shared = Weak<Service>;
@@ -316,6 +316,12 @@ async fn models(
     let results = stream::iter(rows.into_iter().map(|row| {
         let service = service.clone();
         let mine=private && owned.contains(&(row.peer.clone(),row.id.clone()));
+        let local = row.peer == snapshot.device;
+        let provider = match row.badge {
+            EndpointBadge::Remote => "http",
+            EndpointBadge::Local if mine => row.cli.binary(),
+            EndpointBadge::Local => "cli",
+        };
         async move {
             let (models, online) = if row.online {
                 let peer = parse_peer(&row.peer).ok()?;
@@ -332,10 +338,13 @@ async fn models(
             let source = format!("{} / {}", row.peer_name, row.name);
             Some(models.into_iter().map(|m| {
                 let alias = format!("{}/{}/{}", row.peer, row.id, m.id);
+                let label = if m.id == "auto" { &row.name } else { &m.id };
                 json!({
-                    "id": alias, "name": format!("{} · {} · {}", m.id, source, m.test.status),
+                    "id": alias, "name": format!("{label} · {}", row.peer_name),
                     "object": "model", "owned_by": row.peer, "kind": m.kind,
-                    "tsunagi": { "name": m.id, "kind":m.kind, "badge": row.badge,"owned":mine,"online":online, "source": source, "status": m.test.status }
+                    "tsunagi": { "name": m.id, "kind":m.kind, "badge": row.badge,"owned":mine,"online":online,
+                        "source": source, "status": m.test.status, "provider": provider,
+                        "local": local, "host": row.peer_name, "endpoint": row.name }
                 })
             }).collect::<Vec<_>>())
         }

@@ -1,6 +1,7 @@
 //! The only owner of the bundled WebUI. Reading its state never launches anything.
 mod process;
 mod runtime;
+pub(crate) const SUPPORTED: bool = cfg!(any(windows, target_os = "linux"));
 use fs4::FileExt;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -260,6 +261,9 @@ fn acquire(path: &Path) -> Result<Option<Ownership>, String> {
 }
 
 fn start_owned(agent: &str, n: &str) -> Result<(), String> {
+    if !SUPPORTED {
+        return Err("Open WebUI is available on Windows and Linux".into());
+    }
     let path = dir(agent, n)?;
     fs::create_dir_all(&path).map_err(|e| e.to_string())?;
     tsunagi::storage::restrict_dir_permissions(&path).map_err(|e| e.to_string())?;
@@ -388,6 +392,11 @@ impl Server {
         fs::write(
             path.join("chat_sync.py"),
             include_str!("webui/chat_sync.py"),
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            path.join("model_picker.js"),
+            include_str!("webui/model_picker.js"),
         )
         .map_err(|e| e.to_string())?;
         fs::write(&script, include_str!("webui.py")).map_err(|e| e.to_string())?;

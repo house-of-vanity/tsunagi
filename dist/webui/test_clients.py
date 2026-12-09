@@ -43,7 +43,7 @@ def client(root, workspace, health):
     with tempfile.TemporaryDirectory() as work:
         state = Path(work)
         shutil.copy(src / "webui.py", state / "launch.py")
-        for module in ("client_tools.py", "chat_sync.py", "owner_pipe.py"):
+        for module in ("client_tools.py", "chat_sync.py", "owner_pipe.py", "model_picker.js"):
             shutil.copy(src / "webui" / module, state)
         nonce = secrets.token_hex(32)
         with (state / "server.log").open("wb") as log:

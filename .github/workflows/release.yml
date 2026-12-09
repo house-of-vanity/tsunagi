@@ -258,7 +258,6 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, platform: linux }
-          - { os: macos-latest, platform: macos }
           - { os: windows-latest, platform: windows }
     steps:
       - uses: actions/checkout@v5
@@ -284,12 +283,6 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           bash dist/arch/build-pkg.sh "" x86_64 "$version" \
             "tsunagi-client-openwebui-${version//-/}-1-x86_64.pkg.tar.xz" "" dist/pkg/openwebui
-      - name: Package the Homebrew runtime
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          test "$(uname -m)" = arm64
-          tar -C dist/pkg -czf "tsunagi-client-openwebui-macos-aarch64-${GITHUB_REF_NAME#v}.tar.gz" openwebui
       - name: Download the Windows binaries
         if: runner.os == 'Windows'
         uses: actions/download-artifact@v8
@@ -313,7 +306,6 @@ jobs:
         with:
           name: webui-${{ matrix.platform }}
           path: |
-            tsunagi-client-openwebui-*.tar.gz
             tsunagi-client-openwebui-*.pkg.tar.xz
             tsunagi-client-openwebui-*.zip
             tsunagi-setup-*.exe
@@ -488,30 +480,29 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Verify both published macOS archives
+      - name: Verify the published macOS archive
         if: steps.stable.outputs.publish == 'true'
         id: archive
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$RUNNER_TEMP/release.json"
-          for component in desktop webui; do
-            archive="tsunagi-macos-aarch64-${RELEASE_TAG#v}.tar.gz"
-            if [[ "$component" == webui ]]; then
-              archive="tsunagi-client-openwebui-macos-aarch64-${RELEASE_TAG#v}.tar.gz"
-            fi
-            digest=$(jq -er --arg archive "$archive" '
-              select(.draft == false and .prerelease == false)
-              | .assets[] | select(.name == $archive and .state == "uploaded")
-              | .digest | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))
-            ' "$RUNNER_TEMP/release.json")
-            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-              --pattern "$archive" --dir "$RUNNER_TEMP"
-            hash="${digest#sha256:}"
-            echo "$hash  $RUNNER_TEMP/$archive" | sha256sum --check
-            echo "${component}_hash=$hash" >> "$GITHUB_OUTPUT"
-          done
+          archive="tsunagi-macos-aarch64-${RELEASE_TAG#v}.tar.gz"
+          digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" \
+            | jq -er --arg archive "$archive" '
+                select(.draft == false and .prerelease == false)
+                | .assets[] | select(.name == $archive and .state == "uploaded")
+                | .digest | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))
+              ')
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$archive" --dir "$RUNNER_TEMP"
+          hash="${digest#sha256:}"
+          actual=$(sha256sum "$RUNNER_TEMP/$archive")
+          if [[ "${actual%% *}" != "$hash" ]]; then
+            echo "::error::SHA-256 mismatch for $archive."
+            exit 1
+          fi
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v5
         if: steps.stable.outputs.publish == 'true'
@@ -524,20 +515,18 @@ jobs:
       - name: Update and push the formula and cask
         if: steps.stable.outputs.publish == 'true'
         env:
-          ARCHIVE_SHA256: ${{ steps.archive.outputs.desktop_hash }}
-          WEBUI_SHA256: ${{ steps.archive.outputs.webui_hash }}
+          ARCHIVE_SHA256: ${{ steps.archive.outputs.hash }}
         run: |
           set -euo pipefail
           # Retry from the latest tap state if another publisher pushes first.
           for attempt in 1 2 3; do
             git -C homebrew-tap fetch origin main
             git -C homebrew-tap checkout --detach --force FETCH_HEAD
-            python3 .github/scripts/update_homebrew.py homebrew-tap "$RELEASE_TAG" "$ARCHIVE_SHA256" "$WEBUI_SHA256"
+            python3 .github/scripts/update_homebrew.py homebrew-tap "$RELEASE_TAG" "$ARCHIVE_SHA256"
             cd homebrew-tap
             ruby -c Formula/tsunagi.rb
             ruby -c Casks/tsunagi-gui.rb
-            ruby -c Casks/tsunagi-client-openwebui.rb
-            git add -- Formula/tsunagi.rb Casks/tsunagi-gui.rb Casks/tsunagi-client-openwebui.rb
+            git add -u -- Formula/tsunagi.rb Casks/
             if git diff --cached --quiet; then
               exit 0
             fi

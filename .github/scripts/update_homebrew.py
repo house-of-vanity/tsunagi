@@ -1,4 +1,4 @@
-"""Update the three tap packages from the two verified macOS release archives."""
+"""Update the tap's formula and cask for a verified macOS release archive."""
 
 import argparse
 import re
@@ -8,26 +8,19 @@ VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
 SHA256 = r"[0-9a-f]{64}"
 
 
-def update_tap(tap: Path, tag: str, checksum: str, webui_checksum: str) -> None:
+def update_tap(tap: Path, tag: str, checksum: str) -> None:
     if not re.fullmatch(f"v{VERSION}", tag):
         raise ValueError("expected a stable vMAJOR.MINOR.PATCH release")
-    if not all(re.fullmatch(SHA256, digest) for digest in (checksum, webui_checksum)):
+    if not re.fullmatch(SHA256, checksum):
         raise ValueError("expected a SHA-256 digest")
 
     version = tag[1:]
     updates = {}
-    web = "Casks/tsunagi-client-openwebui.rb"
-    template = Path(__file__).resolve().parents[2] / "dist/macos/tsunagi-client-openwebui.rb.in"
-    rendered = template.read_text().replace("@VERSION@", version).replace("@SHA256@", webui_checksum)
-    for filename, version_field, hash_field, digest in (
-        ("Formula/tsunagi.rb", "VERSION = ", "SHA256 = ", checksum),
-        ("Casks/tsunagi-gui.rb", "version ", "sha256 ", checksum),
-        (web, "version ", "sha256 ", webui_checksum),
+    for filename, version_field, hash_field in (
+        ("Formula/tsunagi.rb", "VERSION = ", "SHA256 = "),
+        ("Casks/tsunagi-gui.rb", "version ", "sha256 "),
     ):
         path = tap / filename
-        if filename == web and not path.exists():
-            updates[path] = ("", rendered)
-            continue
         original = path.read_text()
         version_pattern = rf'^(  {version_field}")({VERSION})(")$'
         hash_pattern = rf'^(  {hash_field}")({SHA256})(")$'
@@ -38,12 +31,13 @@ def update_tap(tap: Path, tag: str, checksum: str, webui_checksum: str) -> None:
             print(f"Skipping older release {tag}: {filename} already has {current[0][1]}")
             return
         updated = re.sub(version_pattern, rf"\g<1>{version}\g<3>", original, flags=re.MULTILINE)
-        updated = re.sub(hash_pattern, rf"\g<1>{digest}\g<3>", updated, flags=re.MULTILINE)
-        updates[path] = (original, rendered if filename == web else updated)
+        updated = re.sub(hash_pattern, rf"\g<1>{checksum}\g<3>", updated, flags=re.MULTILINE)
+        updates[path] = (original, updated)
 
     for path, (original, updated) in updates.items():
         if updated != original:
             path.write_text(updated)
+    (tap / "Casks/tsunagi-client-openwebui.rb").unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
@@ -51,9 +45,8 @@ if __name__ == "__main__":
     parser.add_argument("tap", type=Path)
     parser.add_argument("tag")
     parser.add_argument("checksum")
-    parser.add_argument("webui_checksum")
     args = parser.parse_args()
     try:
-        update_tap(args.tap, args.tag, args.checksum, args.webui_checksum)
+        update_tap(args.tap, args.tag, args.checksum)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")

@@ -93,34 +93,29 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost
 tools = FastAPI(title="This computer", version="1", docs_url=None, redoc_url=None)
 models = {}
 
-# This Svelte slot is from the pinned 0.14.0 model picker. Keep its ARIA,
-# keyboard navigation and tooltip. Only its three visible text fields change.
+# Adapt the pinned model option. Open WebUI retains its option, selection,
+# keyboard handling, tooltip and fallback image for models without metadata.
 selector_asset = "_app/immutable/chunks/Yf8p1lHP.js"
-selector_original = (
-    "var te=Jo(),q=pe(te,!0);L(()=>re(q,(l(d()),n(()=>d().label)))),u(B,te)"
-)
-selector_fields = """
-    var te=Jo(),name=document.createElement("span"),source=document.createElement("span"),
-        status=document.createElement("span");
-    te.className="flex min-w-0 items-center gap-2";
-    name.className="truncate";
-    source.className="truncate text-xs opacity-70";
-    status.className="shrink-0 text-xs";
-    te.replaceChildren(name,source,status);
-    L(()=>{
-        l(d());
-        const item=d(), meta=item.model?.tsunagi ?? item.model?.openai?.tsunagi;
-        name.textContent=meta?.name ?? item.label;
-        source.textContent=meta?.source ?? "";
-        status.textContent=meta?.status ?? "";
-        source.title=source.textContent;
-    });
-    u(B,te)
-"""
 selector_js = (FRONTEND_BUILD_DIR / selector_asset).read_text(encoding="utf-8")
-if selector_js.count(selector_original) != 1:
-    raise RuntimeError("The installed Open WebUI model picker does not match version 0.14.0")
-selector_js = selector_js.replace(selector_original, selector_fields)
+avatar = "`${It}/models/model/profile/image?id=${d().model.id}&lang=${s().language}&v=${d().model.info?.updated_at}`"
+slots = {
+    # The list virtualizer and its rows must agree for scrolling and arrow keys.
+    "vt=32,da=10": "vt=TSUNAGI_MODEL_HEIGHT,da=10",
+    's().t("Select {{modelName}} model",{modelName:d().label})':
+        's().t("Select {{modelName}} model",{modelName:tsunagiDetails(d())})',
+    '<div class="flex min-w-0 items-center"><!></div> <div class="flex shrink-0 items-center gap-1.5">':
+        '<div class="tsunagi-model-label flex min-w-0 items-center"><!></div> <div class="flex shrink-0 items-center gap-1.5">',
+    "modelName:Xr(o.model,t().language)": "modelName:tsunagiSearchNames(o.model,Xr(o.model,t().language))",
+    avatar: "(tsunagiProviderImage(d().model) ?? " + avatar + ")",
+    "`${d().label} (${d().value})`": "tsunagiDetails(d())",
+    "var te=Jo(),q=pe(te,!0);L(()=>re(q,(l(d()),n(()=>d().label)))),u(B,te)":
+        "var te=Jo();L(()=>{l(d());tsunagiModelRow(te,n(()=>d()))}),u(B,te)",
+}
+for original, replacement in slots.items():
+    if selector_js.count(original) != 1:
+        raise RuntimeError("The installed Open WebUI model picker does not match version 0.14.0")
+    selector_js = selector_js.replace(original, replacement)
+selector_js += "\n" + Path(__file__).with_name("model_picker.js").read_text(encoding="utf-8")
 
 
 @app.get("/" + selector_asset)

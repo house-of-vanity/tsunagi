@@ -21,7 +21,7 @@ def test(root):
     with tempfile.TemporaryDirectory() as work:
         state = Path(work)
         shutil.copy(src / "webui.py", state / "launch.py")
-        for module in ("owner_pipe.py","client_tools.py","chat_sync.py"):
+        for module in ("owner_pipe.py","client_tools.py","chat_sync.py","model_picker.js"):
             shutil.copy(src / "webui" / module,state)
         nonce = secrets.token_hex(32)
         server = subprocess.Popen(

@@ -1,11 +1,14 @@
 //! Locate the optional release component without starting or installing anything.
-use std::path::{Path, PathBuf};
+#[cfg(any(test, windows, target_os = "linux"))]
+use std::path::Path;
+use std::path::PathBuf;
 
 pub(super) struct Runtime {
     pub(super) python: PathBuf,
     pub(super) packages: PathBuf,
 }
 
+#[cfg(any(test, windows, target_os = "linux"))]
 impl Runtime {
     fn installed(root: &Path) -> Option<Self> {
         let python = root.join(if cfg!(windows) {
@@ -20,7 +23,7 @@ impl Runtime {
 }
 
 pub(super) fn resolve() -> Result<Runtime, String> {
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     if let Some(path) = std::env::var_os("TSUNAGI_WEBUI_PYTHON") {
         let python = PathBuf::from(path);
         if python.is_absolute() && python.is_file() {
@@ -40,16 +43,16 @@ pub(super) fn resolve() -> Result<Runtime, String> {
             .with_file_name("openwebui"),
         "Run Tsunagi Setup and select the Open WebUI component.",
     );
-    #[cfg(target_os = "macos")]
-    let (root, hint) = (
-        PathBuf::from("/Library/Application Support/Tsunagi/openwebui"),
-        "Install with brew install --cask house-of-vanity/tap/tsunagi-client-openwebui.",
-    );
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
     let (root, hint) = (
         PathBuf::from("/usr/lib/tsunagi/openwebui"),
         "On Arch, install tsunagi-client-openwebui. For a custom environment set TSUNAGI_WEBUI_PYTHON.",
     );
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        Err("Open WebUI is available on Windows and Linux".into())
+    }
+    #[cfg(any(windows, target_os = "linux"))]
     Runtime::installed(&root)
         .ok_or_else(|| format!("Open WebUI runtime missing or incomplete. {hint}"))
 }

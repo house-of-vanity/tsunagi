@@ -41,7 +41,11 @@ pub(super) fn row(
     status: &Status,
     counts: Option<(usize, usize)>,
 ) -> (bool, Option<Action>) {
-    let size = control_size(ui);
+    let size = if crate::webui::SUPPORTED {
+        control_size(ui)
+    } else {
+        egui::Vec2::ZERO
+    };
     ui.horizontal_wrapped(|ui| {
         let catalog = ui.link("AI endpoints");
         let summary = counts.map(|(endpoints, models)| {
@@ -68,6 +72,9 @@ pub(super) fn row(
             if ui.available_size_before_wrap().x >= width + ui.spacing().item_spacing.x + size.x {
                 ui.small(summary);
             }
+        }
+        if !crate::webui::SUPPORTED {
+            return (catalog.clicked(), None);
         }
         let gap = (ui.available_size_before_wrap().x - size.x).floor();
         if gap > 0. {

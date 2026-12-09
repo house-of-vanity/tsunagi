@@ -66,7 +66,7 @@ Grab a build from the [latest release](https://github.com/house-of-vanity/tsunag
 | --------------------- | -------------------------------------------------------------------------------- |
 | **Windows**           | Run `tsunagi-setup-<version>-x86_64.exe`. Agent, tray and Open WebUI are selected by default. |
 | **Android**           | Open `tsunagi-android-<version>-arm64-v8a.apk` on an ARM64 phone running Android 8 or later. |
-| **macOS**             | `brew tap house-of-vanity/tap`, then `brew install --cask tsunagi-client-openwebui` for the full desktop on Apple Silicon (macOS 14+), `brew install --cask tsunagi-gui` for the tray, or `brew install tsunagi` for the agent. |
+| **macOS**             | `brew tap house-of-vanity/tap`, then `brew install --cask tsunagi-gui` for the tray, or `brew install tsunagi` for the agent. |
 | **Debian / Ubuntu**   | `sudo apt install ./tsunagi-gui_<version>_amd64.deb` (`tsunagi_…` for no tray)   |
 | **Arch**              | With the [package repository](dist/arch/README.md#automatic-package-repository) configured, install `tsunagi` for the agent, `tsunagi-gui` for the tray, or `tsunagi-client-openwebui` for the full x86_64 desktop using `sudo pacman -Syu <package>`. |
 | **NixOS**             | [Flake and module](#nixos) below                                                 |

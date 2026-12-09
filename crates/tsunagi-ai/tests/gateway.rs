@@ -580,7 +580,11 @@ async fn paired_owner_can_manage_and_query_an_unpublished_service() {
         .await
         .unwrap();
     let model = &models["data"][0]["id"];
-    assert_eq!(models["data"][0]["tsunagi"]["owned"], true);
+    let catalog = &models["data"][0]["tsunagi"];
+    assert_eq!(catalog["owned"], true);
+    assert_eq!(catalog["provider"], "http");
+    assert_eq!(catalog["local"], false);
+    assert_eq!(catalog["endpoint"], view.mine[0].name);
     let response: Value = http
         .post(format!("{}/chat/completions", view.gateway))
         .bearer_auth(&key)

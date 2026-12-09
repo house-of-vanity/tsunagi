@@ -151,9 +151,10 @@ impl AiUi {
             state.busy = true;
             fetch = true;
         }
-        if state
-            .status_checked
-            .is_none_or(|t| t.elapsed() >= Duration::from_millis(250))
+        if webui::SUPPORTED
+            && state
+                .status_checked
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(250))
         {
             state.status_checked = Some(Instant::now());
             let observed = if state.stopping {

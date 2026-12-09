@@ -261,7 +261,6 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, platform: linux }
-          - { os: macos-latest, platform: macos }
           - { os: windows-latest, platform: windows }
     steps:
       - uses: actions/checkout@v4
@@ -287,12 +286,6 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           bash dist/arch/build-pkg.sh "" x86_64 "$version" \
             "tsunagi-client-openwebui-${version//-/}-1-x86_64.pkg.tar.xz" "" dist/pkg/openwebui
-      - name: Package the Homebrew runtime
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          test "$(uname -m)" = arm64
-          tar -C dist/pkg -czf "tsunagi-client-openwebui-macos-aarch64-${GITHUB_REF_NAME#v}.tar.gz" openwebui
       - name: Download the Windows binaries
         if: runner.os == 'Windows'
         uses: actions/download-artifact@v3
@@ -315,7 +308,6 @@ jobs:
         with:
           name: webui-${{ matrix.platform }}
           path: |
-            tsunagi-client-openwebui-*.tar.gz
             tsunagi-client-openwebui-*.pkg.tar.xz
             tsunagi-client-openwebui-*.zip
             tsunagi-setup-*.exe
