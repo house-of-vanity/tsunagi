@@ -1,6 +1,6 @@
 [package]
 name = "tsunagi-tray"
-version = "1.0.12"
+version = "1.0.13"
 description = "Tray application to manage a running tsunagi agent."
 edition.workspace = true
 rust-version.workspace = true
@@ -12,11 +12,20 @@ name = "tsunagi-tray"
 path = "src/main.rs"
 
 [dependencies]
+tsunagi-ai = { path = "../tsunagi-ai" }
+serde_json = "1"
+serde.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+directories = "6.0"
+fs4 = { version = "1.1", features = ["sync"] }
+hex.workspace = true
+rand = "0.10"
+zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tsunagi-ui = { path = "../tsunagi-ui" }
 # The agent control client and the report types: the GUI is a thin client over
 # the same local control interface the CLI uses, so it reuses these directly
 # and never re-implements the protocol.
-tsunagi-core = { path = "../tsunagi-core", version = "1.0.12" }
+tsunagi-core = { path = "../tsunagi-core", version = "1.0.13" }
 # Native, lightweight GUI — no web engine. eframe re-exports egui.
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 # Cross-platform tray icon + menu (Windows tray, macOS menu bar, Linux SNI).
@@ -42,3 +51,6 @@ winit = "0.30"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tempfile = "3"

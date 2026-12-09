@@ -8,7 +8,7 @@
 //! in-progress hostname edit) lives in [`UiState`].
 
 pub(crate) use tsunagi_ui::home::UiState;
-use tsunagi_ui::home::{draw_header, draw_join, draw_network};
+use tsunagi_ui::home::{draw_header_with, draw_join, draw_network};
 
 use eframe::egui;
 use egui_phosphor::regular as icon;
@@ -79,7 +79,13 @@ pub(crate) fn draw(
         }
         Some(Err(error)) => draw_unreachable(ui, agent, error),
         Some(Ok(report)) => {
-            draw_header(ui, agent, state, report);
+            draw_header_with(ui, agent, state, report, |ui| {
+                if let Some(action) =
+                    crate::profiles::selector(ui, snapshot, |a| agent.change_group(a))
+                {
+                    agent.change_profile(action);
+                }
+            });
             ui.separator();
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])

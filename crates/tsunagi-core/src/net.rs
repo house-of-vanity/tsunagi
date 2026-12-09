@@ -235,7 +235,12 @@ impl EndpointAdapter {
     pub async fn bind(config: &AgentConfig, identity: &DeviceIdentity) -> Result<Self> {
         let mut builder = Endpoint::builder(presets::Minimal)
             .secret_key(identity.secret_key())
-            .alpns(vec![ALPN.to_vec(), DATA_ALPN.to_vec()]);
+            .alpns(vec![
+                ALPN.to_vec(),
+                DATA_ALPN.to_vec(),
+                crate::ai::ALPN.to_vec(),
+                crate::agent::group::ALPN.to_vec(),
+            ]);
 
         builder = match config.transport {
             TransportPolicy::LocalOnly => builder

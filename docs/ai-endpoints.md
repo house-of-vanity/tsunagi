@@ -1,0 +1,27 @@
+# AI endpoints
+
+Open a network card in the tray and select **Endpoints…**. The **Network endpoints** tab lists published endpoints by device. Selecting an endpoint shows its models. In a narrow window the list becomes a selector above the details.
+
+**Test** sends a short request to the selected model. Its row shows the result, time to first text and measured tokens per second. Hover over the result for details. **Refresh models** reads the provider's current list. **Copy URL** copies the full API URL for this endpoint.
+
+Under **My endpoints**, choose **Add endpoint**, enter a display name and select an adapter. For an HTTP API, enter its base URL and optional API key. For Codex, enter the command or executable path. The endpoint starts private. Enable **Publish to this network** for each network that should see it.
+
+The copied URL already ends in `/v1`. Append `/models` to list the original model IDs or `/chat/completions` to generate an answer. Clients can set `stream` to `true` for incremental SSE responses and close the connection to cancel. A network-wide URL uses a distinct model ID for each peer and endpoint. The consuming gateway binds to loopback by default and requires no API key. The agent's `--ai-bind` option changes who can reach that keyless listener.
+
+## Open WebUI
+
+Click **Start Open WebUI** on the network card. A spinner appears in the button. Hover over **Starting…** to see whether Tsunagi is preparing the runtime or waiting for the local server. The **Open WebUI** link takes the same space when ready. Click it to open the browser. Startup errors have a **Retry** action. Browsing models, running a test and using the gateway are independent of this process.
+
+Each running network has its own loopback port and chat data, scoped to the agent identity and local OS user. On Windows the distributed tray executable carries Open WebUI 0.14.0 and portable Python. First use extracts the runtime into local application data. On Linux and macOS, set `TSUNAGI_WEBUI_PYTHON` to the absolute path of a Python environment containing Open WebUI 0.14.0. The process inherits the local tray user's OS permissions and sandbox. The interface-listing tool reads the machine running the chat. Setting `TSUNAGI_AI_HEALTH_URL` to an HTTP(S) loopback URL also exposes a local curl health check for that service.
+
+The Codex adapter runs a worker under the OS account that added it in the tray. Requests use the existing Codex login of that user. The current adapter uses a read-only sandbox with shell, app, browser and computer-use tools disabled.
+
+Switching profiles keeps a started WebUI server and its URL alive while a profile has this network enabled. Its models become reachable again when the network is active. The circular arrow beside **Open WebUI** restarts that network's server, keeps its chat data and reuses the port when available.
+
+## Transport and compatibility
+
+The control announcement carries endpoint IDs, names and adapter badges. The publisher keeps its HTTP URL, provider key and executable configuration local. Inference uses its own QUIC connection and authenticates membership in the selected network before admitting a call. Withdrawal blocks new requests.
+
+When Tsunagi has a data route to the owner, it carries QUIC datagrams over the existing per-network relay table. The route can include intermediate peers and different link transports. Intermediate peers forward ciphertext using the existing relay envelope. QUIC handles reordering, loss and backpressure. When the data route is unavailable or slow to establish, the agent can also dial the owner over iroh, including its configured relay. Competing connection attempts precede the model request, so selecting a path starts one generation.
+
+An agent using the earlier control protocol can still join the network and participate in existing mesh functions. A relay that already forwards opaque Tsunagi envelopes can carry this traffic without understanding AI. Both the consumer and the publisher need the AI extension.

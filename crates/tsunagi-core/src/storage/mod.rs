@@ -19,6 +19,7 @@ mod state;
 
 pub use cache::{AddressHint, CacheOutcome, CacheStore};
 pub use lock::DirectoryLock;
+pub(crate) use state::group::Vault;
 pub use state::{SCHEMA_VERSION, StateStore, StoredNetwork};
 
 use std::path::Path;
@@ -123,6 +124,21 @@ struct Inner {
 }
 
 impl Storage {
+    pub(crate) async fn profiles(&self) -> Result<crate::identity::Profiles> {
+        self.with_state(StateStore::profiles).await
+    }
+
+    pub(crate) async fn active_profile_key(&self) -> Result<iroh::SecretKey> {
+        self.with_state(StateStore::active_profile_key).await
+    }
+
+    pub(crate) async fn select_profile(
+        &self,
+        action: crate::identity::ProfileAction,
+    ) -> Result<crate::identity::Profiles> {
+        self.with_state(move |store| store.select_profile(&action))
+            .await
+    }
     /// Opens both stores and takes the ownership lock on the state directory.
     ///
     /// Fails with [`Error::StateLocked`] if another live agent owns the state
@@ -173,7 +189,7 @@ impl Storage {
     }
 
     /// Runs a closure against the mandatory state store on the blocking pool.
-    async fn with_state<T, F>(&self, f: F) -> Result<T>
+    pub(crate) async fn with_state<T, F>(&self, f: F) -> Result<T>
     where
         T: Send + 'static,
         F: FnOnce(&StateStore) -> Result<T> + Send + 'static,

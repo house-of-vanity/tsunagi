@@ -36,6 +36,7 @@
 pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
 pub mod agent;
+pub mod ai;
 pub mod config;
 pub mod dataplane;
 pub mod discovery;

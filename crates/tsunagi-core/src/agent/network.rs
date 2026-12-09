@@ -161,9 +161,10 @@ impl std::fmt::Debug for NetCommand {
 /// Handle to a running network runtime.
 #[derive(Debug)]
 pub(crate) struct NetworkHandle {
+    pub(super) ai_mesh: Arc<super::ai_mesh::MeshSocket>,
     pub(crate) keys: NetworkKeys,
     pub(crate) commands: mpsc::Sender<NetCommand>,
-    shutdown: Shutdown,
+    pub(super) shutdown: Shutdown,
     task: JoinHandle<()>,
     pub(crate) range_blocked: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -178,6 +179,7 @@ impl NetworkHandle {
 
 /// Everything a network runtime needs to run.
 pub(crate) struct RuntimeParams {
+    pub(super) profile: crate::identity::ProfileBinding,
     pub(super) agent: std::sync::Weak<super::Inner>,
     pub(crate) vips: crate::vip::VipSet,
     pub(crate) retirements: Vec<SignedRetirement>,
@@ -309,12 +311,20 @@ pub(crate) fn spawn(params: RuntimeParams) -> NetworkHandle {
     let runtime_shutdown = shutdown.clone();
     let range_blocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let runtime_blocked = Arc::clone(&range_blocked);
+    let ai_mesh = super::ai_mesh::MeshSocket::new(
+        keys.network_id(),
+        params.adapter.endpoint_id(),
+        params.agent.clone(),
+        shutdown.clone(),
+    );
+    let runtime_mesh = ai_mesh.clone();
     let task = tokio::spawn(async move {
-        let mut runtime = Runtime::new(params, runtime_shutdown, runtime_blocked);
+        let mut runtime = Runtime::new(params, runtime_shutdown, runtime_blocked, runtime_mesh);
         runtime.run(commands_rx).await;
     });
 
     NetworkHandle {
+        ai_mesh,
         keys,
         commands: commands_tx,
         shutdown,
@@ -394,6 +404,7 @@ struct Runtime {
     last_failed_protocol: HashMap<EndpointId, String>,
     /// Every data link of this network, and what is reached through what.
     hub: Arc<crate::dataplane::relay::RelayHub>,
+    ai_mesh: Arc<super::ai_mesh::MeshSocket>,
     /// Which peers each peer says it has a live link with, and when it
     /// last said so.
     ///
@@ -467,6 +478,7 @@ impl Runtime {
         params: RuntimeParams,
         shutdown: Shutdown,
         range_blocked: Arc<std::sync::atomic::AtomicBool>,
+        ai_mesh: Arc<super::ai_mesh::MeshSocket>,
     ) -> Self {
         let network_id = params.keys.network_id();
         let local_id = params.adapter.endpoint_id();
@@ -523,6 +535,7 @@ impl Runtime {
             comparisons: HashMap::new(),
             last_failed_protocol: HashMap::new(),
             hub,
+            ai_mesh,
             reachable: HashMap::new(),
             local_capabilities: Vec::new(),
             announced_reach: HashSet::new(),
@@ -2508,6 +2521,12 @@ impl Runtime {
             })
             .collect();
         self.hub.set_topology(graph, members);
+        for &peer in self.sessions.keys() {
+            if !self.hub.has_link(peer, super::ai_mesh::PROTOCOL) && self.hub.reachable(peer) {
+                self.ai_mesh
+                    .attach(self.hub.link(peer, super::ai_mesh::PROTOCOL));
+            }
+        }
 
         let wanted: Vec<(EndpointId, String)> = self
             .sessions
@@ -2917,6 +2936,19 @@ impl Runtime {
             capabilities,
             agent_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             uses_your_exit: None,
+            profile: Some(self.params.profile.clone()),
+            group_version: crate::config::GROUP_VERSION,
+            ai_endpoints: self
+                .params
+                .agent
+                .upgrade()
+                .and_then(|agent| {
+                    agent
+                        .ai_host
+                        .get()
+                        .map(|host| host.published(self.network_id))
+                })
+                .unwrap_or_default(),
         }
     }
 
@@ -3150,6 +3182,10 @@ impl Runtime {
             }
             ControlMessage::Announce(announcement) => {
                 let capabilities = announcement.capabilities.clone();
+                let profile = announcement
+                    .profile
+                    .as_ref()
+                    .and_then(|p| p.verified(self.network_id, peer));
                 let changed = self.sessions.get(&peer).is_some_and(|session| {
                     let selection = |caps: &[PluginCapability]| {
                         caps.iter()
@@ -3167,6 +3203,9 @@ impl Runtime {
                     session
                         .agent_version
                         .clone_from(&announcement.agent_version);
+                    session.ai_endpoints.clone_from(&announcement.ai_endpoints);
+                    session.profile = profile;
+                    session.group_version = announcement.group_version;
                     session.uses_our_exit = announcement.uses_your_exit;
                     session.broadcast = announcement.broadcast;
                     if session.exit_node != announcement.exit_node {
@@ -3484,6 +3523,9 @@ impl Runtime {
                     .next()
                     .and_then(|kind| self.links.get(&(session.peer, kind)));
                 PeerStatus {
+                    profile: session.profile,
+                    group_version: session.group_version,
+                    ai_endpoints: session.ai_endpoints.clone(),
                     data_rtt: if self.params.interface.is_some() && self.params.tunnel.is_some() {
                         self.overlay_rtt(session.peer)
                     } else {

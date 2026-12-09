@@ -2120,6 +2120,104 @@ async fn vip_udp_reaches_another_backend_after_the_selected_agent_stops() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ai_stream_uses_the_mesh_relay_and_preserves_partial_answers() {
+    use tsunagi::agent::DataPath;
+    use tsunagi::ai::{AiCall, AiHost, AiReply, EndpointBadge, PublishedEndpoint, ReplyFuture};
+
+    #[derive(Debug, Default)]
+    struct Provider(Arc<tokio::sync::Notify>);
+    impl AiHost for Provider {
+        fn published(&self, _: tsunagi::NetworkId) -> Vec<PublishedEndpoint> {
+            vec![PublishedEndpoint {
+                id: [4; 16],
+                name: "Streaming".into(),
+                badge: EndpointBadge::Remote,
+            }]
+        }
+        fn call(&self, _: tsunagi::NetworkId, _: AiCall) -> ReplyFuture<'_> {
+            let release = self.0.clone();
+            Box::pin(async move {
+                let (tx, body) = tokio::sync::mpsc::channel(1);
+                tokio::spawn(async move {
+                    if tx.send(Ok(Bytes::from_static(b"first"))).await.is_ok() {
+                        release.notified().await;
+                        let _ = tx.send(Ok(Bytes::from(vec![37; 96 * 1024]))).await;
+                    }
+                });
+                Ok(AiReply {
+                    status: 200,
+                    content_type: "text/event-stream".into(),
+                    body,
+                })
+            })
+        }
+    }
+
+    let d = SharedMemoryDiscovery::new();
+    let (name, secret) = network("ai-relayed");
+    let blocked = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+    let client = WgAgent::spawn_cut_off(&d, "client", blocked.clone()).await;
+    let owner = WgAgent::spawn(&d, "owner").await;
+    let relay = WgAgent::spawn(&d, "transit").await;
+    blocked.lock().unwrap().insert(owner.endpoint_id());
+    let provider = Arc::new(Provider::default());
+    owner.agent.set_ai_host(provider.clone()).unwrap();
+    let net = client.agent.join_network(&name, &secret).await.unwrap();
+    owner.agent.join_network(&name, &secret).await.unwrap();
+    relay.agent.join_network(&name, &secret).await.unwrap();
+    for (node, target) in [
+        (&client, owner.endpoint_id()),
+        (&owner, client.endpoint_id()),
+    ] {
+        wait_until("both directions use the transit peer", || async {
+            let status = node.agent.network_status(net).await.ok()?;
+            let p = status.peers.iter().find(|p| p.endpoint_id == target)?;
+            matches!(p.data_path, DataPath::Relayed { hops: 2, via } if via == relay.endpoint_id())
+                .then_some(())
+        })
+        .await;
+    }
+    let trace = relay.agent.subscribe_traffic().unwrap();
+    tokio::time::timeout(tsunagi::testing::DEADLINE, async {
+        let mut reply = client
+            .agent
+            .ai_call(
+                net,
+                owner.endpoint_id(),
+                AiCall::Chat {
+                    endpoint: [4; 16],
+                    json: b"{}".to_vec(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.body.recv().await.unwrap().unwrap(), &b"first"[..]);
+        provider.0.notify_one();
+        let mut answer = Vec::new();
+        while let Some(part) = reply.body.recv().await {
+            answer.extend(part.unwrap());
+        }
+        assert_eq!(answer, vec![37; 96 * 1024]);
+    })
+    .await
+    .unwrap();
+    // Wire tag of "tsunagi/ai/1". Ordinary tunnel/keepalive traffic cannot satisfy this check.
+    assert!(
+        trace.snapshot().flows.iter().any(|f| matches!(
+            f.key.flow,
+            tsunagi::traffic::Flow::Relay {
+                wire_protocol: 0x214e0e7df485dd75,
+                ..
+            }
+        ) && f.tx_bytes + f.rx_bytes >= 96 * 1024),
+        "the relay must carry the actual model response"
+    );
+    client.shutdown().await;
+    owner.shutdown().await;
+    relay.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn peer_speed_requires_a_bidirectional_data_path_and_can_measure_through_a_relay() {
     use tsunagi::agent::DataPath;
     use tsunagi::ipc::SpeedPhase;

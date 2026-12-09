@@ -12,6 +12,8 @@ use zeroize::Zeroizing;
 
 /// A platform notification or user gesture.
 pub enum Request {
+    /// Management of the device group from the pairing screen.
+    Group(tsunagi::identity::GroupAction),
     /// A visible monitor requested its own fresh observation interval.
     WatchTraffic,
     /// A command from the same form used by the tray.
@@ -152,6 +154,8 @@ pub(crate) async fn wait_for_exit_offer(
 
 /// Private reply delivered only to the UI that requested the action.
 pub enum Outcome {
+    /// Updated device-group state for the pairing screen.
+    Group(tsunagi::identity::DeviceGroup),
     /// Owned by one traffic screen and dropped when capture stops.
     Traffic(tsunagi::traffic::TrafficSubscription),
     /// The agent has applied the action.
@@ -347,6 +351,10 @@ pub async fn serve(
                 let Some((request, reply)) = command else { break };
                 let refresh_zones = !matches!(request, Request::Refresh);
                 let result = match request {
+                    Request::Group(action)=>{
+                        let _=reply.send(agent.device_group(action).await.map(Outcome::Group).map_err(|e|e.to_string()));
+                        continue;
+                    }
                     Request::WatchTraffic => {
                         let _ = reply.send(agent.subscribe_traffic().map(Outcome::Traffic));
                         continue;

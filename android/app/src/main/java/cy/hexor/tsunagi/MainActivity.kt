@@ -22,6 +22,13 @@ class MainActivity : Activity() {
         }
     }
     private lateinit var surface: MeshSurface
+    internal fun scanPair() {
+        val options = com.journeyapps.barcodescanner.ScanOptions()
+            .setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE)
+            .setPrompt("Scan a Tsunagi pairing code")
+            .setBeepEnabled(false)
+        startActivityForResult(options.createScanIntent(this), 3)
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         consentPending = savedInstanceState?.getBoolean("consent_pending") == true
@@ -85,6 +92,9 @@ class MainActivity : Activity() {
     @Deprecated("Platform consent result")
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request, result, data)
+        if (request == 3 && result == RESULT_OK) {
+            data?.getStringExtra("SCAN_RESULT")?.takeIf { it.length <= 64 }?.let { surface.input(7, it) }
+        }
         if (request == 1) {
             consentPending = false
             if (result == RESULT_OK) startAgent() else {

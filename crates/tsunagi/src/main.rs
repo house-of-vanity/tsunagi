@@ -46,6 +46,9 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Internal provider worker started as the endpoint's owning user.
+    #[command(hide = true)]
+    AiWorker { command: PathBuf },
     /// Manage named shared TCP/UDP virtual services.
     Vip(vip_cli::VipArgs),
     /// Shows this device's identity, and changes it.
@@ -435,6 +438,9 @@ impl From<Reach> for TransportPolicy {
 
 #[derive(Debug, Args)]
 struct UpArgs {
+    /// Bind the OpenAI-compatible client gateway to this address and port (0 selects a free port).
+    #[arg(long, default_value = "127.0.0.1:0")]
+    ai_bind: std::net::SocketAddr,
     #[command(flatten)]
     paths: PathArgs,
 
@@ -919,6 +925,9 @@ fn run_service(args: UpArgs) -> std::process::ExitCode {
 async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
     match command {
         Command::Id(args) => id(args).await,
+        Command::AiWorker { command } => {
+            tsunagi_ai::codex_worker(command).await.map_err(Into::into)
+        }
         Command::Up(args) => up(*args).await,
         Command::Status(args) => status(args).await,
         Command::Protocols(args) => protocols_command(args).await,
@@ -1547,6 +1556,7 @@ fn show_protocols() -> Result<(), Box<dyn std::error::Error>> {
 /// into the store behind its back would be overwritten by the next thing it
 /// published.
 struct AgentControl {
+    ai: Option<Arc<tsunagi_ai::Service>>,
     agent: Agent,
     plugin: Option<Arc<WireguardPlugin>>,
     /// The resolver, which this owns so it can be switched while running.
@@ -1556,6 +1566,55 @@ struct AgentControl {
 }
 
 impl tsunagi::ipc::ReportSource for AgentControl {
+    fn network_owner(
+        &self,
+        network: tsunagi::NetworkId,
+    ) -> tsunagi::BoxFuture<'_, Result<Option<tsunagi::iroh_types::EndpointId>, String>> {
+        Box::pin(async move {
+            Ok(self
+                .agent
+                .network_enabled_in_profiles(network)
+                .await
+                .map_err(|e| e.to_string())?
+                .then(|| self.agent.endpoint_id()))
+        })
+    }
+    fn device_group(
+        &self,
+        action: tsunagi::identity::GroupAction,
+    ) -> tsunagi::BoxFuture<'_, Result<tsunagi::identity::DeviceGroup, String>> {
+        Box::pin(async move {
+            self.agent
+                .device_group(action)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+    fn profiles(
+        &self,
+        action: tsunagi::identity::ProfileAction,
+    ) -> tsunagi::BoxFuture<'_, Result<tsunagi::identity::Profiles, String>> {
+        Box::pin(async move {
+            self.agent
+                .change_profile(action)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+    fn ai(
+        &self,
+        network: String,
+        command: String,
+    ) -> tsunagi::BoxFuture<'_, Result<String, String>> {
+        Box::pin(async move {
+            let service = self.ai.as_ref().ok_or("AI gateway unavailable")?;
+            let n = network.parse().map_err(|_| "Invalid network id")?;
+            let cmd =
+                serde_json::from_str(&command).map_err(|_| "Invalid AI management command")?;
+            serde_json::to_string(&service.command(n, cmd).await?)
+                .map_err(|_| "Cannot encode AI catalog".into())
+        })
+    }
     fn subscribe_traffic(&self) -> Result<tsunagi::traffic::TrafficSubscription, String> {
         self.agent.subscribe_traffic()
     }
@@ -1953,6 +2012,9 @@ impl tsunagi::ipc::ReportSource for AgentControl {
                 .map(|network| network.name.as_str().to_string())
                 .ok_or_else(|| format!("this agent is not in {wanted}"))?;
 
+            if let Some(ai) = &self.ai {
+                ai.forget(wanted).await?;
+            }
             let outcome = self
                 .agent
                 .leave_network(wanted)
@@ -4865,7 +4927,21 @@ async fn up(args: UpArgs) -> Result<(), Box<dyn std::error::Error>> {
         let agent = agent.clone();
         let plugin = wireguard.clone();
         let dns = Arc::clone(&dns);
+        let ai = match tsunagi_ai::Service::open(
+            agent.clone(),
+            paths.state_dir.join("ai.sqlite"),
+            args.ai_bind,
+        )
+        .await
+        {
+            Ok(ai) => Some(ai),
+            Err(error) => {
+                tracing::warn!(%error,"AI gateway unavailable");
+                None
+            }
+        };
         let source: Arc<dyn tsunagi::ipc::ReportSource> = Arc::new(AgentControl {
+            ai,
             agent,
             plugin,
             dns,

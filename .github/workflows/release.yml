@@ -137,6 +137,12 @@ jobs:
             cargo build --release --locked --target "${{ matrix.target }}" --bin tsunagi-tray
           fi
 
+      - name: Bundle Open WebUI into the Windows tray
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./dist/windows/bundle-webui.ps1 'target/${{ matrix.target }}/release'
+
       - name: Package
         shell: bash
         run: |

@@ -145,6 +145,12 @@ pub struct MemberStatus {
 /// Status of one authenticated session.
 #[derive(Debug, Clone)]
 pub struct PeerStatus {
+    /// Advertised device-group wire version (zero if unavailable).
+    pub group_version: u8,
+    /// Current profile whose signature binds this peer to the reporting network.
+    pub profile: Option<EndpointId>,
+    /// Latest public AI catalog headers from this authenticated session.
+    pub ai_endpoints: Vec<crate::ai::PublishedEndpoint>,
     /// The connected member has selected this gateway, or recently sent exit traffic on a legacy session.
     pub uses_our_exit: bool,
     /// This authenticated peer accepts network broadcasts.

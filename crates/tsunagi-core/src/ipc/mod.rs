@@ -300,6 +300,19 @@ pub enum Request {
         /// Active network identifier.
         network_id: String,
     },
+    /// Owner-local provider management with secret-safe diagnostics.
+    Ai {
+        /// Exact selected network identity.
+        network: String,
+        /// Provider command, which may contain a private credential.
+        command: RedactedText,
+    },
+    /// Local profile switcher. Public keys are stable selectors.
+    Profiles(crate::identity::ProfileAction),
+    /// Local device group management.
+    DeviceGroup(crate::identity::GroupAction),
+    /// Check whether an enabled network belongs to any profile on this agent.
+    NetworkOwner(crate::NetworkId),
 }
 
 impl std::fmt::Debug for Request {
@@ -332,6 +345,10 @@ impl std::fmt::Debug for Request {
                 "StartSpeedTest {{ {network_id}, peer: {peer:?}, metered: {metered} }}"
             ),
             Request::StopSpeedTest { network_id } => write!(f, "StopSpeedTest({network_id})"),
+            Request::Ai { .. } => f.write_str("Ai(<redacted>)"),
+            Request::Profiles(_) => f.write_str("Profiles"),
+            Request::DeviceGroup(_) => f.write_str("DeviceGroup"),
+            Request::NetworkOwner(id) => write!(f, "NetworkOwner({id})"),
             Request::WatchTraffic => f.write_str("WatchTraffic"),
             Request::Status => f.write_str("Status"),
             Request::SetBroadcast {
@@ -398,6 +415,14 @@ pub enum Response {
     ExitNode(Option<String>),
     /// The request could not be served.
     Error(String),
+    /// A credential-free, network-scoped provider observation.
+    Ai(RedactedText),
+    /// Current profile and public list of selectable profiles.
+    Profiles(crate::identity::Profiles),
+    /// Group roster and invitation choices; contains only public metadata.
+    DeviceGroup(crate::identity::DeviceGroup),
+    /// Device and agent process serving the enabled network, including when parked.
+    NetworkOwner(Option<(iroh::EndpointId, u32)>),
 }
 
 /// The durable result of an offline-node cleanup.
@@ -409,6 +434,78 @@ pub struct ForgottenNodeReport {
     pub record_version: u64,
     /// Peers to which cleanup was immediately queued.
     pub peers_told: u32,
+}
+
+/// Perform a local AI management operation. Model probes can run longer than status queries.
+pub async fn ai(socket: &Path, network: &str, command: String) -> Result<String> {
+    match exchange(
+        socket,
+        &Request::Ai {
+            network: network.to_owned(),
+            command: RedactedText::new(command),
+        },
+        Duration::from_secs(200),
+    )
+    .await?
+    {
+        Response::Ai(value) => Ok(value.into_string()),
+        Response::Error(reason) => Err(Error::Rejected { reason }),
+        _ => Err(Error::Rejected {
+            reason: "Unexpected AI management response".into(),
+        }),
+    }
+}
+
+/// Identify the live agent holding an enabled network across profile switches.
+pub async fn network_owner(
+    socket: &Path,
+    network: crate::NetworkId,
+) -> Result<Option<(iroh::EndpointId, u32)>> {
+    match exchange(socket, &Request::NetworkOwner(network), EXCHANGE_TIMEOUT).await? {
+        Response::NetworkOwner(owner) => Ok(owner),
+        Response::Error(reason) => Err(Error::Rejected { reason }),
+        _ => Err(Error::Rejected {
+            reason: "Unexpected network owner response".into(),
+        }),
+    }
+}
+
+/// Read, create, delete or select a profile through the local management socket.
+pub async fn profiles(
+    socket: &Path,
+    action: crate::identity::ProfileAction,
+) -> Result<crate::identity::Profiles> {
+    let within = if matches!(action, crate::identity::ProfileAction::List) {
+        EXCHANGE_TIMEOUT
+    } else {
+        Duration::from_secs(120)
+    };
+    match exchange(socket, &Request::Profiles(action), within).await? {
+        Response::Profiles(profiles) => Ok(profiles),
+        Response::Error(reason) => Err(Error::Rejected { reason }),
+        _ => Err(Error::Rejected {
+            reason: "Unexpected profile response".into(),
+        }),
+    }
+}
+
+/// Read or change this agent's device synchronization group.
+pub async fn device_group(
+    socket: &Path,
+    action: crate::identity::GroupAction,
+) -> Result<crate::identity::DeviceGroup> {
+    let within = if matches!(action, crate::identity::GroupAction::List) {
+        EXCHANGE_TIMEOUT
+    } else {
+        Duration::from_secs(120)
+    };
+    match exchange(socket, &Request::DeviceGroup(action), within).await? {
+        Response::DeviceGroup(v) => Ok(v),
+        Response::Error(reason) => Err(Error::Rejected { reason }),
+        _ => Err(Error::Rejected {
+            reason: "Unexpected group response".into(),
+        }),
+    }
 }
 
 /// Saves a whole VIP draft through the running agent.
@@ -1037,6 +1134,36 @@ impl OverlayPeerReport {
 /// running and what they can report or change. That is what keeps this module
 /// free of any knowledge of them.
 pub trait ReportSource: Send + Sync + 'static {
+    /// Device holding this enabled network in any of its local profiles.
+    fn network_owner(
+        &self,
+        _network: crate::NetworkId,
+    ) -> BoxFuture<'_, std::result::Result<Option<iroh::EndpointId>, String>> {
+        Box::pin(async { Err("Network ownership query unavailable".into()) })
+    }
+    /// Manage device group invitations and membership on a local agent.
+    fn device_group(
+        &self,
+        _action: crate::identity::GroupAction,
+    ) -> BoxFuture<'_, std::result::Result<crate::identity::DeviceGroup, String>> {
+        Box::pin(async { Err("Device groups unavailable on this agent".into()) })
+    }
+
+    /// Profile operations on a locally managed agent.
+    fn profiles(
+        &self,
+        _action: crate::identity::ProfileAction,
+    ) -> BoxFuture<'_, std::result::Result<crate::identity::Profiles, String>> {
+        Box::pin(async { Err("Profile switching is unavailable on this agent".into()) })
+    }
+    /// Native provider management, where supported.
+    fn ai(
+        &self,
+        _network: String,
+        _command: String,
+    ) -> BoxFuture<'_, std::result::Result<String, String>> {
+        Box::pin(async { Err("AI management unavailable".into()) })
+    }
     /// Start a new independent interval subscription, when supported by the source.
     fn subscribe_traffic(
         &self,
@@ -1215,8 +1342,8 @@ pub const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(5);
 /// like "Found an Option discriminant that wasn't 0 or 1" — which says
 /// nothing about the actual problem, that the two are different builds.
 ///
-/// Bump it whenever [`Request`], [`Response`] or anything they contain
-/// changes shape.
+/// Bump for changes to existing encodings. Optional operations may append new
+/// variants at the end of both enums. Older clients only send existing variants.
 pub const CONTROL_PROTOCOL: u32 = u32::from_be_bytes([b'T', b'S', b'N', 30]);
 
 /// Reads one request off an accepted stream, answers it, writes the response.
@@ -1245,6 +1372,22 @@ where
             }
         };
     let response = match request {
+        Request::NetworkOwner(id) => match source.network_owner(id).await {
+            Ok(device) => Response::NetworkOwner(device.map(|d| (d, std::process::id()))),
+            Err(reason) => Response::Error(reason),
+        },
+        Request::DeviceGroup(action) => match source.device_group(action).await {
+            Ok(v) => Response::DeviceGroup(v),
+            Err(e) => Response::Error(e),
+        },
+        Request::Profiles(action) => match source.profiles(action).await {
+            Ok(profiles) => Response::Profiles(profiles),
+            Err(reason) => Response::Error(reason),
+        },
+        Request::Ai { network, command } => match source.ai(network, command.into_string()).await {
+            Ok(reply) => Response::Ai(RedactedText::new(reply)),
+            Err(e) => Response::Error(e),
+        },
         Request::WatchTraffic => match source.subscribe_traffic() {
             Ok(sub) => {
                 drop(source);

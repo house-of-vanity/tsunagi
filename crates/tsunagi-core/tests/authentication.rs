@@ -74,6 +74,9 @@ async fn an_authenticated_disconnect_reports_the_quic_close_code() {
         capabilities: Vec::new(),
         agent_version: None,
         uses_your_exit: None,
+        ai_endpoints: Vec::new(),
+        profile: None,
+        group_version: 0,
     });
     write_frame(
         &mut send,

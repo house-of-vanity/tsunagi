@@ -109,6 +109,10 @@ pub struct VipSaveResult {
 /// Current observations and last command outcome from a local agent.
 #[derive(Clone, Default)]
 pub struct Snapshot {
+    /// Public device-group roster when supplied by the desktop agent.
+    pub group: Option<Result<std::sync::Arc<tsunagi::identity::DeviceGroup>, String>>,
+    /// Profile catalogue returned by a desktop agent's local control socket.
+    pub profiles: Option<Result<std::sync::Arc<tsunagi::identity::Profiles>, String>>,
     /// Most recent saved draft.
     pub vip_result: Option<VipSaveResult>,
     /// The last status, or the reason it could not be read (agent down, no
@@ -129,6 +133,10 @@ pub struct Snapshot {
 
 /// Delivers a user gesture to the owning worker without blocking the UI.
 pub trait Client {
+    /// Optional desktop AI controls for one expanded network.
+    fn ai_card(&self, _ui: &mut egui::Ui, _network: &str, _owner: &str) {}
+    /// Optional shortcut to one peer's AI endpoints.
+    fn ai_peer(&self, _ui: &mut egui::Ui, _network: &str, _peer: &str) {}
     /// Queue an action from a form.
     fn send(&self, command: Command);
     /// An earlier action is waiting for an acknowledgement.

@@ -14,12 +14,19 @@ use std::time::Instant;
 use eframe::egui;
 use tokio::sync::mpsc;
 
+use tsunagi::identity::ProfileAction;
 use tsunagi::ipc;
 
 use tsunagi_ui::client::Client;
 pub(crate) use tsunagi_ui::client::{Command, Snapshot, VipSaveResult};
 
 impl Client for AgentClient {
+    fn ai_card(&self, ui: &mut egui::Ui, network: &str, owner: &str) {
+        self.ai.card(ui, network, owner);
+    }
+    fn ai_peer(&self, ui: &mut egui::Ui, network: &str, peer: &str) {
+        self.ai.peer(ui, network, peer);
+    }
     fn send(&self, command: Command) {
         self.send(command);
     }
@@ -31,12 +38,19 @@ impl Client for AgentClient {
 /// Handle the UI holds: send commands, read the latest snapshot.
 #[derive(Clone)]
 pub(crate) struct AgentClient {
-    tx: mpsc::UnboundedSender<Command>,
+    pub(crate) ai: crate::ai::AiUi,
+    tx: mpsc::UnboundedSender<DesktopCommand>,
     shared: Arc<Mutex<Snapshot>>,
     /// A secret fetched for the clipboard, taken by the UI thread which owns
     /// the clipboard; kept out of [`Snapshot`] so it is copied once, not every
     /// frame, and never travels in the cloned snapshot.
     pending_copy: Arc<Mutex<Option<String>>>,
+}
+
+enum DesktopCommand {
+    Agent(Command),
+    Profile(ProfileAction),
+    Group(tsunagi::identity::GroupAction),
 }
 
 impl AgentClient {
@@ -55,6 +69,7 @@ impl AgentClient {
             ctx,
         ));
         Self {
+            ai: crate::ai::AiUi::new(runtime),
             tx,
             shared,
             pending_copy,
@@ -73,6 +88,17 @@ impl AgentClient {
 
     /// Sends a command; a dropped worker simply means nothing happens.
     pub(crate) fn send(&self, command: Command) {
+        self.enqueue(DesktopCommand::Agent(command));
+    }
+
+    pub(crate) fn change_profile(&self, action: ProfileAction) {
+        self.enqueue(DesktopCommand::Profile(action));
+    }
+    pub(crate) fn change_group(&self, action: tsunagi::identity::GroupAction) {
+        self.enqueue(DesktopCommand::Group(action));
+    }
+
+    fn enqueue(&self, command: DesktopCommand) {
         // Disable protocol editing until the refreshed snapshot arrives;
         // otherwise a second checkbox click could replace the first edit
         // using the same stale network selection.
@@ -97,7 +123,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// The worker loop: refresh on an interval and whenever a command runs.
 async fn worker(
-    mut rx: mpsc::UnboundedReceiver<Command>,
+    mut rx: mpsc::UnboundedReceiver<DesktopCommand>,
     shared: Arc<Mutex<Snapshot>>,
     pending_copy: Arc<Mutex<Option<String>>>,
     ctx: egui::Context,
@@ -120,7 +146,18 @@ async fn worker(
             }
             command = rx.recv() => {
                 let Some(command) = command else { return };
-                run(&resolve_socket(), command, &shared, &pending_copy, &ctx).await;
+                let socket = resolve_socket();
+                match command {
+                    DesktopCommand::Agent(command) => run(&socket, command, &shared, &pending_copy, &ctx).await,
+                    DesktopCommand::Profile(action) => {
+                        let result = ipc::profiles(&socket, action).await;
+                        lock(&shared).last_action = result.err().map(|e| Err(e.to_string()));
+                    }
+                    DesktopCommand::Group(action)=>{
+                        let result=ipc::device_group(&socket,action).await;
+                        lock(&shared).last_action=result.err().map(|e|Err(e.to_string()));
+                    }
+                }
                 refresh(&shared, &ctx).await;
                 lock(&shared).busy = false;
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
@@ -139,9 +176,23 @@ async fn refresh(shared: &Arc<Mutex<Snapshot>>, ctx: &egui::Context) {
     let status = ipc::request_status(&socket)
         .await
         .map_err(|err| err.to_string());
+    let (profiles, group) = if status.is_ok() {
+        let (p, g) = tokio::join!(
+            ipc::profiles(&socket, ProfileAction::List),
+            ipc::device_group(&socket, tsunagi::identity::GroupAction::List)
+        );
+        (
+            Some(p.map(Arc::new).map_err(|e| e.to_string())),
+            Some(g.map(Arc::new).map_err(|e| e.to_string())),
+        )
+    } else {
+        (None, None)
+    };
     {
         let mut guard = lock(shared);
         guard.status = Some(status.map(Arc::new));
+        guard.profiles = profiles;
+        guard.group = group;
         guard.generation = guard.generation.wrapping_add(1);
         guard.at = Some(Instant::now());
         guard.socket = socket;

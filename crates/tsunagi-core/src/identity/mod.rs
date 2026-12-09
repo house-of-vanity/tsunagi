@@ -8,7 +8,13 @@
 //! * [`NetworkId`] identifies a network space and is derived purely from the
 //!   network name and shared secret. It is unrelated to any device key.
 
+mod group;
+pub(crate) mod group_book;
+pub(crate) mod group_bounds;
 mod network;
+pub use group::{DeviceGroup, GroupAction, GroupDevice, GroupInvite, PairingCode};
+pub(crate) mod profile;
+pub use profile::{ProfileAction, ProfileBinding, ProfileInfo, Profiles};
 
 pub use network::{
     DiscoveryKey, IDENTITY_SCHEME, MAX_NETWORK_NAME_LEN, MAX_NETWORK_SECRET_LEN,

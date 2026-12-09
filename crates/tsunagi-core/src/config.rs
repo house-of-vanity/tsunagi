@@ -165,6 +165,17 @@ pub enum TransportPolicy {
     N0Defaults,
 }
 
+/// Maximum public AI endpoints per publisher.
+pub const AI_ENDPOINT_LIMIT: usize = 32;
+/// Maximum UTF-8 bytes in an endpoint label.
+pub const AI_NAME_LIMIT: usize = 96;
+/// Maximum serialized AI request, including conversation history.
+pub const AI_REQUEST_LIMIT: usize = 2 * 1024 * 1024;
+/// Number of chunks buffered between a provider and a consumer.
+pub const AI_QUEUE: usize = 4;
+/// Active inference requests across the agent.
+pub const AI_CONCURRENCY: usize = 32;
+
 /// Bounds applied to everything that comes off the network.
 ///
 /// Each of these is enforced before memory is allocated for the corresponding
@@ -587,3 +598,13 @@ pub const ROUTING_HOP_LIMIT: u8 = 16;
 pub(crate) const MAX_INTERVAL_FLOWS: usize = 2048;
 /// Independent local monitor windows per agent.
 pub(crate) const MAX_TRAFFIC_READERS: usize = 4;
+/// Maximum number of signed membership edits in a local device group.
+pub(crate) const GROUP_HISTORY_LIMIT: usize = 256;
+/// Maximum number of devices in a group.
+pub(crate) const GROUP_MEMBER_LIMIT: usize = 32;
+/// Bound the portable network catalogue, including dormant profiles.
+pub(crate) const GROUP_NETWORK_LIMIT: usize = 512;
+/// A group exchange is chunked into bounded frames.
+pub(crate) const GROUP_BUNDLE_LIMIT: usize = 2 * 1024 * 1024;
+/// Advertised device group wire format.
+pub(crate) const GROUP_VERSION: u8 = 2;

@@ -20,6 +20,7 @@ enum Page {
     #[default]
     Home,
     About,
+    Pairing,
     Monitor,
     Join,
     Devices(String),
@@ -38,6 +39,7 @@ impl Page {
         match self {
             Self::Home => "tsunagi",
             Self::About => "About",
+            Self::Pairing => "My devices",
             Self::Monitor => "Traffic monitor",
             Self::Join => "Join a network",
             Self::Devices(_) => "Devices",
@@ -57,6 +59,10 @@ pub enum SystemAction {
     Stop,
     /// Read the clipboard after a user gesture.
     PasteSecret,
+    /// Request the Android QR scanner.
+    ScanPair,
+    /// Paste a pairing code using the Android clipboard.
+    PastePair,
     /// Return to the previous Android activity.
     Finish,
 }
@@ -97,6 +103,11 @@ pub struct Phone {
     landscape: bool,
     pick_exit: bool,
     before_picker: Option<Page>,
+    pairing: tsunagi_ui::pairing::GroupMenu,
+    group: Option<tsunagi::identity::DeviceGroup>,
+    group_pending: Option<Response>,
+    group_action: Option<tsunagi::identity::GroupAction>,
+    group_checked: Option<std::time::Instant>,
 }
 
 /// Keep reads at tray density. Extra hit area is reserved for the navigation bar.
@@ -111,6 +122,50 @@ pub fn configure(ctx: &Context) {
 }
 
 impl Phone {
+    /// Accept text returned by the camera or clipboard only on the pairing page.
+    pub fn pairing_input(&mut self, text: &str) {
+        if self.page == Page::Pairing {
+            self.pairing.pairing.receive(text);
+        }
+    }
+    /// Refresh group membership only while its management screen is visible.
+    pub fn poll_group(
+        &mut self,
+        submit: impl FnOnce(crate::service::Request) -> Result<Response, String>,
+    ) {
+        if self.page != Page::Pairing {
+            self.group = None;
+            self.group_checked = None;
+            self.group_pending = None;
+            self.group_action = None;
+            return;
+        }
+        if let Some(rx) = &mut self.group_pending {
+            match rx.try_recv() {
+                Ok(Ok(Outcome::Group(g))) => self.group = Some(g),
+                Ok(Err(e)) => self.error = Some(e),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => return,
+                _ => self.error = Some("Agent stopped".into()),
+            }
+            self.group_pending = None;
+        }
+        let action = if let Some(action) = self.group_action.take() {
+            self.error = None;
+            action
+        } else if self
+            .group_checked
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1))
+        {
+            tsunagi::identity::GroupAction::List
+        } else {
+            return;
+        };
+        self.group_checked = Some(std::time::Instant::now());
+        match submit(crate::service::Request::Group(action)) {
+            Ok(rx) => self.group_pending = Some(rx),
+            Err(e) => self.error = Some(e),
+        }
+    }
     /// Private directory available to a window's temporary SQLite database.
     pub fn set_cache_dir(&mut self, path: std::path::PathBuf) {
         self.cache_dir = Some(path);
@@ -372,7 +427,10 @@ impl Phone {
             Some(report)
         } else {
             if self.page.network().is_some()
-                || matches!(self.page, Page::Join | Page::Monitor | Page::Exits)
+                || matches!(
+                    self.page,
+                    Page::Join | Page::Monitor | Page::Exits | Page::Pairing
+                )
             {
                 self.home();
             }
@@ -403,6 +461,11 @@ impl Phone {
                             self.page = Page::About;
                         }
                         if report.is_some() {
+                            if tsunagi_ui::widgets::icon_button(ui, icon::DEVICES, "Pair devices")
+                                .clicked()
+                            {
+                                self.page = Page::Pairing;
+                            }
                             if tsunagi_ui::widgets::icon_button(ui, icon::PULSE, "Traffic monitor")
                                 .clicked()
                             {
@@ -442,6 +505,25 @@ impl Phone {
                 });
             }
             (Page::About, _) => about::show(ctx, None, &self.snapshot),
+            (Page::Pairing, _) => {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if let Some(g) = &self.group {
+                        ui.add_enabled_ui(self.group_action.is_none(), |ui| {
+                            if let Some(action) = self.pairing.contents(ui, g) {
+                                self.group_action = Some(action);
+                            }
+                        });
+                    } else {
+                        ui.spinner();
+                    }
+                });
+                tsunagi_ui::pairing::qr_window(ctx, self.group.as_ref(), true);
+                system = self.pairing.pairing.take_input().map(|r| match r {
+                    tsunagi_ui::pairing::Input::Paste => SystemAction::PastePair,
+                    tsunagi_ui::pairing::Input::Scan => SystemAction::ScanPair,
+                });
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
             (Page::Vips(id), Some(network)) => {
                 let editor = self.forms.vip_windows.entry(id.clone()).or_default();
                 if vip::show(ctx, &actions, editor, network, &self.snapshot) {

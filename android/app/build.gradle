@@ -24,7 +24,7 @@ android {
         targetSdk 35
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         versionCode providers.gradleProperty('tsunagiVersionCode').getOrElse('1').toInteger()
-        versionName providers.gradleProperty('tsunagiVersionName').getOrElse('1.0.12')
+        versionName providers.gradleProperty('tsunagiVersionName').getOrElse('1.0.13')
         ndk { abiFilters abi }
     }
 }
@@ -46,6 +46,7 @@ repositories {
     mavenCentral()
 }
 dependencies {
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
     implementation "rustls:rustls-platform-verifier:${verifier.version}"
     androidTestImplementation 'androidx.test:runner:1.5.2'
     androidTestImplementation 'junit:junit:4.13.2'

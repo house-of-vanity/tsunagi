@@ -780,7 +780,12 @@ async fn network_cards_start_closed_and_keep_exit_traffic_visible_when_folded() 
     let y = |label: &str| positions(&opened, label)[0].y;
     assert!((0.0..=26.0).contains(&(y(icon::DESKTOP_TOWER) - y(icon::FINGERPRINT))));
     assert!((0.0..=26.0).contains(&(y(icon::TREE_STRUCTURE) - y(icon::HASH))));
-    assert!((0.0..=26.0).contains(&(y(icon::DEVICES) - y(icon::DEVICE_MOBILE))));
+    let address_row = y(icon::DEVICE_MOBILE);
+    assert!(
+        positions(&opened, icon::DEVICES)
+            .iter()
+            .any(|p| (0.0..=26.0).contains(&(p.y - address_row)))
+    );
     assert!((y(&vip) - y("Show devices")).abs() < 2.0);
     assert!((y(&vip) - y(&format!("{} Copy secret", egui_phosphor::regular::COPY))).abs() < 2.0);
     let folded = click(positions(&opened, name.as_str())[0]);

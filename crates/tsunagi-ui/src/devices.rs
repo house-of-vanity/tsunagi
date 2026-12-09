@@ -984,6 +984,7 @@ fn device_table(
                     } else {
                         name_cell(ui, device);
                     }
+                    speed.client.ai_peer(ui, network_id, device.id);
                     forget_button(ui, device, network, forget_confirm);
                 }
                 1 => {

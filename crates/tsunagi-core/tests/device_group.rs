@@ -1,0 +1,330 @@
+//! Device-group consent, membership, vault exchange and revocation on real endpoints.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+use iroh::EndpointId;
+use tsunagi::{
+    Agent,
+    discovery::SharedMemoryDiscovery,
+    identity::{GroupAction, ProfileAction},
+    testing::{TestAgent, network, wait_until},
+};
+
+#[tokio::test]
+async fn rotated_credentials_reach_a_returning_member_but_not_the_removed_device() {
+    let d = SharedMemoryDiscovery::new();
+    let a = TestAgent::spawn(&d).await.unwrap();
+    let b = TestAgent::spawn(&d).await.unwrap();
+    let c = TestAgent::spawn(&d).await.unwrap();
+    let (name, secret) = network("rotate");
+    let old = a.agent.join_network(&name, &secret).await.unwrap();
+    for node in [&b, &c] {
+        node.agent.join_network(&name, &secret).await.unwrap();
+    }
+    pair(&a.agent, &b.agent).await;
+    pair(&a.agent, &c.agent).await;
+    member(&b.agent, c.agent.endpoint_id(), true).await;
+    wait_until("all credentials shared", || async {
+        (a.agent.profiles().await.ok()?.entries.len() == 3
+            && b.agent.profiles().await.ok()?.entries.len() == 3
+            && c.agent.profiles().await.ok()?.entries.len() == 3)
+            .then_some(())
+    })
+    .await;
+    let removed = c.agent.endpoint_id();
+    let dir_b = b.stop().await;
+    let dir_c = c.stop().await;
+    a.agent
+        .device_group(GroupAction::Revoke(removed, vec![old]))
+        .await
+        .unwrap();
+    let new = a.agent.list_networks().await.unwrap()[0].network_id;
+    assert_ne!(new, old);
+    assert!(!a.agent.is_active(old).await);
+    let b = Agent::spawn(tsunagi::testing::config_with(dir_b.path(), &d))
+        .await
+        .unwrap();
+    let c = Agent::spawn(tsunagi::testing::config_with(dir_c.path(), &d))
+        .await
+        .unwrap();
+    wait_until("offline survivor switches network", || async {
+        b.is_active(new).await.then_some(())
+    })
+    .await;
+    member(&c, a.agent.endpoint_id(), false).await;
+    assert!(c.network_secret(new).await.is_err());
+    assert!(c.is_active(old).await);
+    assert!(b.network_secret(old).await.is_err());
+    pair(&a.agent, &c).await;
+    wait_until("readmitted device receives replacement", || async {
+        c.is_active(new).await.then_some(())
+    })
+    .await;
+    a.agent.shutdown().await;
+    b.shutdown().await;
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn deleting_a_default_profile_converges_on_its_returning_owner() {
+    let d = SharedMemoryDiscovery::new();
+    let a = TestAgent::spawn(&d).await.unwrap();
+    let b = TestAgent::spawn(&d).await.unwrap();
+    let c = TestAgent::spawn_with(
+        |mut cfg| {
+            cfg.hostname = Some("studio-laptop".into());
+            cfg
+        },
+        &d,
+    )
+    .await
+    .unwrap();
+    let (name, secret) = network("catalogue");
+    for node in [&a, &b, &c] {
+        node.agent.join_network(&name, &secret).await.unwrap();
+    }
+    let removed = c.agent.profiles().await.unwrap().active;
+    assert!(
+        c.agent
+            .change_profile(ProfileAction::Delete(removed))
+            .await
+            .is_err()
+    );
+    pair(&a.agent, &b.agent).await;
+    pair(&a.agent, &c.agent).await;
+    wait_until("same named profiles everywhere", || async {
+        let entries = a.agent.profiles().await.ok()?.entries;
+        (entries.len() == 3
+            && b.agent.profiles().await.ok()?.entries == entries
+            && c.agent.profiles().await.ok()?.entries == entries)
+            .then_some(())
+    })
+    .await;
+    assert_eq!(
+        a.agent
+            .profiles()
+            .await
+            .unwrap()
+            .entries
+            .iter()
+            .find(|p| p.id == removed)
+            .unwrap()
+            .name,
+        "Default · studio-laptop"
+    );
+    let dir = c.stop().await;
+    let catalogue = b
+        .agent
+        .change_profile(ProfileAction::Delete(removed))
+        .await
+        .unwrap();
+    wait_until("online device removes the profile", || async {
+        (a.agent.profiles().await.ok()?.entries == catalogue.entries).then_some(())
+    })
+    .await;
+    let c = Agent::spawn(tsunagi::testing::config_with(dir.path(), &d))
+        .await
+        .unwrap();
+    wait_until(
+        "offline owner switches and removes stale signing key",
+        || async {
+            let profiles = c.profiles().await.ok()?;
+            (profiles.active != removed
+                && profiles.entries == catalogue.entries
+                && !c.list_networks().await.ok()?.is_empty())
+            .then_some(())
+        },
+    )
+    .await;
+    assert!(
+        c.change_profile(ProfileAction::Select(removed))
+            .await
+            .is_err()
+    );
+    let created = c
+        .change_profile(ProfileAction::Create("Shared".into()))
+        .await
+        .unwrap();
+    wait_until("new profile is shared after restart", || async {
+        (a.agent.profiles().await.ok()?.entries == created.entries
+            && b.agent.profiles().await.ok()?.entries == created.entries)
+            .then_some(())
+    })
+    .await;
+    a.agent.shutdown().await;
+    b.agent.shutdown().await;
+    c.shutdown().await;
+}
+
+async fn pair(a: &Agent, b: &Agent) {
+    let peer = b.endpoint_id();
+    wait_until("authenticated pairing candidate", || async {
+        a.device_group(GroupAction::List)
+            .await
+            .ok()?
+            .candidates
+            .iter()
+            .any(|d| d.id == peer)
+            .then_some(())
+    })
+    .await;
+    let code = a
+        .device_group(GroupAction::CreateCode)
+        .await
+        .unwrap()
+        .code
+        .unwrap()
+        .0;
+    b.device_group(GroupAction::UseCode(code.clone()))
+        .await
+        .unwrap();
+    assert!(
+        a.device_group(GroupAction::List)
+            .await
+            .unwrap()
+            .code
+            .is_none()
+    );
+    assert!(b.device_group(GroupAction::UseCode(code)).await.is_err());
+    let nonce = wait_until("incoming invitation", || async {
+        b.device_group(GroupAction::List)
+            .await
+            .ok()?
+            .invites
+            .into_iter()
+            .find(|i| i.incoming && i.device.id == a.endpoint_id())
+            .map(|i| i.nonce)
+    })
+    .await;
+    assert!(
+        !b.device_group(GroupAction::List)
+            .await
+            .unwrap()
+            .members
+            .iter()
+            .any(|m| m.id == a.endpoint_id())
+    );
+    b.device_group(GroupAction::Accept(a.endpoint_id(), nonce))
+        .await
+        .unwrap();
+    member(a, peer, true).await;
+    member(b, a.endpoint_id(), true).await;
+}
+
+#[tokio::test]
+async fn replacing_or_cancelling_a_code_revokes_it_before_admission() {
+    let d = SharedMemoryDiscovery::new();
+    let a = TestAgent::spawn(&d).await.unwrap();
+    let b = TestAgent::spawn(&d).await.unwrap();
+    let (name, secret) = network("cancel-code");
+    for node in [&a, &b] {
+        node.agent.join_network(&name, &secret).await.unwrap();
+    }
+    wait_until("issuer discovered", || async {
+        b.agent
+            .device_group(GroupAction::List)
+            .await
+            .ok()?
+            .candidates
+            .iter()
+            .any(|d| d.id == a.agent.endpoint_id())
+            .then_some(())
+    })
+    .await;
+    let old = a
+        .agent
+        .device_group(GroupAction::CreateCode)
+        .await
+        .unwrap()
+        .code
+        .unwrap()
+        .0;
+    let new = a
+        .agent
+        .device_group(GroupAction::CreateCode)
+        .await
+        .unwrap()
+        .code
+        .unwrap()
+        .0;
+    assert_ne!(old, new);
+    assert!(
+        b.agent
+            .device_group(GroupAction::UseCode(old))
+            .await
+            .is_err()
+    );
+    a.agent.device_group(GroupAction::CancelCode).await.unwrap();
+    assert!(
+        b.agent
+            .device_group(GroupAction::UseCode(new))
+            .await
+            .is_err()
+    );
+    let group = b.agent.device_group(GroupAction::List).await.unwrap();
+    assert!(group.invites.is_empty() && group.members.is_empty());
+    assert_eq!(a.agent.profiles().await.unwrap().entries.len(), 1);
+    assert_eq!(b.agent.profiles().await.unwrap().entries.len(), 1);
+    a.agent.shutdown().await;
+    b.agent.shutdown().await;
+}
+
+async fn member(a: &Agent, id: EndpointId, present: bool) {
+    wait_until("membership converges", || async {
+        (a.device_group(GroupAction::List)
+            .await
+            .ok()?
+            .members
+            .iter()
+            .any(|d| d.id == id)
+            == present)
+            .then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn any_member_can_unlink_and_reinvite_a_device_without_switching_its_profile() {
+    let d = SharedMemoryDiscovery::new();
+    let a = TestAgent::spawn(&d).await.unwrap();
+    let b = TestAgent::spawn(&d).await.unwrap();
+    let c = TestAgent::spawn(&d).await.unwrap();
+    let (name, secret) = network("common");
+    for node in [&a, &b, &c] {
+        node.agent.join_network(&name, &secret).await.unwrap();
+    }
+    let initial = b.agent.profiles().await.unwrap().active;
+    pair(&a.agent, &b.agent).await;
+    pair(&a.agent, &c.agent).await;
+    member(&b.agent, c.agent.endpoint_id(), true).await;
+    wait_until("three profiles", || async {
+        (b.agent.profiles().await.ok()?.entries.len() == 3).then_some(())
+    })
+    .await;
+    assert_eq!(b.agent.profiles().await.unwrap().active, initial);
+    b.agent
+        .device_group(GroupAction::Unlink(a.agent.endpoint_id()))
+        .await
+        .unwrap();
+    member(&c.agent, a.agent.endpoint_id(), false).await;
+    member(&a.agent, c.agent.endpoint_id(), false).await;
+    pair(&c.agent, &a.agent).await;
+    let new = b
+        .agent
+        .change_profile(ProfileAction::Create("Work".into()))
+        .await
+        .unwrap()
+        .active;
+    wait_until("new profile syncs after readmission", || async {
+        a.agent
+            .profiles()
+            .await
+            .ok()?
+            .entries
+            .iter()
+            .any(|p| p.id == new)
+            .then_some(())
+    })
+    .await;
+    for node in [a, b, c] {
+        node.agent.shutdown().await;
+    }
+}

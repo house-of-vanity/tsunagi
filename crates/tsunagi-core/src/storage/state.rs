@@ -21,7 +21,10 @@ use crate::identity::{DeviceIdentity, NetworkId, NetworkName, NetworkSecret};
 use crate::state::{MAX_RETIREMENT_LEN, RecordBody, SignedRecord, SignedRetirement};
 
 /// Schema version written by this build.
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 13;
+
+pub(crate) mod group;
+mod profiles;
 
 /// Key of the stored hostname setting.
 const SETTING_HOSTNAME: &str = "hostname";
@@ -269,6 +272,15 @@ impl StateStore {
                 PRIMARY KEY(network_id, vip, field)); PRAGMA user_version = 10; COMMIT;")
                 .map_err(|err| self.corrupt(format!("cannot migrate VIP state: {err}")))?;
         }
+        if found < 11 {
+            self.migrate_profiles()?;
+        }
+        if found < 12 {
+            self.migrate_group()?;
+        }
+        if found < 13 {
+            self.migrate_shared_profiles()?;
+        }
         Ok(())
     }
 
@@ -283,6 +295,10 @@ impl StateStore {
             "peer_hostnames",
             "retirements",
             "vip_fields",
+            "identity_profiles",
+            "parked_networks",
+            "profile_network_records",
+            "deleted_profiles",
         ] {
             let present: Option<String> = self
                 .conn
@@ -658,7 +674,14 @@ impl StateStore {
     /// record that revokes the specific old binding and announces the new one,
     /// ideally atomically in one record.
     pub fn set_hostname(&self, hostname: &str) -> Result<()> {
-        self.set_setting(SETTING_HOSTNAME, hostname)
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| self.corrupt(format!("cannot begin hostname update: {e}")))?;
+        self.set_setting(SETTING_HOSTNAME, hostname)?;
+        self.stamp_local_profile_sources()?;
+        tx.commit()
+            .map_err(|e| self.corrupt(format!("cannot commit hostname update: {e}")))
     }
 
     /// Loads every signed record known for a network.

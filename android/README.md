@@ -2,6 +2,13 @@
 
 Download `tsunagi-android-<version>-arm64-v8a.apk` from the project's GitHub release and open it on an ARM64 phone running Android 8 or later. If prompted, allow the app that opened the file to install it. Later releases can update the installed app and preserve the mesh identity. A prototype signed with a local debug key requires a fresh install to switch to the release signer. Uninstalling the prototype removes its local identity and saved networks. [GitHub Releases](https://github.com/house-of-vanity/tsunagi/releases)
 
+## Pair devices
+
+The devices icon on the home screen opens **My devices**. Choose **Create
+code → Show QR** to invite another device or **Enter code → Scan QR** to
+read an invitation using the camera. Pasting works without camera access.
+Review the group and tap **Join group** to share profile keys and network credentials.
+
 ## Build from source
 
 Open this directory in Android Studio. The debug prototype targets ARM64 devices running Android 8 or later with OpenGL ES 3. Install SDK Platform 35 and the NDK with the SDK Manager. Point `ANDROID_HOME` at your SDK and `ANDROID_NDK_HOME` at the installed NDK directory. The Gradle launcher needs a JDK, such as the one bundled with Android Studio.

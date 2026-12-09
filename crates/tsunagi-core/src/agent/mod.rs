@@ -18,7 +18,10 @@
 //! rejects that message or that session. It never stops another network and
 //! never stops the agent. There is no global, irreversible error flag.
 
+mod ai;
+mod ai_mesh;
 mod events;
+pub(crate) mod group;
 mod network;
 mod session;
 mod shutdown;
@@ -97,6 +100,9 @@ pub struct Agent {
 struct Inner {
     config: AgentConfig,
     speed: speed::SpeedTests,
+    group: group::Runtime,
+    ai_host: std::sync::OnceLock<Arc<dyn crate::ai::AiHost>>,
+    ai_permits: Arc<tokio::sync::Semaphore>,
     limits: Arc<Limits>,
     storage: Storage,
     identity: DeviceIdentity,
@@ -306,6 +312,58 @@ impl TransportContext for TransportCtx {
 }
 
 impl Agent {
+    /// Public profiles available on this device. The device transport ID is stable across switches.
+    pub async fn profiles(&self) -> Result<crate::identity::Profiles> {
+        self.inner.storage.profiles().await
+    }
+
+    /// Whether any profile has this network enabled, including parked profiles.
+    pub async fn network_enabled_in_profiles(&self, network: NetworkId) -> Result<bool> {
+        self.inner
+            .storage
+            .with_state(move |s| s.network_enabled_in_profiles(network))
+            .await
+    }
+
+    /// Switch all network runtimes together. A disconnected management client
+    /// cannot cancel the transition after the old profile has stopped.
+    pub async fn change_profile(
+        &self,
+        action: crate::identity::ProfileAction,
+    ) -> Result<crate::identity::Profiles> {
+        use crate::identity::ProfileAction;
+        if matches!(action, ProfileAction::List) {
+            return self.profiles().await;
+        }
+        let agent = self.clone();
+        tokio::spawn(async move {
+            let _guard = agent.inner.lifecycle.lock().await;
+            if agent.inner.shutdown.is_triggered() {
+                return Err(Error::Stopped);
+            }
+            let current = agent.profiles().await?;
+            if !current.needs_switch(&action)? {
+                if matches!(action, ProfileAction::Delete(_)) {
+                    return agent.inner.storage.select_profile(action).await;
+                }
+                agent.resume_networks_locked().await?;
+                return Ok(current);
+            }
+            let networks: Vec<_> = agent.inner.networks.read().await.keys().copied().collect();
+            for id in networks {
+                agent.stop_network_locked(id).await?;
+            }
+            let selected = agent.inner.storage.select_profile(action).await;
+            // A failed transaction leaves the old profile selected. Restore its
+            // networks as well, including on a storage failure during the switch.
+            agent.resume_networks_locked().await?;
+            agent.inner.roster_changed.send_replace(());
+            selected
+        })
+        .await
+        .map_err(|_| Error::Stopped)?
+    }
+
     /// Start a fresh, independent observation interval for one local window.
     pub fn subscribe_traffic(
         &self,
@@ -445,6 +503,7 @@ impl Agent {
         }
         let storage = Storage::open(&config.paths)?;
         let identity = storage.device_identity().await?;
+        let group = group::Runtime::load(&storage, identity.endpoint_id()).await?;
         let adapter = EndpointAdapter::bind(&config, &identity).await?;
 
         let hostname = resolve_hostname(&config, &storage, identity.endpoint_id())?;
@@ -456,7 +515,10 @@ impl Agent {
 
         let (range_changed, range_updates) = watch::channel(());
         let inner = Arc::new(Inner {
+            group,
             speed: speed::SpeedTests::default(),
+            ai_host: Default::default(),
+            ai_permits: Arc::new(tokio::sync::Semaphore::new(crate::config::AI_CONCURRENCY)),
             limits,
             storage,
             identity,
@@ -549,6 +611,7 @@ impl Agent {
             *guard = Some(task);
         }
 
+        group::start(&agent);
         Ok(agent)
     }
 
@@ -760,6 +823,7 @@ impl Agent {
         secret: &NetworkSecret,
         broadcast: Option<bool>,
     ) -> Result<NetworkId> {
+        let _guard = self.inner.lifecycle.lock().await;
         let keys = NetworkKeys::derive(name, secret);
         let network_id = keys.network_id();
 
@@ -788,9 +852,9 @@ impl Agent {
             .upsert_network(network_id, name.clone(), secret.clone(), true)
             .await?;
         if let Some(enabled) = broadcast {
-            self.set_broadcast(network_id, enabled).await?;
+            self.set_broadcast_locked(network_id, enabled).await?;
         }
-        match self.activate_with_keys(keys).await {
+        match self.activate_with_keys_locked(keys).await {
             // Already a member of exactly this network space: nothing to do.
             Ok(())
             | Err(Error::NetworkAlreadyActive(_))
@@ -802,6 +866,7 @@ impl Agent {
     /// Offers this agent as an exit node in a network, or stops, now and
     /// after restart. Off unless somebody turns it on.
     pub async fn set_exit_offer(&self, network_id: NetworkId, enabled: bool) -> Result<()> {
+        let _guard = self.inner.lifecycle.lock().await;
         self.inner
             .storage
             .set_exit_node(network_id, enabled)
@@ -847,6 +912,11 @@ impl Agent {
 
     /// Changes a network's local broadcast policy now and after restart.
     pub async fn set_broadcast(&self, network_id: NetworkId, enabled: bool) -> Result<()> {
+        let _guard = self.inner.lifecycle.lock().await;
+        self.set_broadcast_locked(network_id, enabled).await
+    }
+
+    async fn set_broadcast_locked(&self, network_id: NetworkId, enabled: bool) -> Result<()> {
         self.inner
             .storage
             .set_broadcast(network_id, enabled)
@@ -865,6 +935,7 @@ impl Agent {
     /// Fails with [`Error::NetworkAlreadyActive`] if it is already running.
     /// [`Agent::join_network`] is the forgiving version.
     pub async fn activate_network(&self, network_id: NetworkId) -> Result<()> {
+        let _guard = self.inner.lifecycle.lock().await;
         let stored = self
             .inner
             .storage
@@ -875,7 +946,7 @@ impl Agent {
             .ok_or(Error::NetworkUnknown(network_id))?;
         let keys = NetworkKeys::derive(&stored.name, &stored.secret);
         self.inner.storage.set_auto_start(network_id, true).await?;
-        self.activate_with_keys(keys).await
+        self.activate_with_keys_locked(keys).await
     }
 
     /// Switches to a configured network, suspending every overlapping network.
@@ -910,11 +981,6 @@ impl Agent {
         Ok(stopped)
     }
 
-    async fn activate_with_keys(&self, keys: NetworkKeys) -> Result<()> {
-        let _guard = self.inner.lifecycle.lock().await;
-        self.activate_with_keys_locked(keys).await
-    }
-
     async fn activate_with_keys_locked(&self, keys: NetworkKeys) -> Result<()> {
         if self.inner.shutdown.is_triggered() {
             return Err(Error::Stopped);
@@ -924,6 +990,11 @@ impl Agent {
         if networks.contains_key(&network_id) {
             return Err(Error::NetworkAlreadyActive(network_id));
         }
+        let profile = crate::identity::ProfileBinding::sign(
+            &self.inner.storage.active_profile_key().await?,
+            network_id,
+            self.endpoint_id(),
+        );
         let stored = self
             .inner
             .storage
@@ -1020,6 +1091,7 @@ impl Agent {
             self.inner.ensure_interface().await;
         }
         let handle = network::spawn(RuntimeParams {
+            profile,
             agent: Arc::downgrade(&self.inner),
             vips,
             retirements,
@@ -1137,6 +1209,10 @@ impl Agent {
     /// that says goodbye first, and is what a person means by leaving.
     pub async fn forget_network(&self, network_id: NetworkId) -> Result<()> {
         let _guard = self.inner.lifecycle.lock().await;
+        self.forget_network_locked(network_id).await
+    }
+
+    async fn forget_network_locked(&self, network_id: NetworkId) -> Result<()> {
         if self.is_active(network_id).await {
             self.stop_network_locked(network_id).await?;
         }
@@ -1169,6 +1245,7 @@ impl Agent {
     /// version than the release, or every replica would treat the new claim
     /// as stale and ignore it.
     pub async fn leave_network(&self, network_id: NetworkId) -> Result<LeaveOutcome> {
+        let _guard = self.inner.lifecycle.lock().await;
         let mut outcome = LeaveOutcome::default();
         if self.is_active(network_id).await {
             let (reply_tx, reply_rx) = oneshot::channel();
@@ -1185,7 +1262,7 @@ impl Agent {
                 tokio::time::sleep(RELEASE_FLUSH).await;
             }
         }
-        self.forget_network(network_id).await?;
+        self.forget_network_locked(network_id).await?;
         Ok(outcome)
     }
 
@@ -1702,6 +1779,10 @@ async fn handle_incoming(inner: Arc<Inner>, incoming: iroh::endpoint::Incoming) 
         }
     };
     let peer = conn.remote_id();
+    if conn.alpn() == group::ALPN {
+        group::accept(&inner, conn);
+        return;
+    }
 
     // Two protocols share the endpoint; they are told apart here and never mix.
     if conn.alpn() == crate::proto::message::DATA_ALPN {
@@ -1709,6 +1790,15 @@ async fn handle_incoming(inner: Arc<Inner>, incoming: iroh::endpoint::Incoming) 
         return;
     }
 
+    if conn.alpn() == crate::ai::ALPN {
+        if let Ok(permit) = inner.ai_permits.clone().try_acquire_owned() {
+            tokio::spawn(async move {
+                let _permit = permit;
+                let _ = ai::serve(&inner, conn, None).await;
+            });
+        }
+        return;
+    }
     let (mut send, mut recv) = match conn.accept_bi().await {
         Ok(streams) => streams,
         Err(err) => {

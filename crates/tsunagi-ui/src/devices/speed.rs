@@ -12,7 +12,7 @@ pub(super) const HEADER_HINT: &str = "Peer speed test · download / upload in me
 
 pub(super) struct Controls<'a> {
     network: &'a NetworkReport,
-    client: &'a dyn Client,
+    pub(super) client: &'a dyn Client,
     running: bool,
 }
 

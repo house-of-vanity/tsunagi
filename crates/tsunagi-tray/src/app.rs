@@ -19,6 +19,7 @@ use tsunagi_ui::app_fonts;
 
 #[derive(Default)]
 struct Views {
+    profile: Option<String>,
     state: UiState,
     traffic: Traffic,
 }
@@ -72,7 +73,18 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let snapshot = self.agent.snapshot();
         let mut views = self.views.lock().unwrap_or_else(|e| e.into_inner());
-        let Views { state, traffic } = &mut *views;
+        if let Some(Ok(profiles)) = &snapshot.profiles {
+            let active = profiles.active.to_string();
+            if views.profile.as_ref().is_some_and(|p| *p != active) {
+                let unit = views.state.unit;
+                *views = Views::default();
+                views.state.unit = unit;
+                self.monitor = None;
+                self.agent.ai = crate::ai::AiUi::new(&self.runtime);
+            }
+            views.profile = Some(active);
+        }
+        let Views { state, traffic, .. } = &mut *views;
         if snapshot.generation != self.sampled
             && let (Some(Ok(report)), Some(at)) = (&snapshot.status, snapshot.at)
         {
@@ -80,6 +92,16 @@ impl eframe::App for App {
             self.sampled = snapshot.generation;
         }
         ui::draw(ctx, &self.agent, state, &snapshot, traffic);
+        tsunagi_ui::pairing::qr_window(
+            ctx,
+            snapshot
+                .group
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map(AsRef::as_ref),
+            false,
+        );
+        self.agent.ai.windows(ctx);
         if state.monitor_open {
             let monitor = self.monitor.get_or_insert_with(|| {
                 crate::monitor::Monitor::new(&self.runtime, self.agent.socket())
@@ -232,7 +254,7 @@ impl App {
             let report = report.clone();
             ctx.show_viewport_deferred(viewport, builder, move |ctx, _| {
                 let mut views = views.lock().unwrap_or_else(|e| e.into_inner());
-                let Views { state, traffic } = &mut *views;
+                let Views { state, traffic, .. } = &mut *views;
                 let network = &report.networks[index];
                 if ctx.input(|i| i.viewport().close_requested()) {
                     state.open_devices.remove(&network.network_id);

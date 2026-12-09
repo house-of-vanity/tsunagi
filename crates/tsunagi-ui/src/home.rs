@@ -78,11 +78,23 @@ pub fn draw_header(
     state: &mut UiState,
     report: &StatusReport,
 ) {
+    draw_header_with(ui, agent, state, report, |_| {});
+}
+
+/// Draw the device header with an optional control at the right of its ID.
+pub fn draw_header_with(
+    ui: &mut egui::Ui,
+    agent: &dyn Client,
+    state: &mut UiState,
+    report: &StatusReport,
+    trailing: impl FnOnce(&mut egui::Ui),
+) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         widgets::field(ui, icon::FINGERPRINT, "", "Device endpoint ID");
         // Clicking the shortened id copies the full one.
         format::copy_field(ui, &format::short(&report.endpoint_id), &report.endpoint_id);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), trailing);
     });
 
     ui.horizontal(|ui| {
@@ -259,6 +271,7 @@ pub fn draw_network_details(
         }
     });
     ui.separator();
+    agent.ai_card(ui, &network.network_id, &report.endpoint_id);
     card::metadata(ui, network, &report.endpoint_id);
     draw_protocols(ui, agent, network, &report.available_protocols);
     format::sparkline(ui, traffic.network(&network.network_id), state.unit, 34.0);

@@ -98,6 +98,69 @@ pub struct Announcement {
     /// Older v8 frames end before this optional display hint.
     #[serde(default, deserialize_with = "read_exit_use")]
     pub uses_your_exit: Option<bool>,
+    /// Optional v8 tail. Old readers stop before this length-delimited extension.
+    #[serde(default, serialize_with = "write_ai", deserialize_with = "read_ai")]
+    pub ai_endpoints: Vec<crate::ai::PublishedEndpoint>,
+    /// Optional signed profile association, verified against the authenticated session.
+    #[serde(
+        default,
+        serialize_with = "write_profile",
+        deserialize_with = "read_profile"
+    )]
+    pub profile: Option<crate::identity::ProfileBinding>,
+    /// Optional device-group protocol version; zero for legacy peers.
+    #[serde(default, deserialize_with = "read_group_version")]
+    pub group_version: u8,
+}
+fn read_group_version<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    Ok(u8::deserialize(d).unwrap_or_default())
+}
+
+fn write_profile<S: serde::Serializer>(
+    profile: &Option<crate::identity::ProfileBinding>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    s.serialize_bytes(profile.as_ref().map_or(&[], |p| p.0.as_slice()))
+}
+
+fn read_profile<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<crate::identity::ProfileBinding>, D::Error> {
+    // Older v8 frames end before this tail. Ignore unknown or malformed
+    // attestations without rejecting the authenticated member's other fields.
+    Ok(<&[u8]>::deserialize(d)
+        .ok()
+        .and_then(|b| b.try_into().ok())
+        .map(crate::identity::ProfileBinding))
+}
+
+fn write_ai<S: serde::Serializer>(
+    items: &[crate::ai::PublishedEndpoint],
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    let encoded = postcard::to_stdvec(items).map_err(serde::ser::Error::custom)?;
+    s.serialize_bytes(&encoded)
+}
+
+fn read_ai<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<crate::ai::PublishedEndpoint>, D::Error> {
+    use serde::de::Error;
+    let Ok(data) = <&[u8]>::deserialize(d) else {
+        return Ok(Vec::new());
+    };
+    let (count, _) = postcard::take_from_bytes::<u32>(data).map_err(D::Error::custom)?;
+    if count as usize > crate::config::AI_ENDPOINT_LIMIT
+        || data.len() > crate::config::AI_ENDPOINT_LIMIT * (crate::config::AI_NAME_LIMIT + 32)
+    {
+        return Err(D::Error::custom("oversized AI announcement"));
+    }
+    let entries: Vec<crate::ai::PublishedEndpoint> =
+        postcard::from_bytes(data).map_err(D::Error::custom)?;
+    if entries.iter().any(|e| !e.valid()) {
+        return Err(D::Error::custom("invalid AI endpoint label"));
+    }
+    Ok(entries)
 }
 
 fn read_exit_use<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {

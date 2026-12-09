@@ -51,6 +51,43 @@ TUN. End-to-end plugin links survive physical link changes. The existing
 authenticated control mesh supplies first-hand topology; the data router does
 not tunnel control sessions. See [routing.md](routing.md).
 
+## Device and profile identity
+
+The iroh endpoint key identifies the device. Each local profile has a separate
+Ed25519 signing key and a set of configured networks. Exactly one profile is
+active on a device. Switching serializes with network lifecycle operations,
+stops the current sessions, swaps the configured networks in one SQLite
+transaction and restores the selected profile's startup order. A device
+upgrading from schema 10 retains its Peer ID and existing networks under
+the initial profile.
+
+An authenticated announcement can carry the profile public key and its
+signature over the network ID and the sender's device ID. A recipient checks
+this binding against its session before exposing the profile ID. Legacy peers
+can participate with an unknown profile. The local management API lists
+public keys and display names.
+
+The **My devices** group is separate from network membership. A device
+publishes pairing support as an optional announcement field. An invitation
+must be accepted on the intended device before the agents exchange private
+profile keys and network join credentials. Their transport keys remain local.
+The agents use a separate device-authenticated QUIC connection. The tray
+receives public roster information and sends explicit management actions.
+
+Admissions and removals are device-signed, refer to their causal history and
+survive disconnection. Readmission requires fresh consent. Credential exchange
+requires matching roster digests and current membership. Portable network
+membership uses signed, versioned records, including tombstones. Active
+profile selection, exit routes, provider tokens and local host policy stay
+on each device. Replacing a network secret creates a new network identity.
+
+The shared catalogue identifies a profile by public key. Duplicate names are
+disambiguated at display time and sort identically on every device. Deleting
+a profile stores a permanent, profile-signed deletion record and removes its
+key and network memberships in the same transaction. An old replica cannot
+restore the deleted profile. A device using it selects a surviving profile
+and rebinds its sessions, including networks shared by both profiles.
+
 ## Module responsibilities
 
 | component | responsibility |

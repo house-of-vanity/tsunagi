@@ -1,0 +1,205 @@
+"""Tsunagi entry point for the pinned portable Open WebUI distribution."""
+import asyncio
+import hmac
+import json
+import os
+import re
+import site
+import socket
+import sys
+import secrets
+from importlib.metadata import version
+from pathlib import Path
+from urllib.parse import urlsplit
+
+packages, state, gateway, preferred_port = sys.argv[1:]
+nonce = sys.stdin.buffer.read(65).decode("ascii")
+if len(nonce) != 64:
+    raise RuntimeError("Missing Tsunagi startup credential")
+if packages:
+    site.addsitedir(packages)
+if version("open-webui") != "0.14.0":
+    raise RuntimeError("Tsunagi requires open-webui 0.14.0")
+import httpx
+import psutil
+import uvicorn
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import Response, StreamingResponse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+listener = socket.socket()
+if os.name == "nt":
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+else:
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    listener.bind(("127.0.0.1", int(preferred_port)))
+except OSError:
+    if int(preferred_port) == 0:
+        raise
+    listener.bind(("127.0.0.1", 0))
+listener.listen()
+port = listener.getsockname()[1]
+local = f"http://127.0.0.1:{port}"
+state = Path(state)
+key_file = state / "webui.key"
+if not key_file.exists():
+    with os.fdopen(os.open(key_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as key:
+        key.write(secrets.token_hex(32))
+secret = key_file.read_text(encoding="ascii")
+if not re.fullmatch(r"[a-f0-9]{64}", secret):
+    raise RuntimeError("Invalid saved Open WebUI secret")
+os.environ.update(
+    WEBUI_SECRET_KEY=secret,
+    CORS_ALLOW_ORIGIN=local,
+    DATA_DIR=str(state / "chats"), FROM_INIT_PY="true", WEBUI_AUTH="False",
+    OPENAI_API_BASE_URLS=local + "/tsunagi/provider/v1", OPENAI_API_KEYS=nonce,
+    ENABLE_OLLAMA_API="False", ENABLE_PERSISTENT_CONFIG="False", OFFLINE_MODE="true",
+    ENABLE_VERSION_UPDATE_CHECK="False", ENABLE_BASE_MODELS_CACHE="False",
+    AIOHTTP_CLIENT_TIMEOUT_MODEL_LIST="310",
+    EMBEDDING_ENGINE="openai", HF_HUB_OFFLINE="1", DO_NOT_TRACK="1",
+    TOOL_SERVER_CONNECTIONS=json.dumps([{
+        "url": local + "/tsunagi/tools", "path": "openapi.json", "type": "openapi",
+        "auth_type": "bearer", "key": nonce, "info": {"id": "tsunagi_host", "name": "This computer"},
+        "config": {"enable": True},
+    }]),
+)
+from open_webui.main import app as webui
+from open_webui.env import FRONTEND_BUILD_DIR
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+tools = FastAPI(title="This computer", version="1", docs_url=None, redoc_url=None)
+models = {}
+
+# This Svelte slot is from the pinned 0.14.0 model picker. Keep its ARIA,
+# keyboard navigation and tooltip. Only its three visible text fields change.
+selector_asset = "_app/immutable/chunks/Yf8p1lHP.js"
+selector_original = (
+    "var te=Jo(),q=pe(te,!0);L(()=>re(q,(l(d()),n(()=>d().label)))),u(B,te)"
+)
+selector_fields = """
+    var te=Jo(),name=document.createElement("span"),source=document.createElement("span"),
+        status=document.createElement("span");
+    te.className="flex min-w-0 items-center gap-2";
+    name.className="truncate";
+    source.className="truncate text-xs opacity-70";
+    status.className="shrink-0 text-xs";
+    te.replaceChildren(name,source,status);
+    L(()=>{
+        l(d());
+        const item=d(), meta=item.model?.tsunagi ?? item.model?.openai?.tsunagi;
+        name.textContent=meta?.name ?? item.label;
+        source.textContent=meta?.source ?? "";
+        status.textContent=meta?.status ?? "";
+        source.title=source.textContent;
+    });
+    u(B,te)
+"""
+selector_js = (FRONTEND_BUILD_DIR / selector_asset).read_text(encoding="utf-8")
+if selector_js.count(selector_original) != 1:
+    raise RuntimeError("The installed Open WebUI model picker does not match version 0.14.0")
+selector_js = selector_js.replace(selector_original, selector_fields)
+
+
+@app.get("/" + selector_asset)
+async def selector():
+    return Response(selector_js, media_type="text/javascript")
+
+
+def authorize(request):
+    if not hmac.compare_digest(request.headers.get("authorization", ""), "Bearer " + nonce):
+        raise HTTPException(403)
+
+
+def interfaces():
+    states = psutil.net_if_stats()
+    return [{"name": name, "state": "up" if states[name].isup else "down",
+             "addresses": [a.address for a in addrs if a.family in (socket.AF_INET, socket.AF_INET6)]}
+            for name, addrs in psutil.net_if_addrs().items() if name in states]
+
+
+@tools.get("/interfaces", operation_id="list_network_interfaces")
+async def list_network_interfaces(request: Request):
+    """List actual network interfaces, IP addresses and link states of this chat computer."""
+    authorize(request)
+    return interfaces()
+
+
+if os.environ.get("TSUNAGI_AI_HEALTH_URL"):
+    probe = urlsplit(os.environ["TSUNAGI_AI_HEALTH_URL"])
+    if probe.scheme in ("http", "https") and probe.hostname in ("127.0.0.1", "::1", "localhost"):
+        @tools.get("/health-check", operation_id="check_local_service")
+        async def check_local_service(request: Request):
+            """Check the HTTP status of the local service selected by this computer's owner."""
+            authorize(request)
+            proc = await asyncio.create_subprocess_exec(
+                "curl.exe" if os.name == "nt" else "curl", "--disable", "--silent",
+                "--max-time", "5", "--noproxy", "*", "--output", os.devnull,
+                "--write-out", "%{http_code}", "--", probe.geturl(),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            )
+            try:
+                output, _ = await proc.communicate()
+                return {"http_status": output.decode("ascii"), "exit_code": proc.returncode}
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+
+
+@app.get("/tsunagi/ready")
+async def ready(request: Request):
+    authorize(request)
+    return {"ready": True}
+
+
+@app.get("/tsunagi/provider/v1/models")
+async def catalog(request: Request):
+    authorize(request)
+    async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(300, connect=5)) as client:
+        response = await client.get(gateway + "/models")
+        response.raise_for_status()
+        data = response.json()
+    models.clear()
+    models.update({m["id"]: m.get("tsunagi", {}) for m in data["data"]})
+    for m in data["data"]:
+        if m["tsunagi"].get("badge") != "Local":
+            m["info"] = {"meta": {"toolIds": ["server:tsunagi_host"]}}
+    return data
+
+
+@app.post("/tsunagi/provider/v1/chat/completions")
+async def chat(request: Request):
+    authorize(request)
+    body = await request.json()
+    if models.get(body.get("model"), {}).get("badge") == "Local":
+        last = next((m.get("content") for m in reversed(body.get("messages", [])) if m.get("role") == "user"), "")
+        if isinstance(last, str) and re.search(r"network interfaces?|сетев\w* интерфейс", last, re.I):
+            body["messages"].append({"role": "system", "content": "Interface snapshot of the chat computer: " + json.dumps(interfaces(), ensure_ascii=False)})
+    client = httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(600, connect=10))
+    try:
+        req = client.build_request("POST", gateway + "/chat/completions", json=body)
+        response = await client.send(req, stream=True)
+    except BaseException:
+        await client.aclose()
+        raise
+
+    async def content():
+        try:
+            async for chunk in response.aiter_bytes():
+                yield chunk
+        finally:
+            await response.aclose()
+            await client.aclose()
+
+    return StreamingResponse(content(), status_code=response.status_code,
+                             media_type=response.headers.get("content-type", "application/json"))
+
+
+app.mount("/tsunagi/tools", tools)
+app.mount("/", webui)
+app.router.lifespan_context = lambda _: webui.router.lifespan_context(webui)
+(state / "port").write_text(str(port), encoding="ascii")
+uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, loop="none" if os.name == "nt" else "asyncio",
+                              access_log=False, log_level="warning")).run(sockets=[listener])

@@ -54,6 +54,7 @@ with relay fallback), and keep the network state among themselves.
 - **Multi-hop:** members that can't reach each other directly are routed through a member that can, over whatever kind of link each hop has. A member reached that way is online, and shown as relayed; traffic moves to a direct link by itself the moment one comes up.
 - **LAN games:** UDP broadcasts are relayed, so "LAN" lobbies show up across the mesh.
 - **Several networks at once** on one device.
+- **Peer AI endpoints.** Publish a model provider to individual networks and use it from the tray or a local OpenAI-compatible client. [AI endpoints and Open WebUI](docs/ai-endpoints.md).
 - **Tray app** for Windows, macOS and Linux; a command line for everything.
 - **Android prototype** for ARM64 phones, with the same egui forms and a foreground VPN service. [Build and run the Android client](android/README.md).
 
@@ -95,6 +96,32 @@ selected network stops; the selection survives restarting the agent. Explicitly
 stopping a suspended network cancels its automatic resume.
 
 Machines are called `tsunagi-<id>` until you rename them: `tsng id hostname laptop`.
+
+### Desktop profiles
+
+The selector beside the device ID shows the active profile. Select another
+name to switch its signing identity and configured networks, or enter a name
+and press **+** to create and switch. Each device starts with **Default**,
+including networks configured before the upgrade. The device keeps its Peer ID
+across switches. The agent remembers the selected profile and each network's
+start setting after a restart.
+
+Below the profile list, open **My devices → Create code**. On the other
+device select **Enter code** and paste the code, or scan the QR with the
+Android camera. Both devices must be on the same Tsunagi network or known
+from an earlier pairing. **Show QR** opens a large desktop window. The
+five-minute code works once. Review the group and select **Join group**.
+After acceptance, all paired devices share one list of profiles, signing keys
+and network join credentials. Matching names include the original hostname,
+with a short profile ID if hostnames also match. Create a profile from any device. To delete one everywhere,
+click the trash icon beside its name and confirm. A device using the deleted
+profile switches to a remaining one. Offline devices catch up on reconnect.
+Keep at least one profile. Each device chooses its active profile independently.
+To remove a device, select its unlink icon.
+It keeps the credentials it already received. Select **Also replace network
+keys** for networks that need fresh credentials. Group members synchronize
+the replacements when they reconnect. Devices outside the group must join
+the new networks separately. Use a fresh invitation to pair a device again.
 
 ### Virtual services
 

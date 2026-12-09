@@ -11,8 +11,11 @@
 
 use tsunagi_ui::about;
 mod agent;
+mod ai;
 mod app;
 mod monitor;
+mod profiles;
+mod webui;
 use tsunagi_ui::devices;
 mod icon;
 use tsunagi_ui::stats;
@@ -37,6 +40,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // started by it and ends when it is closed. A window that merely hides is
     // not something every platform can do — Wayland has no such thing — and a
     // hidden one that stays is worse than none.
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [mode, agent, network] = args.as_slice()
+        && mode == "--webui-supervisor"
+    {
+        return tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?
+            .block_on(webui::supervise(agent, network))
+            .map_err(Into::into);
+    }
     if std::env::args().any(|arg| arg == WINDOW_ARG) {
         window()
     } else {

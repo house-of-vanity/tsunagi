@@ -95,6 +95,9 @@ pub(crate) struct Session {
     pub(crate) agent_version: Option<String>,
     /// Selection reported by this peer, or unknown for a pre-extension session.
     pub(super) uses_our_exit: Option<bool>,
+    pub(super) ai_endpoints: Vec<crate::ai::PublishedEndpoint>,
+    pub(super) profile: Option<EndpointId>,
+    pub(super) group_version: u8,
     /// Last selection successfully queued to this recipient on this session.
     pub(super) notified_exit_use: Option<bool>,
     pub(crate) capabilities: Vec<PluginCapability>,
@@ -258,6 +261,9 @@ pub(crate) fn spawn(
         hostname: None,
         agent_version: None,
         uses_our_exit: None,
+        ai_endpoints: Vec::new(),
+        profile: None,
+        group_version: 0,
         notified_exit_use: None,
         capabilities: Vec::new(),
         broadcast: false,

@@ -229,7 +229,9 @@ fn unb32(kind: &'static str, s: &str) -> Result<[u8; 32]> {
 /// Safe to log, publish and put into status output. It does not authorise
 /// anything on its own: an attacker who knows a `NetworkId` still cannot pass
 /// the handshake without the secret.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct NetworkId([u8; 32]);
 
 impl NetworkId {

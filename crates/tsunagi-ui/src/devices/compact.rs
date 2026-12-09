@@ -306,7 +306,8 @@ pub(super) fn roster(
         );
         if open {
             ui.push_id(member.id, |ui| {
-                details(ui, network, member, traffic, unit, exit, forget)
+                details(ui, network, member, traffic, unit, exit, forget);
+                speed.client.ai_peer(ui, &network.network_id, member.id);
             });
         }
     }

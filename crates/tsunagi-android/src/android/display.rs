@@ -129,11 +129,14 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_draw(
             action = d.ui.draw(ctx, &state, super::send).or(action);
         });
         d.ui.poll_monitor(|| super::submit(crate::service::Request::WatchTraffic));
+        d.ui.poll_group(super::submit);
         if let Some(action) = action {
             let method = match action {
                 SystemAction::Start => "startAgent",
                 SystemAction::Stop => "stopAgent",
                 SystemAction::PasteSecret => "pasteSecret",
+                SystemAction::PastePair => "pastePair",
+                SystemAction::ScanPair => "scanPair",
                 SystemAction::Finish => "closeScreen",
             };
             let _ = env.call_method(&host, method, "()V", &[]);
@@ -230,6 +233,7 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_input(
         4 => d.ui.paste_secret(text),
         5 => d.ui.error(text),
         6 => d.ui.request_exit_picker(),
+        7 => d.ui.pairing_input(&text),
         _ => {}
     });
 }
