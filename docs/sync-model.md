@@ -142,6 +142,16 @@ Implemented, in `crates/tsunagi-core/src/state/`:
 Deliberately not implemented: compaction and permanent author revocation.
 Claims have a per-message bound; retirement history also has a per-network bound.
 
+## Private AI state
+
+The profile selects one chat and endpoint namespace across its paired agents. The device key still identifies the iroh connection. Each side additionally proves possession of the active profile key over the TLS exporter, the roster digest and its device ID. Private AI traffic uses the independent `tsunagi/profile-ai/1` ALPN. Public network announcements continue to carry only service discovery metadata.
+
+A chat or endpoint description has a stable object ID, signing device and unsigned 64-bit revision constrained to SQLite's positive integer range. The signing device checks the caller's expected revision and commits the signed replacement in one SQLite transaction. Eager pushes send new revisions to online members. Periodic index reconciliation retrieves missed records, including signed tombstones. A signature binds the profile, object key, revision and complete content. A replica retains the highest valid revision. Deletions survive disconnected devices and a stale write cannot revive a chat.
+
+The chat's creating agent acts as its single writer. Provider placement can change independently. A client durably queues its user-message ID locally, then claims a turn by compare-and-swap before starting inference. A second sender waits and rebases its turn on the confirmed history. The claim carries the originating device and an attempt token. Only that client executes tools. It publishes progress while generating and renews the claim at least every 15 seconds while connected. After 90 seconds without an observed renewal, a new submission may supersede an interrupted attempt. Conflicting revisions are rejected. This fences the transcript. A disconnected provider may still finish an obsolete request.
+
+Each object is limited to 512 KiB. A profile holds up to 4096 object IDs including tombstones. Users delete conversations explicitly. No migration of old WebUI chats or automatic compaction runs. A permanently lost signing device leaves its existing chats readable on replicas. Continuing to write that same chat requires the signing device.
+
 ## Future tests
 
 These are **not implemented and must not be reported as passing**:

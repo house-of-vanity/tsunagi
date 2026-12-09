@@ -151,65 +151,81 @@ impl Agent {
             result = timeout(MAX_CALL_TIME, write_request(&mut send, call, limit)) =>
                 result.map_err(|_| "AI request timed out")??,
         }
-        let header = tokio::select! {
-            _ = stop.wait() => return Err("Network was stopped".into()),
-            result = timeout(Duration::from_secs(120), read_frame(&mut recv, 1024)) => result.map_err(|_| "Provider timed out")?.map_err(reason)?,
-        };
-        let (status, content_type): (u16, String) = decode(&header).map_err(reason)?;
-        if status == 0 {
-            return Err(content_type);
-        }
-        if !(100..600).contains(&status)
-            || !matches!(
-                content_type.as_str(),
-                "application/json" | "text/event-stream"
-            )
-        {
-            return Err("Invalid AI reply headers".into());
-        }
-        let (tx, body) = mpsc::channel(AI_QUEUE);
-        tokio::spawn(async move {
-            let copy = async {
-                loop {
-                    let chunk = read_frame(&mut recv, limit).await.map_err(reason)?;
-                    if chunk.is_empty() {
-                        break;
-                    }
-                    tx.send(Ok(Bytes::from(chunk)))
-                        .await
-                        .map_err(|_| "Client cancelled")?;
-                }
-                Ok::<_, String>(())
-            };
-            let result = tokio::select! {
-                _ = tx.closed() => Ok(()),
-                _ = stop.wait() => Err("Network was stopped".into()),
-                result = timeout(MAX_CALL_TIME, copy) => result.unwrap_or_else(|_| Err("AI request timed out".into())),
-            };
-            if let Err(error) = result {
-                let _ = tx.send(Err(error)).await;
-            }
-            let _ = send.finish();
-            conn.close(0u32.into(), b"request ended");
-        });
-        Ok(AiReply {
-            status,
-            content_type,
-            body,
-        })
+        read_reply(conn, send, recv, stop, limit).await
     }
+}
+
+pub(super) async fn read_reply(
+    conn: Connection,
+    mut send: SendStream,
+    mut recv: RecvStream,
+    stop: super::shutdown::Shutdown,
+    limit: usize,
+) -> Result<AiReply, String> {
+    let header = tokio::select! {
+        _ = stop.wait() => return Err("Network was stopped".into()),
+        result = timeout(Duration::from_secs(120), read_frame(&mut recv, 1024)) => result.map_err(|_| "Provider timed out")?.map_err(reason)?,
+    };
+    let (status, content_type): (u16, String) = decode(&header).map_err(reason)?;
+    if status == 0 {
+        return Err(content_type);
+    }
+    if !(100..600).contains(&status)
+        || !matches!(
+            content_type.as_str(),
+            "application/json" | "text/event-stream"
+        )
+    {
+        return Err("Invalid AI reply headers".into());
+    }
+    let (tx, body) = mpsc::channel(AI_QUEUE);
+    tokio::spawn(async move {
+        let copy = async {
+            loop {
+                let chunk = read_frame(&mut recv, limit).await.map_err(reason)?;
+                if chunk.is_empty() {
+                    break;
+                }
+                tx.send(Ok(Bytes::from(chunk)))
+                    .await
+                    .map_err(|_| "Client cancelled")?;
+            }
+            Ok::<_, String>(())
+        };
+        let result = tokio::select! {
+            _ = tx.closed() => Ok(()),
+            _ = stop.wait() => Err("Network was stopped".into()),
+            result = timeout(MAX_CALL_TIME, copy) => result.unwrap_or_else(|_| Err("AI request timed out".into())),
+        };
+        if let Err(error) = result {
+            let _ = tx.send(Err(error)).await;
+        }
+        let _ = send.finish();
+        conn.close(0u32.into(), b"request ended");
+    });
+    Ok(AiReply {
+        status,
+        content_type,
+        body,
+    })
 }
 
 async fn admitted(inner: &Inner, network: NetworkId, call: AiCall) -> Result<AiReply, String> {
     let host = inner.ai_host.get().ok_or("No published endpoints")?;
+    let profile = inner
+        .storage
+        .active_profile_key()
+        .await
+        .map_err(reason)?
+        .public();
     if !host
-        .published(network)
+        .published_for(profile, network)
         .iter()
         .any(|e| e.id == call.endpoint())
     {
         return Err("Endpoint is not published to this network".into());
     }
-    host.call(network, call).await
+    host.call_for(profile, network, call).await
 }
 
 pub(super) async fn serve(
@@ -256,32 +272,12 @@ pub(super) async fn serve(
             result.map_err(|_| "AI request timed out")??,
     };
     let transfer = async {
-        let mut reply = match admitted(inner, auth.network_id, call).await {
-            Ok(reply) => reply,
-            Err(error) => {
-                let header =
-                    encode(&(0u16, error.chars().take(240).collect::<String>())).map_err(reason)?;
-                write_frame(&mut send, &header, 1024)
-                    .await
-                    .map_err(reason)?;
-                let _ = send.finish();
-                let _ = send.stopped().await;
-                return Ok(());
-            }
-        };
-        let header = encode(&(reply.status, reply.content_type)).map_err(reason)?;
-        write_frame(&mut send, &header, 1024)
-            .await
-            .map_err(reason)?;
-        while let Some(chunk) = reply.body.recv().await {
-            for part in chunk?.chunks(limit.clamp(1, FRAGMENT_SIZE)) {
-                write_frame(&mut send, part, limit).await.map_err(reason)?;
-            }
-        }
-        write_frame(&mut send, &[], limit).await.map_err(reason)?;
-        send.finish().map_err(reason)?;
-        let _ = send.stopped().await;
-        Ok(())
+        send_reply(
+            &mut send,
+            admitted(inner, auth.network_id, call).await,
+            limit,
+        )
+        .await
     };
     let mut cancel = [0; 1];
     tokio::select! {
@@ -289,4 +285,33 @@ pub(super) async fn serve(
         _ = stop.wait() => Ok(()),
         _ = recv.read(&mut cancel) => Ok(()),
     }
+}
+
+pub(super) async fn send_reply(
+    send: &mut SendStream,
+    result: Result<AiReply, String>,
+    limit: usize,
+) -> Result<(), String> {
+    let mut reply = match result {
+        Ok(reply) => reply,
+        Err(error) => {
+            let header =
+                encode(&(0u16, error.chars().take(240).collect::<String>())).map_err(reason)?;
+            write_frame(send, &header, 1024).await.map_err(reason)?;
+            let _ = send.finish();
+            let _ = send.stopped().await;
+            return Ok(());
+        }
+    };
+    let header = encode(&(reply.status, reply.content_type)).map_err(reason)?;
+    write_frame(send, &header, 1024).await.map_err(reason)?;
+    while let Some(chunk) = reply.body.recv().await {
+        for part in chunk?.chunks(limit.clamp(1, FRAGMENT_SIZE)) {
+            write_frame(send, part, limit).await.map_err(reason)?;
+        }
+    }
+    write_frame(send, &[], limit).await.map_err(reason)?;
+    send.finish().map_err(reason)?;
+    let _ = send.stopped().await;
+    Ok(())
 }

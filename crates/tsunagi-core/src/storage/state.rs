@@ -21,8 +21,9 @@ use crate::identity::{DeviceIdentity, NetworkId, NetworkName, NetworkSecret};
 use crate::state::{MAX_RETIREMENT_LEN, RecordBody, SignedRecord, SignedRetirement};
 
 /// Schema version written by this build.
-pub const SCHEMA_VERSION: i64 = 13;
+pub const SCHEMA_VERSION: i64 = 14;
 
+mod ai_objects;
 pub(crate) mod group;
 mod profiles;
 
@@ -281,6 +282,16 @@ impl StateStore {
         if found < 13 {
             self.migrate_shared_profiles()?;
         }
+        if found < 14 {
+            self.conn
+                .execute_batch(
+                    "BEGIN;
+                CREATE TABLE IF NOT EXISTS ai_objects(profile BLOB NOT NULL, object BLOB NOT NULL,
+                version INTEGER NOT NULL, record BLOB NOT NULL, PRIMARY KEY(profile,object));
+                PRAGMA user_version=14; COMMIT;",
+                )
+                .map_err(|e| self.corrupt(format!("Cannot migrate AI state: {e}")))?;
+        }
         Ok(())
     }
 
@@ -288,6 +299,7 @@ impl StateStore {
     /// database is reported rather than used.
     fn verify_shape(&self) -> Result<()> {
         for table in [
+            "ai_objects",
             "device_identity",
             "networks",
             "settings",

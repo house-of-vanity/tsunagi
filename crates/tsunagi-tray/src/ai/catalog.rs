@@ -1,12 +1,18 @@
 use super::{Command, Editor, EndpointRow, Network, egui};
 use egui_phosphor::regular as icon;
 use tsunagi::ai::EndpointBadge;
+use tsunagi_ai::codex_cli::CliKind;
 
-pub(super) fn show(ui: &mut egui::Ui, state: &mut Network) -> Option<Command> {
+pub(super) fn show(ui: &mut egui::Ui, state: &mut Network, network: bool) -> Option<Command> {
     let mut command = None;
     ui.horizontal(|ui| {
-        ui.selectable_value(&mut state.manage, false, "Network endpoints");
-        ui.selectable_value(&mut state.manage, true, "My endpoints");
+        if network {
+            ui.selectable_value(&mut state.manage, true, "My endpoints");
+            ui.selectable_value(&mut state.manage, false, "Shared on this network");
+        } else {
+            state.manage = true;
+            ui.heading("My endpoints");
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if state.manage && ui.button(format!("{} Add endpoint", icon::PLUS)).clicked() {
                 state.editor = Some(Editor::default());
@@ -52,12 +58,12 @@ pub(super) fn show(ui: &mut egui::Ui, state: &mut Network) -> Option<Command> {
     if rows.is_empty() {
         ui.add_space(12.);
         ui.strong(if state.manage {
-            "No endpoints on this device"
+            "No endpoints in this profile"
         } else {
             "No published endpoints"
         });
         ui.label(if state.manage {
-            "Add an HTTP API or a local Codex endpoint to share it."
+            "Choose a device to host an HTTP API, Codex CLI or Claude Code."
         } else {
             "An endpoint appears here when a device publishes it to this network."
         });
@@ -157,7 +163,11 @@ fn detail(ui: &mut egui::Ui, state: &mut Network, row: &EndpointRow) -> Option<C
         ui.colored_label(color, if row.online { "Online" } else { "Offline" });
         ui.weak(match row.badge {
             EndpointBadge::Remote => "HTTP API",
-            EndpointBadge::Local => "Codex CLI",
+            EndpointBadge::Local if !state.manage => "CLI",
+            EndpointBadge::Local => match row.cli {
+                CliKind::Claude => "Claude Code",
+                CliKind::Codex => "Codex CLI",
+            },
         });
         if state.manage && row.badge == EndpointBadge::Local {
             let last = state
@@ -172,7 +182,7 @@ fn detail(ui: &mut egui::Ui, state: &mut Network, row: &EndpointRow) -> Option<C
                         .small()
                         .frame(false),
                 )
-                .on_hover_text("Check this worker's Codex CLI and sign-in")
+                .on_hover_text("Check this worker's CLI and sign-in")
                 .clicked();
             if !state.busy && (check || last.is_none()) {
                 action = Some(Command::CodexStatus { id: row.id.clone() });
@@ -183,20 +193,29 @@ fn detail(ui: &mut egui::Ui, state: &mut Network, row: &EndpointRow) -> Option<C
     if state.manage {
         ui.add_enabled_ui(!state.busy, |ui| {
             ui.horizontal_wrapped(|ui| {
-                let mut published = row.published;
-                if ui
-                    .checkbox(&mut published, "Publish to this network")
-                    .changed()
-                {
-                    action = Some(Command::Publish {
-                        id: row.id.clone(),
-                        enabled: published,
+                if let Some(view) = &state.view {
+                    ui.menu_button("Network sharing", |ui| {
+                        if view.networks.is_empty() {
+                            ui.weak("No networks configured");
+                        }
+                        for (network, name) in &view.networks {
+                            let mut shared = row.publications.contains(&network.to_string());
+                            if ui.checkbox(&mut shared, name).changed() {
+                                action = Some(Command::Share {
+                                    id: row.id.clone(),
+                                    network: *network,
+                                    enabled: shared,
+                                });
+                            }
+                        }
                     });
                 }
                 if ui.small_button("Edit").clicked() {
                     state.editor = Some(Editor {
+                        host: row.peer.clone(),
                         id: Some(row.id.clone()),
                         name: row.name.clone(),
+                        cli: row.cli,
                         codex: row.badge == EndpointBadge::Local,
                         address: row
                             .address
@@ -216,7 +235,7 @@ fn detail(ui: &mut egui::Ui, state: &mut Network, row: &EndpointRow) -> Option<C
                 }
             });
             if state.delete.as_ref() == Some(&row.id) {
-                ui.label(format!("Remove “{}” from this device?", row.name));
+                ui.label(format!("Delete “{}” from this profile?", row.name));
                 ui.horizontal(|ui| {
                     if ui.small_button("Cancel").clicked() {
                         state.delete = None;
@@ -230,19 +249,21 @@ fn detail(ui: &mut egui::Ui, state: &mut Network, row: &EndpointRow) -> Option<C
         });
     }
     ui.add_space(8.);
-    ui.horizontal(|ui| {
-        ui.label("API URL");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Copy URL").clicked() {
-                ui.ctx().copy_text(row.url.clone());
-            }
-            ui.add(
-                egui::Label::new(egui::RichText::new(&row.url).monospace().small().weak())
-                    .truncate(),
-            )
-            .on_hover_text(&row.url);
+    if !state.manage || (row.published && !row.url.contains("/p/")) {
+        ui.horizontal(|ui| {
+            ui.label("API URL");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Copy URL").clicked() {
+                    ui.ctx().copy_text(row.url.clone());
+                }
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&row.url).monospace().small().weak())
+                        .truncate(),
+                )
+                .on_hover_text(&row.url);
+            });
         });
-    });
+    }
     ui.add_space(6.);
     ui.separator();
     ui.horizontal(|ui| {
@@ -363,9 +384,54 @@ fn edit(ui: &mut egui::Ui, state: &mut Network) -> Option<Command> {
     ui.add_space(8.);
     ui.horizontal(|ui| {
         ui.selectable_value(&mut edit.codex, false, "HTTP API");
-        ui.selectable_value(&mut edit.codex, true, "Codex CLI");
+        for (kind, label) in [
+            (CliKind::Codex, "Codex CLI"),
+            (CliKind::Claude, "Claude Code"),
+        ] {
+            if ui
+                .selectable_label(edit.codex && edit.cli == kind, label)
+                .clicked()
+                && (!edit.codex || edit.cli != kind)
+            {
+                edit.codex = true;
+                edit.cli = kind;
+                edit.executable.clear();
+                edit.installs.clear();
+                edit.picker = Default::default();
+            }
+        }
     });
     ui.add_space(8.);
+    if let Some(view) = &state.view {
+        if edit.host.is_empty() {
+            edit.host = view.device.clone();
+        }
+        let before = edit.host.clone();
+        let own = (view.device.clone(), "This device".to_owned());
+        let devices = std::iter::once(&own).chain(&view.devices);
+        let name = devices
+            .clone()
+            .find(|(id, _)| id == &edit.host)
+            .map(|(_, n)| n.as_str())
+            .unwrap_or("Choose device");
+        ui.add_enabled_ui(edit.id.is_none(), |ui| {
+            egui::ComboBox::from_label("Serving device")
+                .selected_text(name)
+                .show_ui(ui, |ui| {
+                    for (id, name) in devices {
+                        ui.selectable_value(
+                            &mut edit.host,
+                            id.clone(),
+                            if name.is_empty() { id } else { name },
+                        );
+                    }
+                });
+        });
+        if before != edit.host {
+            edit.executable.clear();
+            edit.installs.clear();
+        }
+    }
     ui.label("Display name");
     ui.add(
         egui::TextEdit::singleline(&mut edit.name)
@@ -378,7 +444,31 @@ fn edit(ui: &mut egui::Ui, state: &mut Network) -> Option<Command> {
         "API base URL"
     });
     if edit.codex {
-        edit.picker.field(ui, &mut edit.executable);
+        if state.view.as_ref().is_some_and(|v| edit.host != v.device) {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(!state.busy, egui::Button::new("Find installed CLI"))
+                    .clicked()
+                {
+                    action = Some(match edit.cli {
+                        CliKind::Claude => Command::ScanClaude,
+                        CliKind::Codex => Command::ScanCodex,
+                    });
+                }
+                if state.busy {
+                    ui.spinner();
+                }
+            });
+            ui.selectable_value(&mut edit.executable, String::new(), "Automatic selection");
+            for (path, status) in &edit.installs {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut edit.executable, path.clone(), path);
+                    super::codex_picker::indicators(ui, Some(*status));
+                });
+            }
+        } else {
+            edit.picker.field(ui, &mut edit.executable);
+        }
     } else {
         ui.add(
             egui::TextEdit::singleline(&mut edit.address)
@@ -412,6 +502,8 @@ fn edit(ui: &mut egui::Ui, state: &mut Network) -> Option<Command> {
                 id: edit.id.clone(),
                 name: edit.name.trim().into(),
                 codex: edit.codex,
+                cli: edit.cli,
+                selection: None,
                 address: if edit.codex {
                     &edit.executable
                 } else {

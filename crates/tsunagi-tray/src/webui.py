@@ -35,7 +35,7 @@ if version("open-webui") != "0.14.0":
 import httpx
 import psutil
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Depends
 from fastapi.responses import Response, StreamingResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -54,7 +54,15 @@ listener.listen()
 port = listener.getsockname()[1]
 local = f"http://127.0.0.1:{port}"
 state = Path(state)
-key_file = state / "webui.key"
+profile = os.environ.pop("TSUNAGI_PROFILE", "")
+gateway_token = os.environ.pop("TSUNAGI_WORKSPACE_TOKEN", "")
+gateway_auth = {"Authorization": "Bearer " + gateway_token} if gateway_token else {}
+if profile and not re.fullmatch(r"[a-z0-9]{40,64}", profile):
+    raise RuntimeError("Invalid profile identifier")
+profile_data = state / "profiles" / profile if profile else state / "local"
+client_tools = runpy.run_path(str(Path(__file__).with_name("client_tools.py")))
+profile_data.mkdir(exist_ok=True, parents=True)
+key_file = profile_data / "webui.key"
 if not key_file.exists():
     with os.fdopen(os.open(key_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as key:
         key.write(secrets.token_hex(32))
@@ -64,10 +72,11 @@ if not re.fullmatch(r"[a-f0-9]{64}", secret):
 os.environ.update(
     WEBUI_SECRET_KEY=secret,
     CORS_ALLOW_ORIGIN=local,
-    STATIC_DIR=str(state / "static"), DATA_DIR=str(state / "chats"), FROM_INIT_PY="true", WEBUI_AUTH="False",
+    STATIC_DIR=str(state / "static"), DATA_DIR=str(profile_data), FROM_INIT_PY="true", WEBUI_AUTH="False",
     OPENAI_API_BASE_URLS=local + "/tsunagi/provider/v1", OPENAI_API_KEYS=nonce,
     ENABLE_OLLAMA_API="False", ENABLE_PERSISTENT_CONFIG="False", OFFLINE_MODE="true",
     ENABLE_VERSION_UPDATE_CHECK="False", ENABLE_BASE_MODELS_CACHE="False",
+    ENABLE_FORWARD_USER_INFO_HEADERS="True",
     AIOHTTP_CLIENT_TIMEOUT_MODEL_LIST="310",
     EMBEDDING_ENGINE="openai", HF_HUB_OFFLINE="1", DO_NOT_TRACK="1",
     TOOL_SERVER_CONNECTIONS=json.dumps([{
@@ -160,6 +169,16 @@ if os.environ.get("TSUNAGI_AI_HEALTH_URL"):
                     await proc.wait()
 
 
+@tools.get("/web", operation_id="read_public_url")
+async def read_public_url(request: Request, url: str):
+    """Read text from a public HTTP(S) URL on this client. For weather use wttr.in/<city>?format=3."""
+    authorize(request)
+    try:
+        return {"text": await client_tools["read_public_url"](url)}
+    except (OSError, ValueError, TimeoutError) as error:
+        raise HTTPException(400, str(error)) from error
+
+
 @app.get("/tsunagi/ready")
 async def ready(request: Request):
     authorize(request)
@@ -170,14 +189,17 @@ async def ready(request: Request):
 async def catalog(request: Request):
     authorize(request)
     async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(300, connect=5)) as client:
-        response = await client.get(gateway + "/models")
-        response.raise_for_status()
-        data = response.json()
+        return await read_catalog(client)
+
+
+async def read_catalog(client):
+    response = await client.get(gateway + "/models", headers=gateway_auth)
+    response.raise_for_status()
+    data = response.json()
     models.clear()
     models.update({m["id"]: m.get("tsunagi", {}) for m in data["data"]})
     for m in data["data"]:
-        if m["tsunagi"].get("badge") != "Local":
-            m["info"] = {"meta": {"toolIds": ["server:tsunagi_host"]}}
+        m["info"] = {"meta": {"toolIds": ["server:tsunagi_host"]}}
     return data
 
 
@@ -185,14 +207,35 @@ async def catalog(request: Request):
 async def chat(request: Request):
     authorize(request)
     body = await request.json()
-    if models.get(body.get("model"), {}).get("badge") == "Local":
-        last = next((m.get("content") for m in reversed(body.get("messages", [])) if m.get("role") == "user"), "")
-        if isinstance(last, str) and re.search(r"network interfaces?|сетев\w* интерфейс", last, re.I):
-            body["messages"].append({"role": "system", "content": "Interface snapshot of the chat computer: " + json.dumps(interfaces(), ensure_ascii=False)})
     client = httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(600, connect=10))
     try:
-        req = client.build_request("POST", gateway + "/chat/completions", json=body)
-        response = await client.send(req, stream=True)
+        headers = dict(gateway_auth)
+        chat_id = request.headers.get("x-openwebui-chat-id", "")
+        if gateway_auth and re.fullmatch(r"[a-fA-F0-9-]{36}", chat_id):
+            headers["X-Tsunagi-Chat"] = chat_id
+        async def send(model):
+            req = client.build_request("POST", gateway + "/chat/completions",
+                                       json={**body, "model": model}, headers=headers)
+            return await client.send(req, stream=True)
+
+        model = body.get("model", "")
+        response = await send(model)
+        if gateway_auth and response.status_code in (404, 502, 503, 504):
+            await read_catalog(client)
+            choices = sorted((k for k, v in models.items() if k != model and v.get("owned") and
+                              v.get("online") and v.get("kind", "llm") == "llm"),
+                             key=lambda k: (k.split("/", 2)[-1] != model.split("/", 2)[-1], k))
+            for candidate in choices:
+                await response.aclose()
+                if body.get("tools") and await chat_sync.mode(candidate) != "native":
+                    response = await adapter["legacy_request"](client, gateway + "/chat/completions",
+                                                               headers, body, candidate)
+                else:
+                    response = await send(candidate)
+                if response.status_code not in (404, 502, 503, 504):
+                    if response.is_success:
+                        chat_sync.switched(chat_id, model, candidate)
+                    break
     except BaseException:
         await client.aclose()
         raise
@@ -209,6 +252,8 @@ async def chat(request: Request):
                              media_type=response.headers.get("content-type", "application/json"))
 
 
+adapter = runpy.run_path(str(Path(__file__).with_name("chat_sync.py")))
+chat_sync = adapter["install"](webui, gateway, gateway_auth, profile_data, models, client_tools["classify"])
 app.mount("/tsunagi/tools", tools)
 app.mount("/", webui)
 app.router.lifespan_context = lambda _: webui.router.lifespan_context(webui)

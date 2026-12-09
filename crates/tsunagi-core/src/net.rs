@@ -239,6 +239,7 @@ impl EndpointAdapter {
                 ALPN.to_vec(),
                 DATA_ALPN.to_vec(),
                 crate::ai::ALPN.to_vec(),
+                crate::ai::PRIVATE_ALPN.to_vec(),
                 crate::agent::group::ALPN.to_vec(),
             ]);
 

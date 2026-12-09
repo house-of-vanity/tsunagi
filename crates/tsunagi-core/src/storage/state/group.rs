@@ -111,6 +111,9 @@ impl StateStore {
     // Called in the same transaction as switching an affected active profile.
     pub(super) fn erase_profile(&self, deletion: &Deletion) -> Result<()> {
         let id = deletion.id.as_bytes().as_slice();
+        self.conn
+            .execute("DELETE FROM ai_objects WHERE profile=?1", [id])
+            .map_err(db)?;
         let count: u32 = self
             .conn
             .query_row("SELECT COUNT(*) FROM deleted_profiles", [], |r| r.get(0))

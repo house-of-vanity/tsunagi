@@ -2943,10 +2943,12 @@ impl Runtime {
                 .agent
                 .upgrade()
                 .and_then(|agent| {
-                    agent
-                        .ai_host
-                        .get()
-                        .map(|host| host.published(self.network_id))
+                    agent.ai_host.get().and_then(|host| {
+                        self.params
+                            .profile
+                            .verified(self.network_id, agent.identity.endpoint_id())
+                            .map(|profile| host.published_for(profile, self.network_id))
+                    })
                 })
                 .unwrap_or_default(),
         }

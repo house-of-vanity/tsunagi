@@ -298,3 +298,9 @@ cover a joining peer with 100 GB of prior counters, departed peers, removed
 networks and new counter epochs, including resets hidden by growth in the other
 direction. These distinguish rates from absolute volumes; they do not establish
 the cause of an earlier unrecorded high absolute counter on a real host.
+
+## Profile AI and desktop clients
+
+The gateway tests run real paired agents, local SQLite and loopback HTTP providers. They cover profile isolation, unpublished owner inference, remote edits, worker recovery, and concurrent chat revisions. Native adapter tests hold back the final Codex or Claude event until the receiver has observed each earlier text delta.
+
+Set `TSUNAGI_TEST_WEBUI` to an installed portable runtime root and run `cargo test --locked -p tsunagi-ai --test gateway paired_owner_can_manage_and_query_an_unpublished_service` for the desktop integration. It starts two Open WebUI processes against two agents, each with a separate data directory and client health endpoint. A synthetic provider pauses mid-answer. The test observes that prefix from the second client, queues a concurrent turn, rotates to a different tool-calling mode with history, and checks tool locality, renaming and deletion. This requires the optional Open WebUI runtime and real loopback sockets. Both clients run on the testing host.

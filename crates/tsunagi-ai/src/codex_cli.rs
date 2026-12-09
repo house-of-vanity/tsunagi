@@ -3,6 +3,26 @@ use serde::{Deserialize, Serialize};
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
+/// Native CLI family, retained in the owner profile. Public catalogs use the Local badge.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum CliKind {
+    /// OpenAI Codex app-server.
+    #[default]
+    Codex,
+    /// Anthropic Claude Code in print mode.
+    Claude,
+}
+
+impl CliKind {
+    /// Executable name used for automatic discovery.
+    pub fn binary(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+        }
+    }
+}
+
 /// Local diagnostic data. Never include these observations in a peer announcement.
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
 pub enum CliStatus {
@@ -42,12 +62,15 @@ pub(crate) fn command(path: &Path) -> Command {
     cmd
 }
 
-pub(crate) async fn login(path: &Path) -> CliStatus {
+pub(crate) async fn login(path: &Path, kind: CliKind) -> CliStatus {
     let mut cmd = command(path);
-    cmd.args(["login", "status"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    cmd.args(match kind {
+        CliKind::Codex => ["login", "status"],
+        CliKind::Claude => ["auth", "status"],
+    })
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
     match timeout(Duration::from_secs(8), cmd.status()).await {
         Ok(Ok(s)) if s.success() => CliStatus::SignedIn,
         Ok(Ok(s)) if s.code() == Some(1) => CliStatus::LoginRequired,
@@ -57,6 +80,11 @@ pub(crate) async fn login(path: &Path) -> CliStatus {
 
 /// Verify that the selected program is Codex before asking it for login status.
 pub async fn inspect(path: &Path) -> CliStatus {
+    inspect_kind(path, CliKind::Codex).await
+}
+
+/// Verify the installed CLI family and the serving OS user's login.
+pub async fn inspect_kind(path: &Path, kind: CliKind) -> CliStatus {
     let version = async {
         let mut child = command(path)
             .arg("--version")
@@ -76,14 +104,17 @@ pub async fn inspect(path: &Path) -> CliStatus {
         if output.len() == 512 || !child.wait().await.ok()?.success() {
             return None;
         }
-        matches!(
-            output.split_whitespace().next(),
-            Some("codex-cli" | "codex")
-        )
+        (match kind {
+            CliKind::Codex => matches!(
+                output.split_whitespace().next(),
+                Some("codex-cli" | "codex")
+            ),
+            CliKind::Claude => output.trim_end().ends_with("(Claude Code)"),
+        })
         .then_some(())
     };
     if !matches!(timeout(Duration::from_secs(4), version).await, Ok(Some(()))) {
         return CliStatus::Unavailable;
     }
-    login(path).await
+    login(path, kind).await
 }

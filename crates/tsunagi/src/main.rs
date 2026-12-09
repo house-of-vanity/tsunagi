@@ -1608,10 +1608,22 @@ impl tsunagi::ipc::ReportSource for AgentControl {
     ) -> tsunagi::BoxFuture<'_, Result<String, String>> {
         Box::pin(async move {
             let service = self.ai.as_ref().ok_or("AI gateway unavailable")?;
-            let n = network.parse().map_err(|_| "Invalid network id")?;
+            if network == "codex-worker" {
+                return service.worker_message(&command);
+            }
+            if let Some(expected) = network.strip_prefix("profile.")
+                && service.active_profile().await?.to_string() != expected
+            {
+                return Err("Active profile changed".into());
+            }
+            let n = if network == "profile" || network.starts_with("profile.") {
+                None
+            } else {
+                Some(network.parse().map_err(|_| "Invalid network id")?)
+            };
             let cmd =
                 serde_json::from_str(&command).map_err(|_| "Invalid AI management command")?;
-            serde_json::to_string(&service.command(n, cmd).await?)
+            serde_json::to_string(&service.scoped_command(n, cmd).await?)
                 .map_err(|_| "Cannot encode AI catalog".into())
         })
     }

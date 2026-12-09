@@ -5,7 +5,7 @@ use std::{
     env,
     path::{Path, PathBuf},
 };
-use tsunagi_ai::codex_cli::{CliStatus, inspect};
+use tsunagi_ai::codex_cli::{CliKind, CliStatus, inspect_kind};
 
 #[cfg(any(target_os = "macos", test))]
 fn mac_locations(root: &Path, home: &Path, dirs: &mut Vec<PathBuf>) {
@@ -112,7 +112,21 @@ fn candidates(input: &str) -> Vec<PathBuf> {
     }
     #[cfg(windows)]
     if let Some(local) = env::var_os("LOCALAPPDATA") {
-        dirs.push(PathBuf::from(local).join("Microsoft/WindowsApps"));
+        let local = PathBuf::from(local);
+        dirs.push(local.join("Microsoft/WindowsApps"));
+        dirs.push(local.join("Microsoft/WinGet/Links"));
+        if let Ok(entries) = local.join("Microsoft/WinGet/Packages").read_dir() {
+            dirs.extend(
+                entries
+                    .flatten()
+                    .filter(|e| {
+                        e.file_name()
+                            .to_string_lossy()
+                            .starts_with("Anthropic.ClaudeCode_")
+                    })
+                    .map(|e| e.path()),
+            );
+        }
     }
     let name = if input.is_empty() { "codex" } else { input };
     #[cfg(windows)]
@@ -132,10 +146,14 @@ pub(super) struct Scan {
     pub selected: Option<usize>,
 }
 
-pub(super) async fn scan(input: String, include_alternatives: bool) -> Result<Scan, String> {
+pub(super) async fn scan(
+    input: String,
+    include_alternatives: bool,
+    kind: CliKind,
+) -> Result<Scan, String> {
     let automatic = input.trim().is_empty();
     let (paths, matching) = tokio::task::spawn_blocking(move || {
-        let mut paths = candidates(&input);
+        let mut paths = candidates(if automatic { kind.binary() } else { &input });
         let matching = paths.len();
         if include_alternatives && !automatic {
             let mut seen: HashSet<PathBuf> = paths
@@ -143,7 +161,7 @@ pub(super) async fn scan(input: String, include_alternatives: bool) -> Result<Sc
                 .map(|p| p.canonicalize().unwrap_or_else(|_| p.clone()))
                 .collect();
             paths.extend(
-                candidates("")
+                candidates(kind.binary())
                     .into_iter()
                     .filter(|p| seen.insert(p.canonicalize().unwrap_or_else(|_| p.clone()))),
             );
@@ -151,10 +169,10 @@ pub(super) async fn scan(input: String, include_alternatives: bool) -> Result<Sc
         (paths, matching)
     })
     .await
-    .map_err(|_| "Codex search interrupted")?;
+    .map_err(|_| "CLI search interrupted")?;
     let installs: Vec<_> = stream::iter(paths)
         .map(|path| async move {
-            let status = inspect(&path).await;
+            let status = inspect_kind(&path, kind).await;
             Install { path, status }
         })
         .buffered(4)
@@ -177,14 +195,14 @@ fn preferred(matches: &[Install]) -> Option<usize> {
         .or_else(|| (!matches.is_empty()).then_some(0))
 }
 
-pub(super) async fn resolve(input: &str) -> Result<PathBuf, String> {
-    let scan = scan(input.into(), false).await?;
+pub(super) async fn resolve(input: &str, kind: CliKind) -> Result<PathBuf, String> {
+    let scan = scan(input.into(), false, kind).await?;
     scan.selected
         .and_then(|i| scan.installs.into_iter().nth(i))
         .filter(|i| i.status != CliStatus::Unavailable)
         .map(|i| i.path)
         .ok_or_else(|| {
-            "Cannot run Codex CLI. Choose the installed executable and search again.".into()
+            "Cannot run the selected CLI. Choose the installed executable and search again.".into()
         })
 }
 

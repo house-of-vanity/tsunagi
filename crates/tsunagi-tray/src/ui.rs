@@ -85,6 +85,13 @@ pub(crate) fn draw(
                     agent.change_profile(action);
                 }
             });
+            if let Some(Ok(profiles)) = &snapshot.profiles {
+                agent.ai.card(
+                    ui,
+                    &format!("profile.{}", profiles.active),
+                    &report.endpoint_id,
+                );
+            }
             ui.separator();
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])

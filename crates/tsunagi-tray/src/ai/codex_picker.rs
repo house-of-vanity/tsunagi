@@ -17,24 +17,21 @@ pub(super) fn indicators(ui: &mut egui::Ui, status: Option<CliStatus>) {
     let ok = egui::Color32::from_rgb(83, 185, 120);
     let weak = ui.visuals().weak_text_color();
     let (binary, label) = match status {
-        None => (weak, "Codex CLI status unknown"),
-        Some(CliStatus::Unavailable) => (
-            ui.visuals().error_fg_color,
-            "Codex CLI missing or cannot run",
-        ),
-        _ => (ok, "Codex CLI found and executable"),
+        None => (weak, "CLI status unknown"),
+        Some(CliStatus::Unavailable) => (ui.visuals().error_fg_color, "CLI missing or cannot run"),
+        _ => (ok, "CLI found and executable"),
     };
     ui.colored_label(binary, icon::TERMINAL_WINDOW)
         .on_hover_text(label);
     let (color, label) = match status {
-        Some(CliStatus::SignedIn) => (ok, "Signed in to Codex"),
+        Some(CliStatus::SignedIn) => (ok, "CLI signed in"),
         Some(CliStatus::LoginRequired) => (
             ui.visuals().warn_fg_color,
-            "Sign-in required. Run codex login as this user, then check again.",
+            "Sign-in required. Sign in to this CLI as this user, then check again.",
         ),
         Some(CliStatus::LoginUnknown) => (
             ui.visuals().warn_fg_color,
-            "Could not verify sign-in. Check codex login status.",
+            "Could not verify sign-in. Check the CLI login status.",
         ),
         _ => (weak, "Sign-in status unknown"),
     };
@@ -58,7 +55,7 @@ impl Picker {
             let width = (ui.available_width() - 88.).max(60.);
             let field = ui.add(
                 egui::TextEdit::singleline(input)
-                    .hint_text("Codex executable path")
+                    .hint_text("CLI executable path")
                     .desired_width(width),
             );
             if field.changed() {
@@ -74,7 +71,7 @@ impl Picker {
                         .small()
                         .frame(false),
                 )
-                .on_hover_text("Find Codex installations and check sign-in")
+                .on_hover_text("Find CLI installations and check sign-in")
                 .clicked()
             {
                 self.requested = true;
@@ -128,6 +125,7 @@ impl Picker {
         ctx: &egui::Context,
         input: &mut String,
         runtime: &tokio::runtime::Handle,
+        kind: tsunagi_ai::codex_cli::CliKind,
     ) {
         if std::mem::take(&mut self.requested) {
             let (mut tx, rx) = oneshot::channel();
@@ -139,7 +137,7 @@ impl Picker {
             runtime.spawn(async move {
                 tokio::select! {
                     _ = tx.closed() => {},
-                    result = codex_search::scan(query, true) => { let _ = tx.send(result); ctx.request_repaint(); }
+                    result = codex_search::scan(query, true,kind) => { let _ = tx.send(result); ctx.request_repaint(); }
                 }
             });
         }
@@ -156,7 +154,7 @@ impl Picker {
             Ok(Err(message)) => self.error = Some(message),
             Err(oneshot::error::TryRecvError::Empty) => return,
             Err(oneshot::error::TryRecvError::Closed) => {
-                self.error = Some("Codex search interrupted".into())
+                self.error = Some("CLI search interrupted".into())
             }
         }
         self.pending = None;

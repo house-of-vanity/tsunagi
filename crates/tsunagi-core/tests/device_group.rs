@@ -9,6 +9,82 @@ use tsunagi::{
 };
 
 #[tokio::test]
+async fn private_chat_writes_serialize_on_the_home_and_replicate_after_deletion() {
+    use tsunagi::ai::{ObjectId, ObjectKind};
+    let d = SharedMemoryDiscovery::new();
+    let a = TestAgent::spawn(&d).await.unwrap();
+    let b = TestAgent::spawn(&d).await.unwrap();
+    let (name, secret) = network("private-chats");
+    for node in [&a, &b] {
+        node.agent.join_network(&name, &secret).await.unwrap();
+    }
+    let profile = a.agent.profiles().await.unwrap().active;
+    let chat = ObjectId::new(ObjectKind::Chat, a.agent.endpoint_id());
+    a.agent
+        .write_ai_object(profile, chat, 0, Some("first".into()))
+        .await
+        .unwrap();
+    assert!(
+        b.agent
+            .write_ai_object(profile, chat, 1, None)
+            .await
+            .is_err()
+    );
+    pair(&a.agent, &b.agent).await;
+    wait_until("paired profile available", || async {
+        b.agent
+            .profiles()
+            .await
+            .ok()?
+            .entries
+            .iter()
+            .any(|e| e.id == profile)
+            .then_some(())
+    })
+    .await;
+    b.agent
+        .change_profile(ProfileAction::Select(profile))
+        .await
+        .unwrap();
+    wait_until("chat replicated", || async {
+        b.agent
+            .ai_object(profile, chat)
+            .await
+            .ok()?
+            .filter(|r| r.version == 1)
+    })
+    .await;
+    let (left, right) = tokio::join!(
+        a.agent
+            .write_ai_object(profile, chat, 1, Some("left".into())),
+        b.agent
+            .write_ai_object(profile, chat, 1, Some("right".into()))
+    );
+    assert_ne!(left.is_ok(), right.is_ok());
+    b.agent
+        .write_ai_object(profile, chat, 2, None)
+        .await
+        .unwrap();
+    assert!(
+        a.agent
+            .write_ai_object(profile, chat, 3, Some("replay".into()))
+            .await
+            .is_err()
+    );
+    assert!(
+        b.agent
+            .ai_object(profile, chat)
+            .await
+            .unwrap()
+            .unwrap()
+            .content
+            .is_none()
+    );
+    a.agent.shutdown().await;
+    b.agent.shutdown().await;
+}
+
+#[tokio::test]
 async fn rotated_credentials_reach_a_returning_member_but_not_the_removed_device() {
     let d = SharedMemoryDiscovery::new();
     let a = TestAgent::spawn(&d).await.unwrap();

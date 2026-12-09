@@ -6,13 +6,17 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use tsunagi_ai::codex_cli::CliKind;
 use tsunagi_ai::{Command, EndpointRow, Snapshot};
 
 #[derive(Default)]
 struct Editor {
+    host: String,
+    installs: Vec<(String, tsunagi_ai::codex_cli::CliStatus)>,
     id: Option<String>,
     name: String,
     codex: bool,
+    cli: CliKind,
     address: String,
     executable: String,
     picker: codex_picker::Picker,
@@ -58,17 +62,22 @@ impl AiUi {
             runtime: runtime.clone(),
         }
     }
-    fn request(&self, ctx: &egui::Context, id: &str, cmd: Command) {
+    fn request(&self, ctx: &egui::Context, id: &str, cmd: Command, expected: Option<String>) {
         let net = id.to_owned();
         let data = self.nets.clone();
         let ctx = ctx.clone();
         self.runtime.spawn(async move {
-            let saving = matches!(&cmd, Command::Save { .. });
-            let checking = match &cmd {
+            let inner = match &cmd {
+                Command::OnDevice { command, .. } => command.as_ref(),
+                c => c,
+            };
+            let saving = matches!(inner, Command::Save { .. });
+            let scanning = matches!(inner, Command::ScanCodex | Command::ScanClaude);
+            let checking = match inner {
                 Command::CodexStatus { id } => Some(id.clone()),
                 _ => None,
             };
-            let result = request(&net, cmd).await;
+            let result = request(&net, cmd, expected).await;
             let mut nets = data.lock().unwrap_or_else(|e| e.into_inner());
             let state = nets.entry(net).or_default();
             if let Some(id) = checking {
@@ -98,6 +107,9 @@ impl AiUi {
             }
             match result {
                 Ok(view) => {
+                    if scanning && let Some(edit) = &mut state.editor {
+                        edit.installs.clone_from(&view.installations);
+                    }
                     state.view = Some(Arc::new(view));
                     if saving {
                         state.editor = None;
@@ -173,12 +185,24 @@ impl AiUi {
         }
         let counts = state.view.as_ref().map(|view| {
             (
-                view.rows.len(),
-                view.rows.iter().map(|r| r.models.len()).sum(),
+                if id.starts_with("profile.") {
+                    view.mine.len()
+                } else {
+                    view.rows.len()
+                },
+                (if id.starts_with("profile.") {
+                    &view.mine
+                } else {
+                    &view.rows
+                })
+                .iter()
+                .map(|r| r.models.len())
+                .sum(),
             )
         });
         let (browse, action) = launch::row(ui, &state.webui, counts);
         if browse {
+            state.manage = true;
             state.open = true;
             state.filter = None;
             if state.error.is_some() {
@@ -230,7 +254,7 @@ impl AiUi {
             ui.colored_label(ui.visuals().error_fg_color, e);
         }
         if fetch {
-            self.request(ui.ctx(), id, Command::List);
+            self.request(ui.ctx(), id, Command::List, None);
         }
         ui.ctx()
             .request_repaint_after(Duration::from_millis(if state.starting.is_some() {
@@ -252,7 +276,7 @@ impl AiUi {
             ctx.show_viewport_immediate(
                 egui::ViewportId::from_hash_of(("ai", &id)),
                 egui::ViewportBuilder::default()
-                    .with_title("Network AI endpoints")
+                    .with_title("AI endpoints")
                     .with_inner_size([710., 455.])
                     .with_min_inner_size([350., 300.]),
                 |ctx, _| {
@@ -263,13 +287,20 @@ impl AiUi {
                         return;
                     }
                     let command = egui::CentralPanel::default()
-                        .show(ctx, |ui| catalog::show(ui, state))
+                        .show(ctx, |ui| {
+                            catalog::show(ui, state, !id.starts_with("profile."))
+                        })
                         .inner;
                     if state.manage
                         && let Some(edit) = &mut state.editor
                         && edit.codex
+                        && state
+                            .view
+                            .as_ref()
+                            .is_some_and(|v| edit.host.is_empty() || edit.host == v.device)
                     {
-                        edit.picker.update(ctx, &mut edit.executable, &self.runtime);
+                        edit.picker
+                            .update(ctx, &mut edit.executable, &self.runtime, edit.cli);
                     }
                     if !state.busy
                         && let Some(cmd) = command
@@ -283,7 +314,40 @@ impl AiUi {
                             state.testing = Some((peer.clone(), endpoint.clone(), model.clone()));
                         }
                         state.busy = true;
-                        self.request(ctx, &id, cmd);
+                        let host = state.editor.as_ref().map(|e| e.host.clone()).or_else(|| {
+                            state
+                                .view
+                                .as_ref()?
+                                .mine
+                                .iter()
+                                .find(|r| Some(&r.url) == state.selected.as_ref())
+                                .map(|r| r.peer.clone())
+                        });
+                        let cmd = if matches!(
+                            &cmd,
+                            Command::Save { .. }
+                                | Command::Delete { .. }
+                                | Command::CodexStatus { .. }
+                                | Command::Publish { .. }
+                                | Command::Share { .. }
+                                | Command::ScanClaude
+                                | Command::ScanCodex
+                        ) && let Some(peer) = host.filter(|h| {
+                            !h.is_empty() && state.view.as_ref().is_some_and(|v| h != &v.device)
+                        }) {
+                            Command::OnDevice {
+                                peer,
+                                command: Box::new(cmd),
+                            }
+                        } else {
+                            cmd
+                        };
+                        self.request(
+                            ctx,
+                            &id,
+                            cmd,
+                            state.view.as_ref().map(|v| v.profile.clone()),
+                        );
                     }
                 },
             );
@@ -294,49 +358,29 @@ mod catalog;
 mod codex_picker;
 mod codex_search;
 mod launch;
-async fn request(id: &str, mut cmd: Command) -> Result<Snapshot, String> {
+async fn request(id: &str, mut cmd: Command, expected: Option<String>) -> Result<Snapshot, String> {
     let mut registration = PendingWorker(None);
     if let Command::Save {
         codex: true,
+        cli,
+        selection,
         address,
         key,
         ..
     } = &mut cmd
         && address.parse::<std::net::SocketAddr>().is_err()
     {
-        let executable = codex_search::resolve(address).await?;
-        let tray =
-            std::env::current_exe().map_err(|e| format!("Cannot locate Tsunagi tray: {e}"))?;
-        let mut command = std::process::Command::new(tray);
-        webui::background(&mut command);
-        command.arg("--codex-worker").arg(executable);
-        let mut child = tokio::process::Command::from(command)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .stdin(std::process::Stdio::null())
-            .spawn()
-            .map_err(|e| format!("Cannot start Tsunagi Codex worker: {e}"))?;
-        use tokio::io::{AsyncBufReadExt, AsyncReadExt};
-        let mut line = String::new();
-        let out = child
-            .stdout
-            .take()
-            .ok_or("Worker registration pipe unavailable")?;
-        registration.0 = Some(child);
-        tokio::time::timeout(
-            Duration::from_secs(8),
-            tokio::io::BufReader::new(out.take(1024)).read_line(&mut line),
-        )
-        .await
-        .map_err(|_| "Worker registration timed out")?
-        .map_err(|e| e.to_string())?;
-        let info: serde_json::Value =
-            serde_json::from_str(&line).map_err(|_| "Invalid worker registration")?;
-        *address = info["address"]
-            .as_str()
-            .ok_or("Missing worker address")?
-            .into();
-        *key = Some(info["key"].as_str().ok_or("Missing worker key")?.into());
+        let executable = codex_search::resolve(address, *cli).await?;
+        *selection = Some(executable.display().to_string());
+        let (worker, token) = launch_worker(executable, *cli, &mut registration).await?;
+        *address = worker;
+        *key = Some(token);
+    }
+    if let Some(expected) = expected {
+        cmd = Command::ForProfile {
+            expected,
+            command: Box::new(cmd),
+        };
     }
     let payload = serde_json::to_string(&cmd).map_err(|_| "Cannot encode AI command")?;
     let reply = tsunagi::ipc::ai(&crate::agent::resolve_socket(), id, payload)
@@ -355,5 +399,106 @@ impl Drop for PendingWorker {
         if let Some(child) = &mut self.0 {
             let _ = child.start_kill();
         }
+    }
+}
+
+async fn launch_worker(
+    executable: std::path::PathBuf,
+    kind: CliKind,
+    registration: &mut PendingWorker,
+) -> Result<(String, String), String> {
+    let tray = std::env::current_exe().map_err(|e| format!("Cannot locate Tsunagi tray: {e}"))?;
+    let mut command = std::process::Command::new(tray);
+    webui::background(&mut command);
+    command
+        .arg(match kind {
+            CliKind::Codex => "--codex-worker",
+            CliKind::Claude => "--claude-worker",
+        })
+        .arg(executable);
+    let mut child = tokio::process::Command::from(command)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Cannot start Tsunagi CLI worker: {e}"))?;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+    let mut line = String::new();
+    let out = child
+        .stdout
+        .take()
+        .ok_or("Worker registration pipe unavailable")?;
+    registration.0 = Some(child);
+    tokio::time::timeout(
+        Duration::from_secs(8),
+        tokio::io::BufReader::new(out.take(1024)).read_line(&mut line),
+    )
+    .await
+    .map_err(|_| "Worker registration timed out")?
+    .map_err(|e| e.to_string())?;
+    let info: serde_json::Value =
+        serde_json::from_str(&line).map_err(|_| "Invalid worker registration")?;
+    let address = info["address"]
+        .as_str()
+        .ok_or("Missing worker address")?
+        .into();
+    let key = info["key"].as_str().ok_or("Missing worker key")?.to_owned();
+    Ok((address, key))
+}
+
+// The persistent tray owns discovery, including when its management window is closed.
+pub(crate) async fn serve_worker_jobs() {
+    use tsunagi_ai::broker::{Job, Message, Outcome};
+    let socket = crate::agent::resolve_socket();
+    let rpc = |msg: Message| {
+        let socket = socket.clone();
+        async move {
+            let raw = serde_json::to_string(&msg).map_err(|_| "Invalid worker request")?;
+            tsunagi::ipc::ai(&socket, "codex-worker", raw)
+                .await
+                .map_err(|e| e.to_string())
+        }
+    };
+    loop {
+        let request = rpc(Message::Poll)
+            .await
+            .ok()
+            .and_then(|s| serde_json::from_str::<Option<(u64, Job)>>(&s).ok())
+            .flatten();
+        if let Some((ticket, job)) = request {
+            let mut registration = PendingWorker(None);
+            let result = async {
+                let kind = match &job {
+                    Job::Scan { cli } | Job::Start { cli, .. } => *cli,
+                };
+                let scan = codex_search::scan(String::new(), false, kind).await?;
+                match job {
+                    Job::Scan { .. } => Ok(Outcome::Scanned(
+                        scan.installs
+                            .into_iter()
+                            .map(|i| (i.path.display().to_string(), i.status))
+                            .collect(),
+                    )),
+                    Job::Start { selection, .. } => {
+                        let chosen = if selection.is_empty() {
+                            scan.selected.and_then(|i| scan.installs.get(i))
+                        } else {
+                            scan.installs
+                                .iter()
+                                .find(|i| i.path.to_str() == Some(selection.as_str()))
+                        }
+                        .ok_or("CLI installation unavailable on this device")?;
+                        let (address, key) =
+                            launch_worker(chosen.path.clone(), kind, &mut registration).await?;
+                        Ok(Outcome::Started { address, key })
+                    }
+                }
+            }
+            .await;
+            if rpc(Message::Complete { ticket, result }).await.is_ok() {
+                registration.0.take();
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }

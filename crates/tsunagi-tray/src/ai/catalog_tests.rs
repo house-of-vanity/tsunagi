@@ -41,6 +41,8 @@ fn endpoint(peer: &str, id: &str) -> EndpointRow {
         badge: tsunagi::ai::EndpointBadge::Remote,
         online: true,
         published: true,
+        cli: Default::default(),
+        publications: vec![],
         address: None,
         codex_status: None,
         url: format!("http://127.0.0.1/n/{peer}/{id}/v1"),
@@ -60,6 +62,12 @@ fn opening_a_peer_shows_its_models_and_never_opens_the_provider_editor() {
         let b = endpoint("Server", "b");
         let mut state = Network {
             view: Some(Arc::new(Snapshot {
+                profile: Default::default(),
+                device: Default::default(),
+                devices: vec![],
+                workspace_key: None,
+                installations: vec![],
+                networks: vec![],
                 rows: vec![a, b],
                 mine: vec![],
                 gateway: String::new(),
@@ -77,7 +85,7 @@ fn opening_a_peer_shows_its_models_and_never_opens_the_provider_editor() {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    assert!(show(ui, &mut state).is_none());
+                    assert!(show(ui, &mut state, true).is_none());
                 });
             },
         );

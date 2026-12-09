@@ -8,13 +8,20 @@ use std::{
 };
 use tsunagi::{
     NetworkId,
-    ai::{AiCall, AiHost, EndpointBadge, PublishedEndpoint, ReplyFuture},
+    ai::{EndpointBadge, PublishedEndpoint},
     config::AI_ENDPOINT_LIMIT,
+    iroh_types::EndpointId,
 };
 
 /// Owner-private endpoint configuration. Never include it in a report or diagnostic.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Endpoint {
+    #[serde(default)]
+    pub(crate) profile: Option<EndpointId>,
+    #[serde(default)]
+    pub(crate) cli: crate::codex_cli::CliKind,
+    #[serde(default)]
+    pub(crate) selection: String,
     pub(crate) meta: PublishedEndpoint,
     pub(crate) address: String,
     pub(crate) key: Option<String>,
@@ -38,7 +45,10 @@ fn db_err(_: rusqlite::Error) -> String {
     "Cannot read or write local AI provider database".into()
 }
 impl Registry {
-    pub(crate) async fn open(path: PathBuf) -> Result<Arc<Self>, String> {
+    pub(crate) async fn open(
+        path: PathBuf,
+        legacy_owner: Option<EndpointId>,
+    ) -> Result<Arc<Self>, String> {
         tokio::task::spawn_blocking(move || {
             let db = Connection::open(&path).map_err(db_err)?;
             tsunagi::storage::restrict_path_permissions(&path).map_err(|e| e.to_string())?;
@@ -47,10 +57,16 @@ impl Registry {
                 .query_row("SELECT entries FROM providers WHERE id=1", [], |row| row.get(0))
                 .optional()
                 .map_err(db_err)?;
-            let entries = match raw {
+            let mut entries:Entries = match raw {
                 Some(raw) => serde_json::from_str(&raw).map_err(|_| "Invalid saved provider configuration")?,
                 None => BTreeMap::new(),
             };
+            // Attribute old installations only when there is a single possible owner.
+            if let Some(owner)=legacy_owner && entries.values().any(|e|e.profile.is_none()) {
+                for e in entries.values_mut(){e.profile.get_or_insert(owner);}
+                let data=zeroize::Zeroizing::new(serde_json::to_string(&entries).map_err(|_|"Invalid provider database")?);
+                db.execute("UPDATE providers SET entries=?1 WHERE id=1",[data.as_str()]).map_err(db_err)?;
+            }
             let http = crate::http_client()?
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(std::time::Duration::from_secs(10))
@@ -61,19 +77,21 @@ impl Registry {
         .await
         .map_err(|_| "Provider database worker stopped")?
     }
-    pub(crate) fn list(&self) -> Vec<Endpoint> {
+    pub(crate) fn list(&self, profile: EndpointId) -> Vec<Endpoint> {
         self.entries
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .values()
+            .filter(|e| e.profile == Some(profile))
             .cloned()
             .collect()
     }
-    pub(crate) fn lookup(&self, id: &[u8; 16]) -> Result<Endpoint, String> {
+    pub(crate) fn lookup(&self, profile: EndpointId, id: &[u8; 16]) -> Result<Endpoint, String> {
         self.entries
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(&hex::encode(id))
+            .filter(|e| e.profile == Some(profile))
             .cloned()
             .ok_or_else(|| "Unknown endpoint".into())
     }
@@ -100,12 +118,13 @@ impl Registry {
     }
     pub(crate) async fn save(
         self: &Arc<Self>,
+        profile: EndpointId,
         id: Option<String>,
         name: String,
-        codex: bool,
+        cli: Option<(crate::codex_cli::CliKind, String)>,
         address: String,
         key: Option<String>,
-    ) -> Result<(), String> {
+    ) -> Result<[u8; 16], String> {
         let create = id.is_none();
         let raw_id = match id {
             Some(id) => parse_id(&id)?,
@@ -114,7 +133,7 @@ impl Registry {
         let meta = PublishedEndpoint {
             id: raw_id,
             name,
-            badge: if codex {
+            badge: if cli.is_some() {
                 EndpointBadge::Local
             } else {
                 EndpointBadge::Remote
@@ -130,7 +149,7 @@ impl Registry {
         {
             return Err("Invalid endpoint name, address or credential".into());
         }
-        if !codex {
+        if cli.is_none() {
             provider::api_root(&address)?;
         }
         self.edit(move |rows| {
@@ -138,7 +157,7 @@ impl Registry {
             if create && rows.len() >= AI_ENDPOINT_LIMIT {
                 return Err("Endpoint limit reached".into());
             }
-            if !create && !rows.contains_key(&id) {
+            if !create && rows.get(&id).is_none_or(|e| e.profile != Some(profile)) {
                 return Err("Endpoint was deleted".into());
             }
             let old = rows.remove(&id);
@@ -155,6 +174,9 @@ impl Registry {
             rows.insert(
                 id,
                 Endpoint {
+                    profile: Some(profile),
+                    cli: cli.as_ref().map(|(kind, _)| *kind).unwrap_or_default(),
+                    selection: cli.map(|(_, selection)| selection).unwrap_or_default(),
                     meta,
                     address,
                     key,
@@ -163,16 +185,21 @@ impl Registry {
             );
             Ok(())
         })
-        .await
+        .await?;
+        Ok(raw_id)
     }
     pub(crate) async fn publish(
         self: &Arc<Self>,
+        profile: EndpointId,
         network: NetworkId,
         id: String,
         enabled: bool,
     ) -> Result<(), String> {
         self.edit(move |rows| {
-            let row = rows.get_mut(&id).ok_or("Unknown endpoint")?;
+            let row = rows
+                .get_mut(&id)
+                .filter(|e| e.profile == Some(profile))
+                .ok_or("Unknown endpoint")?;
             if enabled {
                 row.networks.insert(network.to_string());
             } else {
@@ -182,17 +209,28 @@ impl Registry {
         })
         .await
     }
-    pub(crate) async fn remove(self: &Arc<Self>, id: String) -> Result<(), String> {
+    pub(crate) async fn remove(
+        self: &Arc<Self>,
+        profile: EndpointId,
+        id: String,
+    ) -> Result<(), String> {
         self.edit(move |rows| {
+            if rows.get(&id).is_none_or(|e| e.profile != Some(profile)) {
+                return Err("Unknown endpoint".into());
+            }
             rows.remove(&id)
                 .map(|_| ())
                 .ok_or_else(|| "Unknown endpoint".into())
         })
         .await
     }
-    pub(crate) async fn forget(self: &Arc<Self>, network: NetworkId) -> Result<(), String> {
+    pub(crate) async fn forget(
+        self: &Arc<Self>,
+        profile: EndpointId,
+        network: NetworkId,
+    ) -> Result<(), String> {
         self.edit(move |rows| {
-            for e in rows.values_mut() {
+            for e in rows.values_mut().filter(|e| e.profile == Some(profile)) {
                 e.networks.remove(&network.to_string());
             }
             Ok(())
@@ -205,26 +243,4 @@ pub(crate) fn parse_id(id: &str) -> Result<[u8; 16], String> {
     let mut out = [0; 16];
     hex::decode_to_slice(id, &mut out).map_err(|_| "Invalid endpoint id")?;
     Ok(out)
-}
-
-impl AiHost for Registry {
-    fn published(&self, network: NetworkId) -> Vec<PublishedEndpoint> {
-        let network = network.to_string();
-        self.entries
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-            .filter(|e| e.networks.contains(&network))
-            .map(|e| e.meta.clone())
-            .collect()
-    }
-    fn call(&self, network: NetworkId, call: AiCall) -> ReplyFuture<'_> {
-        Box::pin(async move {
-            let endpoint = self.lookup(&call.endpoint())?;
-            if !endpoint.networks.contains(&network.to_string()) {
-                return Err("Endpoint withdrawn".into());
-            }
-            provider::call(&self.http, &endpoint, call).await
-        })
-    }
 }

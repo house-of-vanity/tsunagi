@@ -1,10 +1,13 @@
 //! Local providers and the HTTP gateway for authenticated mesh inference.
+pub mod broker;
 mod codex;
 pub mod codex_cli;
 mod gateway;
+mod native;
+mod owner;
 mod provider;
 mod registry;
-pub use codex::worker as codex_worker;
+pub use codex::{cli_worker, worker as codex_worker};
 mod management;
 mod metrics;
 pub use registry::{Endpoint, Registry};

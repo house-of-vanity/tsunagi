@@ -175,6 +175,10 @@ pub const AI_REQUEST_LIMIT: usize = 2 * 1024 * 1024;
 pub const AI_QUEUE: usize = 4;
 /// Active inference requests across the agent.
 pub const AI_CONCURRENCY: usize = 32;
+/// Maximum signed private chat or endpoint description.
+pub const AI_OBJECT_BYTES: usize = 512 * 1024;
+/// Bound the per-profile replica index, including deletion markers.
+pub const AI_OBJECT_COUNT: usize = 4096;
 
 /// Bounds applied to everything that comes off the network.
 ///

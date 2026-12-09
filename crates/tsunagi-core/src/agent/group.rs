@@ -2,6 +2,7 @@
 //! session makes a peer eligible for an invitation; only a verified group
 //! admission authorizes any transfer of portable credentials.
 use super::{Agent, Inner};
+use crate::ai::{ObjectId, ProfileObject};
 use crate::{
     DeviceIdentity, NetworkId, Result,
     config::*,
@@ -24,6 +25,8 @@ use std::{
 };
 use tokio::sync::{Mutex, Notify, Semaphore};
 use zeroize::Zeroizing;
+mod private;
+pub(super) use private::accept_private;
 
 pub(crate) const ALPN: &[u8] = b"tsunagi/device-group/2";
 const EXCHANGE: Duration = Duration::from_secs(30);
@@ -104,7 +107,9 @@ pub(super) struct Runtime {
     local: Mutex<Local>,
     wake: Notify,
     permits: Arc<Semaphore>,
+    ai_pushes: Arc<Semaphore>,
     exported: Mutex<Option<(i64, Hash)>>,
+    live_profiles: Mutex<BTreeMap<EndpointId, (EndpointId, std::time::Instant)>>,
     code: Mutex<Option<(PairingCode, u64, Hash)>>,
 }
 impl Runtime {
@@ -127,7 +132,9 @@ impl Runtime {
             local: Mutex::new(local),
             wake: Notify::new(),
             permits: Arc::new(Semaphore::new(8)),
+            ai_pushes: Arc::new(Semaphore::new(8)),
             exported: Default::default(),
+            live_profiles: Default::default(),
             code: Default::default(),
         })
     }
@@ -157,15 +164,208 @@ enum Query {
     ),
 }
 #[derive(Serialize, Deserialize)]
+enum ObjectRequest {
+    Index,
+    Get(ObjectId),
+    Write(ObjectId, u64, Option<String>),
+    Push(ProfileObject),
+}
+#[derive(Serialize, Deserialize)]
+enum PrivateRequest {
+    Object(ObjectRequest),
+    Service(String),
+}
+#[derive(Serialize, Deserialize)]
 enum Reply {
     Ok,
     Error(String),
     Roster(Book),
     Vault(Hash, Vault),
     Unchanged,
+    Index(
+        #[serde(
+            deserialize_with = "crate::identity::group_bounds::list::<_,_,{crate::config::AI_OBJECT_COUNT}>"
+        )]
+        Vec<(ObjectId, u64)>,
+    ),
+    Object(ProfileObject),
 }
 
 impl Agent {
+    /// Paired devices which recently proved they are running the same profile.
+    pub async fn live_ai_devices(&self, p: EndpointId) -> BTreeSet<EndpointId> {
+        let mut live = self.inner.group.live_profiles.lock().await;
+        live.retain(|_, (_, t)| t.elapsed() < Duration::from_secs(30));
+        live.iter()
+            .filter(|(_, (profile, _))| *profile == p)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+    pub(crate) async fn ai_group_head(&self, peer: EndpointId) -> Result<Hash> {
+        let l = self.inner.group.local.lock().await;
+        if !l.book.members()?.contains_key(&peer) {
+            return Err(reject("Device is outside this group"));
+        }
+        l.book.digest()
+    }
+    async fn local_object_request(&self, p: EndpointId, request: ObjectRequest) -> Result<Reply> {
+        let key = self.inner.identity.clone();
+        let reply = self
+            .inner
+            .storage
+            .with_state(move |s| match request {
+                ObjectRequest::Index => Ok(Reply::Index(s.ai_index(p)?)),
+                ObjectRequest::Get(id) => Ok(Reply::Object(
+                    s.ai_object(p, id)?
+                        .ok_or_else(|| reject("Unknown AI object"))?,
+                )),
+                ObjectRequest::Write(id, expected, content) => Ok(Reply::Object(
+                    s.edit_ai_object(&key, p, id, expected, content)?,
+                )),
+                ObjectRequest::Push(row) => {
+                    s.merge_ai_object(p, &row)?;
+                    Ok(Reply::Ok)
+                }
+            })
+            .await?;
+        Ok(reply)
+    }
+    /// List revisions of the active identity without loading conversation contents.
+    pub async fn ai_object_index(&self, p: EndpointId) -> Result<Vec<(ObjectId, u64)>> {
+        self.inner.storage.with_state(move |s| s.ai_index(p)).await
+    }
+    /// Fetch the authoritative revision after a remote edit.
+    pub async fn refresh_ai_object(
+        &self,
+        p: EndpointId,
+        peer: EndpointId,
+        id: ObjectId,
+    ) -> Result<()> {
+        if id.home != peer {
+            return Err(reject("Unexpected AI writer"));
+        }
+        if peer == self.endpoint_id() {
+            return Ok(());
+        }
+        let head = self.ai_group_head(peer).await?;
+        let Reply::Object(row) = self
+            .private_object_rpc(peer, p, head, ObjectRequest::Get(id))
+            .await?
+        else {
+            return Err(reject("Missing AI object"));
+        };
+        if row.id != id {
+            return Err(reject("Unexpected AI object"));
+        }
+        self.merge_private_object(peer, head, p, row).await
+    }
+    /// Read one signed local replica.
+    pub async fn ai_object(&self, p: EndpointId, id: ObjectId) -> Result<Option<ProfileObject>> {
+        self.inner
+            .storage
+            .with_state(move |s| s.ai_object(p, id))
+            .await
+    }
+    /// Commit a conditional revision on the object's writer. A disconnected
+    /// replica cannot independently finalize a competing continuation.
+    pub async fn write_ai_object(
+        &self,
+        p: EndpointId,
+        id: ObjectId,
+        expected: u64,
+        content: Option<String>,
+    ) -> Result<ProfileObject> {
+        if content.as_ref().is_some_and(|s| s.len() > AI_OBJECT_BYTES) {
+            return Err(reject("AI object too large"));
+        }
+        let request = ObjectRequest::Write(id, expected, content);
+        let reply = if id.home == self.endpoint_id() {
+            self.local_object_request(p, request).await?
+        } else {
+            self.inner
+                .storage
+                .with_state(move |s| s.require_ai_profile(p))
+                .await?;
+            let head = self.ai_group_head(id.home).await?;
+            let reply = self.private_object_rpc(id.home, p, head, request).await?;
+            if let Reply::Object(row) = &reply {
+                if row.id != id || Some(row.version) != expected.checked_add(1) {
+                    return Err(reject("Wrong AI write confirmation"));
+                }
+                self.merge_private_object(id.home, head, p, row.clone())
+                    .await?;
+            }
+            reply
+        };
+        let Reply::Object(row) = reply else {
+            return Err(reject("Missing AI object confirmation"));
+        };
+        self.push_ai_revision(&row).await;
+        Ok(row)
+    }
+    async fn push_ai_revision(&self, row: &ProfileObject) {
+        if row.id.home != self.endpoint_id() {
+            return;
+        }
+        let local = self.inner.group.local.lock().await;
+        let (Ok(members), Ok(head)) = (local.book.members(), local.book.digest()) else {
+            return;
+        };
+        for peer in members.keys().copied().filter(|p| *p != self.endpoint_id()) {
+            let Ok(permit) = self.inner.group.ai_pushes.clone().try_acquire_owned() else {
+                break;
+            };
+            let agent = self.clone();
+            let row = row.clone();
+            tokio::spawn(async move {
+                let _permit = permit;
+                let _ = agent
+                    .private_object_rpc(peer, row.profile, head, ObjectRequest::Push(row))
+                    .await;
+            });
+        }
+    }
+    async fn merge_private_object(
+        &self,
+        peer: EndpointId,
+        head: Hash,
+        p: EndpointId,
+        row: ProfileObject,
+    ) -> Result<()> {
+        let group = self.inner.group.local.lock().await;
+        if group.book.digest()? != head || !group.book.members()?.contains_key(&peer) {
+            return Err(reject("AI device group changed"));
+        }
+        self.inner
+            .storage
+            .with_state(move |s| s.merge_ai_object(p, &row))
+            .await
+    }
+    async fn sync_ai_objects(&self, peer: EndpointId, head: Hash) -> Result<()> {
+        let p = self.profiles().await?.active;
+        let Reply::Index(remote) = self
+            .private_object_rpc(peer, p, head, ObjectRequest::Index)
+            .await?
+        else {
+            return Err(reject("Missing AI index"));
+        };
+        let local: BTreeMap<_, _> = self.ai_object_index(p).await?.into_iter().collect();
+        for (id, v) in remote {
+            if local.get(&id).copied().unwrap_or(0) < v {
+                let Reply::Object(row) = self
+                    .private_object_rpc(peer, p, head, ObjectRequest::Get(id))
+                    .await?
+                else {
+                    return Err(reject("Missing AI revision"));
+                };
+                if row.id != id || row.version < v {
+                    return Err(reject("Wrong AI revision"));
+                }
+                self.merge_private_object(peer, head, p, row).await?;
+            }
+        }
+        Ok(())
+    }
     async fn group_peers(&self) -> BTreeMap<EndpointId, String> {
         let ids: Vec<_> = self.inner.networks.read().await.keys().copied().collect();
         let mut peers = BTreeMap::new();
@@ -721,9 +921,14 @@ pub(super) fn start(agent: &Agent) {
 }
 async fn run(weak: Weak<Inner>) {
     let mut seen = BTreeMap::new();
+    let mut replication = tokio::task::JoinSet::new();
+    let mut syncing = BTreeSet::new();
     loop {
         let Some(inner) = weak.upgrade() else { return };
         let agent = Agent { inner };
+        while let Some(Ok(peer)) = replication.try_join_next() {
+            syncing.remove(&peer);
+        }
         let work = async {
             let local = agent.inner.group.local.lock().await.clone();
             for p in local.pending.iter().filter(|p| p.expires > now()) {
@@ -740,12 +945,28 @@ async fn run(weak: Weak<Inner>) {
                     let agent = agent.clone();
                     let group = book.clone();
                     let known = seen.get(&id).copied();
-                    tasks.spawn(async move { (id, agent.sync_device(id, group, known).await) });
+                    tasks.spawn(async move {
+                        let result = agent.sync_device(id, group, known).await;
+                        (id, result)
+                    });
                 }
                 while let Some(result) = tasks.join_next().await {
                     if let Ok((id, Ok(value))) = result {
                         if let Some(hash) = value {
                             seen.insert(id, hash);
+                            if replication.len() < GROUP_MEMBER_LIMIT && syncing.insert(id) {
+                                let agent = agent.clone();
+                                replication.spawn(async move {
+                                    if let Ok(head) = agent.ai_group_head(id).await {
+                                        let _ = tokio::time::timeout(
+                                            Duration::from_secs(90),
+                                            agent.sync_ai_objects(id, head),
+                                        )
+                                        .await;
+                                    }
+                                    id
+                                });
+                            }
                         } else {
                             seen.remove(&id);
                         }

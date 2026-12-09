@@ -13,8 +13,8 @@ use axum::{
     routing::{get, post},
 };
 use serde_json::{Value, json};
-use std::{path::PathBuf, process::Stdio, time::Duration};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use std::{path::PathBuf, time::Duration};
+
 use tokio_stream::wrappers::ReceiverStream;
 use tsunagi::ai::AiReply;
 
@@ -59,13 +59,34 @@ pub(super) async fn status(endpoint: &Endpoint) -> Option<CliStatus> {
     response.json().await.ok()
 }
 
-pub(super) async fn chat(endpoint: &Endpoint, json: &[u8]) -> Result<AiReply, String> {
-    let mut res = worker_request(endpoint, reqwest::Method::POST, "chat")?
+pub(super) async fn chat(
+    endpoint: &Endpoint,
+    json: &[u8],
+    chat: Option<[u8; 16]>,
+) -> Result<AiReply, String> {
+    let mut req = worker_request(endpoint, reqwest::Method::POST, "chat")?;
+    if let (Some(chat), Some(profile)) = (chat, endpoint.profile) {
+        req = req.header(
+            "x-tsunagi-session",
+            format!(
+                "{profile}/{}/{}",
+                hex::encode(endpoint.meta.id),
+                hex::encode(chat)
+            ),
+        );
+    }
+    let mut res = req
         .header("content-type", "application/json")
         .body(json.to_vec())
         .send()
         .await
-        .map_err(|_| "Codex worker is offline")?;
+        .map_err(|e| {
+            if e.is_connect() {
+                "CLI worker refused connection"
+            } else {
+                "CLI transport interrupted"
+            }
+        })?;
     let status = res.status().as_u16();
     let content_type = res
         .headers()
@@ -99,13 +120,44 @@ pub(super) async fn chat(endpoint: &Endpoint, json: &[u8]) -> Result<AiReply, St
 
 #[derive(Clone)]
 struct Worker {
+    kind: codex_cli::CliKind,
     command: PathBuf,
     key: String,
     slots: std::sync::Arc<tokio::sync::Semaphore>,
+    sessions: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, NativeSession>>>,
 }
+
+struct NativeSession {
+    thread: String,
+    count: usize,
+    digest: [u8; 32],
+}
+
+fn digest(messages: &[Value]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for msg in messages {
+        let json = msg.to_string();
+        hash.update(json.len().to_be_bytes());
+        hash.update(json.as_bytes());
+    }
+    hash.finalize().into()
+}
+
+impl NativeSession {
+    fn suffix<'a>(&self, messages: &'a [Value]) -> Option<&'a [Value]> {
+        (messages.len() > self.count && digest(&messages[..self.count]) == self.digest)
+            .then(|| &messages[self.count..])
+    }
+}
+
 /// Serve one locally selected Codex command as the current OS user.
 /// The parent receives the randomly generated loopback rendezvous through stdout.
 pub async fn worker(command: PathBuf) -> Result<(), String> {
+    cli_worker(command, codex_cli::CliKind::Codex).await
+}
+/// Start a loopback worker for a CLI installed under the interactive OS account.
+pub async fn cli_worker(command: PathBuf, kind: codex_cli::CliKind) -> Result<(), String> {
     let listen = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| e.to_string())?;
@@ -127,9 +179,11 @@ pub async fn worker(command: PathBuf) -> Result<(), String> {
         .route("/chat", post(run))
         .layer(DefaultBodyLimit::max(tsunagi::config::AI_REQUEST_LIMIT))
         .with_state(Worker {
+            kind,
             command,
             key,
             slots: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+            sessions: Default::default(),
         });
     axum::serve(listen, router).await.map_err(|e| e.to_string())
 }
@@ -152,21 +206,21 @@ async fn check(State(w): State<Worker>, headers: HeaderMap) -> Response {
         return error(StatusCode::UNAUTHORIZED, "Worker authentication failed");
     }
     let Ok(_slot) = w.slots.try_acquire_owned() else {
-        return error(StatusCode::TOO_MANY_REQUESTS, "Codex worker busy");
+        return error(StatusCode::TOO_MANY_REQUESTS, "CLI worker busy");
     };
-    Json(codex_cli::inspect(&w.command).await).into_response()
+    Json(codex_cli::inspect_kind(&w.command, w.kind).await).into_response()
 }
 async fn run(State(w): State<Worker>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
     if !authorized(&w, &headers) {
         return error(StatusCode::UNAUTHORIZED, "Worker authentication failed");
     }
     let Ok(permit) = w.slots.try_acquire_owned() else {
-        return error(StatusCode::TOO_MANY_REQUESTS, "Codex worker busy");
+        return error(StatusCode::TOO_MANY_REQUESTS, "CLI worker busy");
     };
     if req["model"] != "auto" || req["messages"].as_array().is_none_or(Vec::is_empty) {
         return error(
             StatusCode::BAD_REQUEST,
-            "Codex requires model auto and messages",
+            "CLI requires model auto and messages",
         );
     }
     if req.as_object().is_none_or(|o| {
@@ -179,138 +233,102 @@ async fn run(State(w): State<Worker>, headers: HeaderMap, Json(req): Json<Value>
     }) {
         return error(
             StatusCode::BAD_REQUEST,
-            "Unsupported Codex request option or client tool",
+            "Unsupported CLI request option or client tool",
         );
     }
-    if crate::codex_cli::login(&w.command).await != crate::codex_cli::CliStatus::SignedIn {
+    if crate::codex_cli::login(&w.command, w.kind).await != crate::codex_cli::CliStatus::SignedIn {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"error": {
                 "type": "provider_error",
-                "code": "codex_login_required",
-                "message": "Codex login unavailable. Run codex login as the endpoint owner"
+                "code": format!("{}_login_required",w.kind.binary()),
+                "message": format!("Sign in to {} on the serving device",w.kind.binary())
             }})),
         )
             .into_response();
     }
-    let mut cmd = crate::codex_cli::command(&w.command);
-    cmd.args([
-        "exec",
-        "--json",
-        "--ephemeral",
-        "--skip-git-repo-check",
-        "--sandbox",
-        "read-only",
-        "--disable",
-        "shell_tool",
-        "--disable",
-        "apps",
-        "--disable",
-        "computer_use",
-        "--disable",
-        "browser_use",
-        "-",
-    ]);
-    let Ok(mut child) = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-    else {
-        return error(StatusCode::SERVICE_UNAVAILABLE, "Cannot start Codex CLI");
+    let chat = headers
+        .get("x-tsunagi-session")
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| s.len() <= 150)
+        .map(str::to_owned);
+    let Some(messages) = req["messages"].as_array().cloned() else {
+        return error(StatusCode::BAD_REQUEST, "Missing conversation");
     };
-    let (Some(mut input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
-        return error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Missing Codex process pipes",
-        );
-    };
-    let messages = req["messages"].to_string();
+    let resume = chat.as_ref().and_then(|key| {
+        let mut sessions = w.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let session = sessions.get(key)?;
+        let suffix = session.suffix(&messages)?.to_vec();
+        sessions.remove(key).map(|s| (s.thread, suffix))
+    });
     let streaming = req["stream"].as_bool().unwrap_or(false);
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(4);
     tokio::spawn(async move {
         let _slot = permit;
-        let generate = async {
-            input.write_all(messages.as_bytes()).await?;
-            drop(input);
-            let mut reader = BufReader::new(output);
-            let mut full = String::new();
-            let mut usage = Value::Null;
-            let completion = hex::encode(rand::random::<[u8; 12]>());
-            let created = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            let chunk = |delta: Value, finish: Value, usage: &Value| json!({"id":completion,"object":"chat.completion.chunk","created":created,"model":"auto","choices":[{"index":0,"delta":delta,"finish_reason":finish}],"usage":usage});
-            let send = |text: String| {
-                let tx = tx.clone();
-                async move {
-                    tx.send(Ok(text.into()))
-                        .await
-                        .map_err(|_| std::io::Error::other("cancelled"))
-                }
-            };
-            let mut line = Vec::new();
-            loop {
-                use tokio::io::AsyncReadExt;
-                line.clear();
-                let n = (&mut reader)
-                    .take(4 * 1024 * 1024)
-                    .read_until(b'\n', &mut line)
-                    .await?;
-                if n == 0 {
-                    break;
-                }
-                if n >= 4 * 1024 * 1024 {
-                    return Err(std::io::Error::other("Codex event too large"));
-                }
-                let Ok(ev) = serde_json::from_slice::<Value>(&line) else {
-                    continue;
-                };
-                match ev["type"].as_str() {
-                    Some("item.updated" | "item.completed")
-                        if ev["item"]["type"] == "agent_message" =>
-                    {
-                        if let Some(text) = ev["item"]["text"].as_str() {
-                            let delta = text.strip_prefix(&full).unwrap_or(text);
-                            if streaming && !delta.is_empty() {
-                                send(format!(
-                                    "data: {}\n\n",
-                                    chunk(json!({"content":delta}), Value::Null, &Value::Null)
-                                ))
-                                .await?
-                            }
-                            full = text.to_owned();
-                        }
+        let mut answer = crate::native::Answer::new(&tx, streaming);
+        let run = async {
+            let history = Value::Array(messages.clone()).to_string();
+            let thread = if let Some((id, suffix)) = resume {
+                let prompt = Value::Array(suffix).to_string();
+                match crate::native::turn(
+                    w.kind,
+                    &w.command,
+                    &prompt,
+                    Some(&id),
+                    chat.is_some(),
+                    &mut answer,
+                )
+                .await
+                {
+                    Ok(thread) => thread,
+                    Err(_) if answer.text.is_empty() => {
+                        crate::native::turn(
+                            w.kind,
+                            &w.command,
+                            &history,
+                            None,
+                            chat.is_some(),
+                            &mut answer,
+                        )
+                        .await?
                     }
-                    Some("turn.completed") => {
-                        let u = &ev["usage"];
-                        usage = json!({"prompt_tokens":u["input_tokens"],"completion_tokens":u["output_tokens"],"total_tokens":u["input_tokens"].as_u64().zip(u["output_tokens"].as_u64()).map(|(a,b)|a.saturating_add(b))});
-                    }
-                    Some("error" | "turn.failed") => {
-                        return Err(std::io::Error::other("Codex turn failed"));
-                    }
-                    _ => {}
+                    Err(e) => return Err(e),
                 }
-            }
-            if !child.wait().await?.success() || full.is_empty() {
-                return Err(std::io::Error::other("Codex returned no answer"));
-            }
-            if streaming {
-                send(format!(
-                    "data: {}\n\ndata: [DONE]\n\n",
-                    chunk(json!({}), json!("stop"), &usage)
-                ))
-                .await?
             } else {
-                send(json!({"id":completion,"object":"chat.completion","created":created,"model":"auto","choices":[{"index":0,"message":{"role":"assistant","content":full},"finish_reason":"stop"}],"usage":usage}).to_string()).await?
-            }
-            Ok::<_, std::io::Error>(())
+                crate::native::turn(
+                    w.kind,
+                    &w.command,
+                    &history,
+                    None,
+                    chat.is_some(),
+                    &mut answer,
+                )
+                .await?
+            };
+            answer.finish().await?;
+            Ok::<_, std::io::Error>(thread)
         };
-        let outcome = tokio::select! {_=tx.closed()=>return,result=tokio::time::timeout(Duration::from_secs(600),generate)=>result};
-        if !matches!(outcome, Ok(Ok(()))) {
-            let detail = json!({"error":{"message":"Codex execution failed or timed out","type":"provider_error"}});
+        let outcome = tokio::select! {_=tx.closed()=>return,result=tokio::time::timeout(Duration::from_secs(600),run)=>result};
+        if let Ok(Ok(thread)) = outcome {
+            let full = answer.text;
+            if let (Some(key), Some(thread)) = (chat, thread) {
+                let mut history = messages;
+                history.push(json!({"role":"assistant", "content":full}));
+                let mut sessions = w.sessions.lock().unwrap_or_else(|e| e.into_inner());
+                if sessions.len() >= 256 {
+                    sessions.pop_first();
+                }
+                sessions.insert(
+                    key,
+                    NativeSession {
+                        thread,
+                        count: history.len(),
+                        digest: digest(&history),
+                    },
+                );
+            }
+        } else {
+            let detail = json!({"error":{"message":"CLI generation failed or timed out","type":"provider_error"}});
             let text = if streaming {
                 format!("data: {detail}\n\n")
             } else {
@@ -329,4 +347,29 @@ async fn run(State(w): State<Worker>, headers: HeaderMap, Json(req): Json<Value>
         Body::from_stream(ReceiverStream::new(rx)),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resume_requires_the_exact_confirmed_prefix_and_a_new_turn() {
+        let history = vec![
+            json!({"role":"user","content":"first"}),
+            json!({"role":"assistant","content":"reply"}),
+        ];
+        let session = NativeSession {
+            thread: "local".into(),
+            count: history.len(),
+            digest: digest(&history),
+        };
+        let mut next = history.clone();
+        next.push(json!({"role":"user","content":"next"}));
+        assert_eq!(session.suffix(&next), Some(&next[2..]));
+        assert!(session.suffix(&history).is_none());
+        next[1]["content"] = json!("edited");
+        assert!(session.suffix(&next).is_none());
+        assert!(session.suffix(&[]).is_none());
+    }
 }

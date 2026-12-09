@@ -45,14 +45,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // not something every platform can do — Wayland has no such thing — and a
     // hidden one that stays is worse than none.
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.first().is_some_and(|arg| arg == "--codex-worker") {
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--codex-worker" || arg == "--claude-worker")
+    {
         let [_, executable] = args.as_slice() else {
-            return Err("Expected one Codex executable path".into());
+            return Err("Expected one CLI executable path".into());
         };
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
-            .block_on(tsunagi_ai::codex_worker(executable.into()))
+            .block_on(tsunagi_ai::cli_worker(
+                executable.into(),
+                if args[0] == "--claude-worker" {
+                    tsunagi_ai::codex_cli::CliKind::Claude
+                } else {
+                    tsunagi_ai::codex_cli::CliKind::Codex
+                },
+            ))
             .map_err(Into::into)
     } else if args
         .iter()
@@ -62,6 +72,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else if args.first().is_some_and(|arg| arg == "--webui-supervisor") {
         Err("This tray manages Open WebUI directly. Open its network card to start it.".into())
     } else {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?;
+        runtime.spawn(ai::serve_worker_jobs());
         tray::run()
     }
 }
@@ -72,6 +87,9 @@ fn window() -> Result<(), Box<dyn std::error::Error>> {
         .enable_all()
         .build()?;
     let handle = runtime.handle().clone();
+    if std::env::args_os().any(|arg| arg == WINDOW_ARG) {
+        handle.spawn(ai::serve_worker_jobs());
+    }
 
     let options = eframe::NativeOptions {
         // A fixed, small window; the whole layout targets this size.

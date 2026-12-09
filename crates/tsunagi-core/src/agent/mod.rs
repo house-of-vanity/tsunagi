@@ -1779,6 +1779,10 @@ async fn handle_incoming(inner: Arc<Inner>, incoming: iroh::endpoint::Incoming) 
         }
     };
     let peer = conn.remote_id();
+    if conn.alpn() == crate::ai::PRIVATE_ALPN {
+        group::accept_private(&inner, conn);
+        return;
+    }
     if conn.alpn() == group::ALPN {
         group::accept(&inner, conn);
         return;

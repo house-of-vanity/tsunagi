@@ -33,6 +33,142 @@ pub(super) fn router(state: Shared) -> Router {
         .with_state(state)
 }
 
+pub(super) fn owner_router(state: Shared) -> Router {
+    Router::new()
+        .route(
+            "/p/{profile}/v1/session",
+            get(|| async { StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/p/{profile}/n/{network}/v1/session",
+            get(|| async { StatusCode::NO_CONTENT }),
+        )
+        .route("/p/{profile}/v1/models", get(models))
+        .route("/p/{profile}/v1/chat/completions", post(chat))
+        .route("/p/{profile}/v1/chats", post(chat_state))
+        .route("/p/{profile}/n/{network}/v1/models", get(models))
+        .route("/p/{profile}/n/{network}/v1/chat/completions", post(chat))
+        .route("/p/{profile}/n/{network}/v1/chats", post(chat_state))
+        .layer(DefaultBodyLimit::max(tsunagi::config::AI_REQUEST_LIMIT))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            authorize_owner,
+        ))
+        .with_state(state)
+}
+
+async fn authorize_owner(State(state): State<Shared>, req: Request, next: Next) -> Response {
+    let Some(s) = state.upgrade() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Some(profile) = req
+        .uri()
+        .path()
+        .split('/')
+        .nth(2)
+        .and_then(|p| p.parse::<EndpointId>().ok())
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if !s.agent.profiles().await.is_ok_and(|p| p.active == profile) {
+        return StatusCode::CONFLICT.into_response();
+    }
+    if req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+        != Some(s.workspace_token(profile).as_str())
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(req).await
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum ChatAction {
+    List,
+    Get {
+        home: String,
+        id: String,
+    },
+    Save {
+        home: String,
+        id: String,
+        expected: u64,
+        chat: Option<Value>,
+    },
+}
+
+async fn chat_state(
+    State(state): State<Shared>,
+    Path(route): Path<Route>,
+    Json(cmd): Json<ChatAction>,
+) -> Result<Response, ApiError> {
+    use tsunagi::ai::{ObjectId, ObjectKind};
+    let (svc, _) = resolve(&state, &route).await?;
+    let p = parse_peer(route.profile.as_deref().unwrap_or_default())?;
+    let object = |home: &str, id: &str| -> Result<ObjectId, ApiError> {
+        Ok(ObjectId {
+            kind: ObjectKind::Chat,
+            home: parse_peer(home)?,
+            id: parse_id(id)?,
+        })
+    };
+    let error = |e: tsunagi::Error| ApiError(StatusCode::CONFLICT, e.to_string());
+    let row = match cmd {
+        ChatAction::List => {
+            let index = svc
+                .agent
+                .ai_object_index(p)
+                .await
+                .map_err(error)?
+                .into_iter()
+                .filter(|(k, _)| k.kind == ObjectKind::Chat)
+                .map(|(k, v)| json!({"id":hex::encode(k.id),"home":k.home.to_string(),"version":v}))
+                .collect::<Vec<_>>();
+            return Ok(
+                Json(json!({"device":svc.agent.endpoint_id().to_string(),"objects":index}))
+                    .into_response(),
+            );
+        }
+        ChatAction::Get { home, id } => svc
+            .agent
+            .ai_object(p, object(&home, &id)?)
+            .await
+            .map_err(error)?
+            .ok_or(ApiError(StatusCode::NOT_FOUND, "Unknown chat".into()))?,
+        ChatAction::Save {
+            home,
+            id,
+            expected,
+            chat,
+        } => svc
+            .agent
+            .write_ai_object(
+                p,
+                object(&home, &id)?,
+                expected,
+                chat.map(|v| v.to_string()),
+            )
+            .await
+            .map_err(error)?,
+    };
+    let chat = row
+        .content
+        .as_deref()
+        .map(serde_json::from_str::<Value>)
+        .transpose()
+        .map_err(|_| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Invalid stored conversation".into(),
+            )
+        })?;
+    Ok(Json(json!({"version":row.version,"chat":chat})).into_response())
+}
+
 async fn admit_browser(State(state): State<Shared>, req: Request, next: Next) -> Response {
     let authority = req
         .headers()
@@ -77,7 +213,8 @@ async fn admit_browser(State(state): State<Shared>, req: Request, next: Next) ->
 
 #[derive(Deserialize)]
 struct Route {
-    network: String,
+    profile: Option<String>,
+    network: Option<String>,
     peer: Option<String>,
     endpoint: Option<String>,
 }
@@ -96,15 +233,38 @@ impl From<String> for ApiError {
         Self(StatusCode::BAD_GATEWAY, s)
     }
 }
-fn resolve(state: &Shared, route: &Route) -> Result<(Arc<Service>, NetworkId), ApiError> {
+async fn resolve(
+    state: &Shared,
+    route: &Route,
+) -> Result<(Arc<Service>, crate::management::Scope), ApiError> {
+    let svc = state
+        .upgrade()
+        .ok_or_else(|| ApiError(StatusCode::SERVICE_UNAVAILABLE, "Agent stopped".into()))?;
+    let network = route
+        .network
+        .as_ref()
+        .map(|n| n.parse::<NetworkId>())
+        .transpose()
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Invalid network id".into()))?;
+    let active = svc
+        .agent
+        .profiles()
+        .await
+        .map_err(|e| ApiError(StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?
+        .active;
+    if route
+        .profile
+        .as_ref()
+        .is_some_and(|p| p != &active.to_string())
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "Profile changed".into()));
+    }
     Ok((
-        state
-            .upgrade()
-            .ok_or_else(|| ApiError(StatusCode::SERVICE_UNAVAILABLE, "Agent stopped".into()))?,
-        route
-            .network
-            .parse()
-            .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Invalid network id".into()))?,
+        svc,
+        crate::management::Scope {
+            profile: active,
+            network,
+        },
     ))
 }
 fn parse_peer(peer: &str) -> Result<EndpointId, ApiError> {
@@ -127,7 +287,7 @@ async fn models(
     State(state): State<Shared>,
     Path(route): Path<Route>,
 ) -> Result<Response, ApiError> {
-    let (service, n) = resolve(&state, &route)?;
+    let (service, n) = resolve(&state, &route).await?;
     let snapshot = service.snapshot(n).await?;
     if let (Some(peer), Some(id)) = (&route.peer, &route.endpoint) {
         let models = service
@@ -139,17 +299,35 @@ async fn models(
             .collect::<Vec<_>>();
         return Ok(Json(json!({"object":"list","data":data})).into_response());
     }
-    let results = stream::iter(snapshot.rows.into_iter().map(|row| {
+    let private = route.profile.is_some();
+    let owned: std::collections::BTreeSet<_> = snapshot
+        .mine
+        .iter()
+        .map(|r| (r.peer.clone(), r.id.clone()))
+        .collect();
+    let mut rows = snapshot.rows;
+    if private {
+        for own in snapshot.mine {
+            if !rows.iter().any(|r| r.peer == own.peer && r.id == own.id) {
+                rows.push(own);
+            }
+        }
+    }
+    let results = stream::iter(rows.into_iter().map(|row| {
         let service = service.clone();
+        let mine=private && owned.contains(&(row.peer.clone(),row.id.clone()));
         async move {
-            let models = if row.online {
+            let (models, online) = if row.online {
                 let peer = parse_peer(&row.peer).ok()?;
                 let id = parse_id(&row.id).ok()?;
                 // Use the ordinary authenticated request deadline even on a slow relay.
                 // Keep the last catalog after a transient provider or transport error.
-                service.models(n, peer, id, false).await.unwrap_or(row.models)
+                match service.models(n, peer, id, private).await {
+                    Ok(models) => (models, true),
+                    Err(_) => (row.models, false),
+                }
             } else {
-                row.models
+                (row.models, false)
             };
             let source = format!("{} / {}", row.peer_name, row.name);
             Some(models.into_iter().map(|m| {
@@ -157,7 +335,7 @@ async fn models(
                 json!({
                     "id": alias, "name": format!("{} · {} · {}", m.id, source, m.test.status),
                     "object": "model", "owned_by": row.peer, "kind": m.kind,
-                    "tsunagi": { "name": m.id, "badge": row.badge, "source": source, "status": m.test.status }
+                    "tsunagi": { "name": m.id, "kind":m.kind, "badge": row.badge,"owned":mine,"online":online, "source": source, "status": m.test.status }
                 })
             }).collect::<Vec<_>>())
         }
@@ -171,9 +349,10 @@ async fn models(
 async fn chat(
     State(state): State<Shared>,
     Path(route): Path<Route>,
+    headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Response, ApiError> {
-    let (service, n) = resolve(&state, &route)?;
+    let (service, n) = resolve(&state, &route).await?;
     let mut value: Value = serde_json::from_slice(&body)
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Invalid JSON request".into()))?;
     let model = value["model"]
@@ -200,14 +379,18 @@ async fn chat(
         (peer, id)
     };
     let reply = service
-        .invoke(
+        .invoke_session(
             n,
             peer,
             AiCall::Chat {
                 endpoint: id,
                 json: value.to_string().into_bytes(),
             },
-            false,
+            route.profile.is_some(),
+            headers
+                .get("x-tsunagi-chat")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| parse_id(&s.replace('-', "")).ok()),
         )
         .await?;
     let status =

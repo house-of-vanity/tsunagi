@@ -32,6 +32,11 @@ fn root() -> Result<PathBuf, String> {
 }
 fn dir(agent: &str, network: &str) -> Result<PathBuf, String> {
     let _: tsunagi::iroh_types::EndpointId = agent.parse().map_err(|_| "Invalid agent identity")?;
+    if let Some(profile) = network.strip_prefix("profile.") {
+        let p: tsunagi::iroh_types::EndpointId =
+            profile.parse().map_err(|_| "Invalid profile identity")?;
+        return Ok(root()?.join("profiles").join(agent).join(p.to_string()));
+    }
     let _: tsunagi::NetworkId = network.parse().map_err(|_| "Invalid network identity")?;
     Ok(root()?.join("networks").join(agent).join(network))
 }
@@ -309,19 +314,36 @@ async fn run(path: &Path, agent: &str, n: &str, stop: &Path) -> Result<(), Strin
 }
 async fn prepare(path: &Path, agent: &str, n: &str) -> Result<Server, String> {
     let socket = crate::agent::resolve_socket();
-    let network = n.parse().map_err(|_| "Invalid network ID")?;
-    let owner = tsunagi::ipc::network_owner(&socket, network)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or("Network is no longer enabled")?;
-    if owner.0.to_string() != agent {
-        return Err("Agent identity changed".into());
-    }
-    let snapshot = tsunagi::ipc::ai(&socket, n, r#"{"action":"list"}"#.into())
-        .await
-        .map_err(|e| e.to_string())?;
+    let profile = n.strip_prefix("profile.");
+    let network = if profile.is_some() {
+        None
+    } else {
+        Some(n.parse().map_err(|_| "Invalid network ID")?)
+    };
+    let owner = if let Some(net) = network {
+        let owner = tsunagi::ipc::network_owner(&socket, net)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("Network is no longer enabled")?;
+        if owner.0.to_string() != agent {
+            return Err("Agent identity changed".into());
+        }
+        Some(owner)
+    } else {
+        None
+    };
+    let snapshot = tsunagi::ipc::ai(
+        &socket,
+        if profile.is_some() { "profile" } else { n },
+        r#"{"action":"workspace"}"#.into(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     let snapshot: tsunagi_ai::Snapshot =
         serde_json::from_str(&snapshot).map_err(|_| "Invalid network catalog")?;
+    if snapshot.device != agent || profile.is_some_and(|p| p != snapshot.profile) {
+        return Err("Active identity changed".into());
+    }
     state(path, &Status::PreparingRuntime)?;
     Ok(Server {
         socket,
@@ -329,14 +351,20 @@ async fn prepare(path: &Path, agent: &str, n: &str) -> Result<Server, String> {
         owner,
         runtime: runtime::resolve()?,
         gateway: snapshot.gateway,
+        profile: snapshot.profile,
+        owner_key: snapshot
+            .workspace_key
+            .ok_or("Profile gateway authorization unavailable")?,
     })
 }
 struct Server {
     socket: PathBuf,
-    network: tsunagi::NetworkId,
-    owner: (tsunagi::iroh_types::EndpointId, u32),
+    network: Option<tsunagi::NetworkId>,
+    owner: Option<(tsunagi::iroh_types::EndpointId, u32)>,
     runtime: runtime::Runtime,
     gateway: String,
+    profile: String,
+    owner_key: String,
 }
 impl Server {
     async fn serve(
@@ -352,12 +380,24 @@ impl Server {
             include_str!("webui/owner_pipe.py"),
         )
         .map_err(|e| e.to_string())?;
+        fs::write(
+            path.join("client_tools.py"),
+            include_str!("webui/client_tools.py"),
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            path.join("chat_sync.py"),
+            include_str!("webui/chat_sync.py"),
+        )
+        .map_err(|e| e.to_string())?;
         fs::write(&script, include_str!("webui.py")).map_err(|e| e.to_string())?;
         let port_file = path.join("port");
         fs::write(&port_file, "").map_err(|e| e.to_string())?;
         let nonce = hex::encode(rand::random::<[u8; 32]>());
         let mut cmd = std::process::Command::new(&self.runtime.python);
         let log = File::create(path.join("startup.log")).map_err(|e| e.to_string())?;
+        cmd.env("TSUNAGI_PROFILE", &self.profile)
+            .env("TSUNAGI_WORKSPACE_TOKEN", &self.owner_key);
         cmd.args(["-I", "-B"])
             .arg(script)
             .arg(&self.runtime.packages)
@@ -426,10 +466,20 @@ impl Server {
         loop {
             tokio::select! {
                 result=child.wait()=>return Err(format!("Open WebUI exited ({})",result.map_err(|e|e.to_string())?)),
-                _=poll.tick()=>match tsunagi::ipc::network_owner(&self.socket,self.network).await {
-                    Ok(Some(owner)) if owner==self.owner =>last_seen=tokio::time::Instant::now(),
-                    Err(_) if last_seen.elapsed()<Duration::from_secs(12)=>{},
-                    _=>break,
+                _=poll.tick()=>{
+                    if let Some(n)=self.network{
+                        match tsunagi::ipc::network_owner(&self.socket,n).await{
+                            Ok(owner) if owner!=self.owner=>break,
+                            Err(_) if last_seen.elapsed()>=Duration::from_secs(12)=>break,
+                            _=>{}
+                        }
+                    }
+                    match http.get(format!("{}/session",self.gateway)).bearer_auth(&self.owner_key).send().await {
+                        Ok(r) if r.status().is_success()=>last_seen=tokio::time::Instant::now(),
+                        Ok(_)=>break,
+                        Err(_) if last_seen.elapsed()>=Duration::from_secs(12)=>break,
+                        Err(_)=>{}
+                    }
                 },
                 _=tokio::time::sleep(Duration::from_millis(350))=>{
                     if take_restart(path,&generation)? {
