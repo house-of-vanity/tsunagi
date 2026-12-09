@@ -1,6 +1,6 @@
 [package]
 name = "tsunagi-awg"
-version = "1.0.13"
+version = "1.0.14"
 description = "Ephemeral pairwise Amnezia transport for Tsunagi."
 edition.workspace = true
 rust-version.workspace = true
