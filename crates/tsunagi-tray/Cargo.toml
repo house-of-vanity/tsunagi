@@ -21,7 +21,6 @@ fs4 = { version = "1.1", features = ["sync"] }
 futures-util = "0.3"
 hex.workspace = true
 rand = "0.10"
-zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tsunagi-ui = { path = "../tsunagi-ui" }
 # The agent control client and the report types: the GUI is a thin client over
 # the same local control interface the CLI uses, so it reuses these directly

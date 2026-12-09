@@ -8,7 +8,7 @@
 ;
 ; Built in CI (see .github/workflows/release.yml); locally:
 ;   ISCC.exe /DAppVersion=0.1.0 /DSourceDir=<dir with tsng.exe and tsunagi-tray.exe>
-;            /DWintunDir=<wintun\bin\amd64> /O<output dir> dist\windows\tsunagi.iss
+;            /DWebUIDir=<portable runtime directory> /DWintunDir=<wintun\bin\amd64> /O<output dir> dist\windows\tsunagi.iss
 ; Silent install: tsunagi-setup-<version>-x86_64.exe /VERYSILENT /SUPPRESSMSGBOXES
 ; Pick tasks with /TASKS="!autostart,addtopath,firewall".
 
@@ -20,6 +20,10 @@
 #endif
 #ifndef WintunDir
   #error WintunDir must point at the directory holding wintun.dll
+#endif
+
+#ifndef WebUIDir
+  #error WebUIDir must point at the prepared Open WebUI component
 #endif
 
 #define ServiceName "Tsunagi"
@@ -45,19 +49,38 @@ UninstallDisplayName=Tsunagi
 ; not need to ask Windows to close applications.
 CloseApplications=no
 
+[Types]
+Name: "full"; Description: "Agent, tray and Open WebUI"
+Name: "minimal"; Description: "Agent only"
+Name: "custom"; Description: "Custom installation"; Flags: iscustom
+
+[Components]
+Name: "agent"; Description: "Tsunagi agent and CLI"; Types: full minimal custom; Flags: fixed checkablealone
+Name: "agent\tray"; Description: "Desktop tray"; Types: full; Flags: checkablealone
+Name: "agent\tray\webui"; Description: "Open WebUI (includes Python)"; Types: full
+
 [Tasks]
-Name: "autostart"; Description: "Start the tray icon when I sign in"; GroupDescription: "Tsunagi:"
+Name: "autostart"; Components: agent\tray; Description: "Start the tray icon when I sign in"; GroupDescription: "Tsunagi:"
 Name: "addtopath"; Description: "Add tsng to the PATH"; GroupDescription: "Tsunagi:"
 Name: "firewall"; Description: "Allow the agent through Windows Firewall (direct connections between devices)"; GroupDescription: "Tsunagi:"
 
 [Files]
 Source: "{#SourceDir}\tsng.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#SourceDir}\tsunagi-tray.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\tsunagi-tray.exe"; Components: agent\tray; DestDir: "{app}"; Flags: ignoreversion
 ; Wintun is the unmodified, signed library from wintun.net; its licence allows
 ; shipping it with an application and asks for the licence text beside it.
 ; In the archive the text sits at its root, two levels above bin\amd64.
 Source: "{#WintunDir}\wintun.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#WintunDir}\..\..\LICENSE.txt"; DestDir: "{app}\licenses"; DestName: "wintun-LICENSE.txt"; Flags: ignoreversion
+
+Source: "{#WebUIDir}\*"; DestDir: "{app}\openwebui"; Components: agent\tray\webui; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[InstallDelete]
+; The runtime contains only package-managed files. Per-user chats live elsewhere.
+Type: filesandordirs; Name: "{app}\openwebui"
+Type: files; Name: "{app}\tsunagi-tray.exe"; Check: not WizardIsComponentSelected('agent\tray')
+Type: files; Name: "{group}\Tsunagi.lnk"; Check: not WizardIsComponentSelected('agent\tray')
+Type: files; Name: "{commonstartup}\Tsunagi.lnk"; Check: not WizardIsTaskSelected('autostart') or not WizardIsComponentSelected('agent\tray')
 
 [Dirs]
 ; Identity and network secrets live here; locked down below.
@@ -66,8 +89,8 @@ Name: "{commonappdata}\Tsunagi\cache"
 Name: "{commonappdata}\Tsunagi\logs"
 
 [Icons]
-Name: "{group}\Tsunagi"; Filename: "{app}\tsunagi-tray.exe"
-Name: "{commonstartup}\Tsunagi"; Filename: "{app}\tsunagi-tray.exe"; Tasks: autostart
+Name: "{group}\Tsunagi"; Components: agent\tray; Filename: "{app}\tsunagi-tray.exe"
+Name: "{commonstartup}\Tsunagi"; Components: agent\tray; Filename: "{app}\tsunagi-tray.exe"; Tasks: autostart
 
 [Registry]
 Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Environment"; \
@@ -87,7 +110,7 @@ Filename: "{sys}\icacls.exe"; \
     Parameters: """{commonappdata}\Tsunagi\logs"" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F"; \
     Flags: runhidden
 ; The tray runs as the person who installed, not elevated, like it does at sign-in.
-Filename: "{app}\tsunagi-tray.exe"; Description: "Start the Tsunagi tray"; \
+Components: agent\tray; Filename: "{app}\tsunagi-tray.exe"; Description: "Start the Tsunagi tray"; \
     Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]

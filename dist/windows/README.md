@@ -5,12 +5,18 @@
 `tsunagi-setup-<version>-x86_64.exe` does everything in one go. Run it as an
 administrator (it asks):
 
-- installs `tsng.exe`, the tray app and **Wintun** to `C:\Program Files\Tsunagi`;
+- installs `tsng.exe` and **Wintun** to `C:\Program Files\Tsunagi`;
+- offers the desktop tray and its **Open WebUI** child component in the component tree. Both are selected on a fresh install. Clear Open WebUI for the tray alone, or select **Agent only**;
 - registers and starts the **Tsunagi** Windows service (it starts at boot and
   restarts after a crash), running as the system account;
 - adds `tsng` to the PATH and an inbound Windows Firewall rule for the agent
   (both are tasks you can untick);
-- starts the tray icon at sign-in.
+- starts the selected tray at sign-in if autostart is checked.
+
+For unattended setup use `/TYPE=full`, `/COMPONENTS="agent,agent\tray"`, or
+`/TYPE=minimal`. Run Setup again to change components. Removing the web
+component keeps your per-network chat data. Start the interface from its
+network card after installation.
 
 Where things live: the device's identity and networks in
 `%ProgramData%\Tsunagi\data` (readable only by administrators and the system),
@@ -29,7 +35,10 @@ data.
 
 ## By hand (the zip)
 
-This archive holds `tsng.exe`. The overlay interface is a Wintun adapter, so
+The base archive holds `tsng.exe` and `tsunagi-tray.exe`. For portable WebUI,
+extract the matching `tsunagi-client-openwebui-windows-x86_64-<version>.zip`
+beside the tray so that `openwebui\python\python.exe` is present.
+The overlay interface is a Wintun adapter, so
 the agent needs two things to carry real traffic:
 
 1. **`wintun.dll` beside the executable.** Download it from

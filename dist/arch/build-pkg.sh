@@ -1,17 +1,10 @@
 #!/usr/bin/env bash
-# Assemble an Arch Linux package (.pkg.tar.zst) from prebuilt tsunagi binaries,
-# using only bsdtar + zstd on a non-Arch host — no makepkg, no Arch container.
+# Assemble an Arch Linux package from prebuilt Tsunagi binaries or a native WebUI runtime.
 #
-# Usage: build-pkg.sh <binary> <arch> <version> <output.pkg.tar.zst> [tray_binary]
-#   <binary>      path to the built tsunagi (agent/CLI) executable
-#   <arch>        pacman architecture: x86_64, aarch64 or armv7h
-#   <version>     package version (the tag without its leading v)
-#   <output>      path to write the package to
-#   [tray_binary] optional tsunagi-tray GUI executable; when given, the package
-#                 also installs the tray and a desktop launcher and is named
-#                 tsunagi-gui (conflicting with the headless tsunagi).
-#
-# Needs bsdtar (libarchive-tools) and zstd on the builder.
+# Usage: build-pkg.sh <agent> <arch> <version> <output> [tray] [webui-directory]
+# Without optional arguments build the agent. A tray or runtime produces its
+# own package; the dependency chain is runtime -> tray -> agent.
+# Needs bsdtar (libarchive-tools), zstd and xz on the builder.
 set -euo pipefail
 
 binary="$1"
@@ -19,6 +12,7 @@ arch="$2"
 version="$3"
 output="$4"
 tray="${5:-}"
+runtime="${6:-}"
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(mktemp -d)"
@@ -32,27 +26,26 @@ pkgver="$(printf '%s' "$version" | tr -d '-')"
 pkgrel=1
 epoch=1
 
-# Payload. Arch keeps units under /usr/lib/systemd/system and installs to
-# /usr/bin, so the service's ExecStart is rewritten to match.
-install -D -m 0755 "$binary" "$root/usr/bin/tsng"
-
-mkdir -p "$root/usr/lib/systemd/system"
-sed 's#/usr/local/bin/tsng#/usr/bin/tsng#' \
-    "$here/../linux/tsunagi.service" > "$root/usr/lib/systemd/system/tsunagi.service"
-chmod 0644 "$root/usr/lib/systemd/system/tsunagi.service"
-
-install -D -m 0644 "$here/../linux/50-tsunagi-resolved.rules" \
-    "$root/usr/share/polkit-1/rules.d/50-tsunagi-resolved.rules"
-install -D -m 0644 "$here/../../README.md" "$root/usr/share/doc/tsunagi/README.md"
-install -D -m 0644 "$here/../linux/README.md" "$root/usr/share/doc/tsunagi/INSTALL.md"
-
-pkgname=tsunagi
-pkgdesc="Serverless private mesh networking agent"
-relations=""
-if [ -n "$tray" ]; then
+metadata=(.PKGINFO)
+owner=(--uid 0 --gid 0 --uname root --gname root)
+compress=(zstd -c -19 -T0)
+release="${epoch}:${pkgver}-${pkgrel}"
+if [[ -n "$runtime" ]]; then
+    # The Git-backed legacy mirror accepts only its original four .zst assets.
+    # Publish the larger runtime through the full pacman repository and releases.
+    [[ "$output" == *.pkg.tar.xz ]] || { echo "Expected .pkg.tar.xz for Open WebUI" >&2; exit 1; }
+    compress=(xz -c -3 -T2)
+    pkgname=tsunagi-client-openwebui
+    pkgdesc="Local Open WebUI runtime for the Tsunagi tray"
+    relations="depend = tsunagi-gui=$release"$'\n'
+    test -x "$runtime/python/bin/python3.12"
+    test -f "$runtime/packages/open_webui/main.py"
+    install -d "$root/usr/lib/tsunagi/openwebui"
+    cp -a "$runtime/." "$root/usr/lib/tsunagi/openwebui/"
+elif [[ -n "$tray" ]]; then
     pkgname=tsunagi-gui
-    pkgdesc="Serverless private mesh networking agent, with the tray GUI"
-    relations=$'conflict = tsunagi\nprovides = tsunagi\nreplaces = tsunagi\n'
+    pkgdesc="Desktop tray for the Tsunagi agent"
+    relations="depend = tsunagi=$release"$'\n'
     # What the tray and its window load at run time; none of it is linked in
     # statically, so pacman has to be told.
     glibc_min=$(bash "$here/../linux/required-glibc.sh" "$tray")
@@ -64,10 +57,27 @@ if [ -n "$tray" ]; then
         "$root/usr/share/applications/tsunagi-tray.desktop"
     install -D -m 0644 "$here/../linux/tsunagi.svg" \
         "$root/usr/share/icons/hicolor/scalable/apps/tsunagi.svg"
+else
+    pkgname=tsunagi
+    pkgdesc="Serverless private mesh networking agent"
+    relations=$'depend = shadow\n'
+    install -m 0644 "$here/agent.install" "$root/.INSTALL"
+    metadata+=(.INSTALL)
+    install -D -m 0755 "$binary" "$root/usr/bin/tsng"
+
+    mkdir -p "$root/usr/lib/systemd/system"
+    sed 's#/usr/local/bin/tsng#/usr/bin/tsng#' \
+        "$here/../linux/tsunagi.service" > "$root/usr/lib/systemd/system/tsunagi.service"
+    chmod 0644 "$root/usr/lib/systemd/system/tsunagi.service"
+
+    install -D -m 0644 "$here/../linux/50-tsunagi-resolved.rules" \
+        "$root/usr/share/polkit-1/rules.d/50-tsunagi-resolved.rules"
+    install -D -m 0644 "$here/../../README.md" "$root/usr/share/doc/tsunagi/README.md"
+    install -D -m 0644 "$here/../linux/README.md" "$root/usr/share/doc/tsunagi/INSTALL.md"
 fi
 
 # Installed size (payload only), before the metadata files are written.
-size="$(du -sb "$root" | cut -f1)"
+size="$(du -sb "$root/usr" | cut -f1)"
 
 cat > "$root/.PKGINFO" <<PKGINFO
 pkgname = ${pkgname}
@@ -78,76 +88,22 @@ builddate = $(date +%s)
 packager = AB <ab@hexor.cy>
 size = ${size}
 arch = ${arch}
-depend = shadow
 ${relations}license = WTFPL
 PKGINFO
-
-# Scriptlet: create the dedicated system user the service runs as, start the
-# service, and let whoever ran pacman use it. The control socket belongs to the
-# `tsunagi` group, so the tray and the CLI work for any member of it; the
-# person installing is added, since the package cannot know anyone else.
-cat > "$root/.INSTALL" <<'INSTALL'
-post_install() {
-    getent group tsunagi >/dev/null 2>&1 || groupadd -r tsunagi
-    getent passwd tsunagi >/dev/null 2>&1 || \
-        useradd -r -g tsunagi -d /var/lib/tsunagi -s /usr/bin/nologin -c "tsunagi agent" tsunagi
-    command -v update-desktop-database >/dev/null 2>&1 && \
-        update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
-    command -v gtk-update-icon-cache >/dev/null 2>&1 && \
-        gtk-update-icon-cache -q -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
-
-    # Whoever ran pacman through sudo or pkexec (an AUR helper does too).
-    installer="${SUDO_USER:-}"
-    if [ -z "$installer" ] && [ -n "${PKEXEC_UID:-}" ]; then
-        installer="$(getent passwd "$PKEXEC_UID" | cut -d: -f1)"
-    fi
-    if [ -n "$installer" ] && [ "$installer" != root ] && id "$installer" >/dev/null 2>&1; then
-        usermod -aG tsunagi "$installer" >/dev/null 2>&1 || true
-        echo ":: $installer was added to the tsunagi group; log out and in again so the"
-        echo "   tray and the CLI can reach the agent without sudo."
-    else
-        echo ":: add yourself to the tsunagi group to use the tray and the CLI without"
-        echo "   sudo: sudo usermod -aG tsunagi \$USER, then log out and in again."
-    fi
-
-    if [ -d /run/systemd/system ]; then
-        systemctl daemon-reload >/dev/null 2>&1 || true
-        systemctl enable --now tsunagi.service >/dev/null 2>&1 || \
-            echo ":: could not start tsunagi.service; see: systemctl status tsunagi"
-    fi
-}
-post_upgrade() {
-    # Not enabled again: it may have been turned off on purpose. A running
-    # agent is restarted, because the control protocol changes between builds
-    # and a new client cannot talk to an old agent.
-    command -v update-desktop-database >/dev/null 2>&1 && \
-        update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
-    if [ -d /run/systemd/system ]; then
-        systemctl daemon-reload >/dev/null 2>&1 || true
-        systemctl try-restart tsunagi.service >/dev/null 2>&1 || true
-    fi
-}
-pre_remove() {
-    systemctl disable --now tsunagi.service >/dev/null 2>&1 || true
-}
-post_remove() {
-    systemctl daemon-reload >/dev/null 2>&1 || true
-}
-INSTALL
 
 # .MTREE over the metadata and payload (not over itself), gzip-compressed, as
 # pacman expects.
 (
     cd "$root"
-    LANG=C bsdtar -czf .MTREE --format=mtree \
+    LANG=C bsdtar -czf .MTREE --format=mtree "${owner[@]}" \
         --options='!all,use-set,type,uid,gid,mode,time,size,md5,sha256,link' \
-        .PKGINFO .INSTALL usr
+        "${metadata[@]}" usr
 )
 
 # Pack with .PKGINFO first, then the rest, and zstd-compress.
 (
     cd "$root"
-    bsdtar -cf - .PKGINFO .MTREE .INSTALL usr
-) | zstd -c -19 -T0 > "$output"
+    bsdtar -cf - "${owner[@]}" "${metadata[@]}" .MTREE usr
+) | "${compress[@]}" > "$output"
 
 echo "built $output"

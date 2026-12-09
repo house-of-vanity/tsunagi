@@ -137,12 +137,6 @@ jobs:
             cargo build --release --locked --target "${{ matrix.target }}" --bin tsunagi-tray
           fi
 
-      - name: Bundle Open WebUI into the Windows tray
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          ./dist/windows/bundle-webui.ps1 'target/${{ matrix.target }}/release'
-
       - name: Package
         shell: bash
         run: |
@@ -196,29 +190,6 @@ jobs:
             tar -C dist/pkg -czf "${archive}" "${{ matrix.asset }}"
           fi
 
-      # The Windows installer: the agent as a service, Wintun, the tray and the
-      # PATH entry in one setup program. Wintun is the signed library from
-      # wintun.net, pinned by hash so a changed download fails the build.
-      - name: Build the Windows installer
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $version = $env:GITHUB_REF_NAME.TrimStart('v')
-          Invoke-WebRequest -Uri https://www.wintun.net/builds/wintun-0.14.1.zip -OutFile wintun.zip
-          $hash = (Get-FileHash wintun.zip -Algorithm SHA256).Hash
-          if ($hash -ne '07C256185D6EE3652E09FA55C0B673E2624B565E02C4B9091C79CA7D2F24EF51') {
-            throw "wintun.zip has an unexpected hash: $hash"
-          }
-          Expand-Archive wintun.zip -DestinationPath wintun-dl
-          choco install innosetup -y --no-progress
-          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          $stage = Join-Path $PWD 'dist/pkg/${{ matrix.asset }}'
-          & $iscc "/DAppVersion=$version" "/DSourceDir=$stage" `
-            "/DWintunDir=$(Join-Path $PWD 'wintun-dl/wintun/bin/amd64')" `
-            "/O$PWD" dist/windows/tsunagi.iss
-          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
-
       # A dependency-free .deb for the x86_64 and aarch64 Linux builds: it drops
       # the static binary, the systemd service and the polkit rule. Built with
       # dpkg-deb (present on the runner); see dist/deb/build-deb.sh.
@@ -250,8 +221,7 @@ jobs:
             "$version" \
             "tsunagi-${pkgver}-1-${{ matrix.pkg_arch }}.pkg.tar.zst"
 
-      # The GUI variants: the same agent plus the tray binary and a desktop
-      # launcher, named tsunagi-gui (conflicting with the headless packages).
+      # Debian bundles the agent; the Arch GUI depends on the agent package.
       - name: Build the GUI packages
         if: matrix.gnu_target
         shell: bash
@@ -277,6 +247,75 @@ jobs:
             ${{ matrix.asset }}-*.*
             *.deb
             *.pkg.tar.zst
+          if-no-files-found: error
+
+  webui:
+    name: Open WebUI (${{ matrix.platform }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, platform: linux }
+          - { os: macos-latest, platform: macos }
+          - { os: windows-latest, platform: windows }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.13.13"
+          enable-cache: false
+      - name: Stage and start the native runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          python=python3
+          [[ "${{ runner.os }}" != Windows ]] || python=python
+          "$python" dist/webui/build.py dist/pkg/openwebui
+          "$python" dist/webui/test-runtime.py dist/pkg/openwebui
+      - name: Package the Arch runtime
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libarchive-tools zstd
+          version="${GITHUB_REF_NAME#v}"
+          bash dist/arch/build-pkg.sh "" x86_64 "$version" \
+            "tsunagi-client-openwebui-${version//-/}-1-x86_64.pkg.tar.xz" "" dist/pkg/openwebui
+      - name: Package the Homebrew runtime
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          test "$(uname -m)" = arm64
+          tar -C dist/pkg -czf "tsunagi-client-openwebui-macos-aarch64-${GITHUB_REF_NAME#v}.tar.gz" openwebui
+      - name: Download the Windows binaries
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@v8
+        with:
+          name: tsunagi-windows-x86_64
+          path: base
+      - name: Package the portable runtime and component installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          Expand-Archive -LiteralPath "base/tsunagi-windows-x86_64-$version.zip" -DestinationPath base/extracted
+          Push-Location dist/pkg
+          7z a -tzip -mx=3 "../../tsunagi-client-openwebui-windows-x86_64-$version.zip" openwebui
+          if ($LASTEXITCODE -ne 0) { throw "Cannot archive Open WebUI" }
+          Pop-Location
+          ./dist/windows/build-setup.ps1 $version base/extracted/tsunagi-windows-x86_64 dist/pkg/openwebui
+          ./dist/windows/test-setup.ps1 "./tsunagi-setup-$version-x86_64.exe"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: webui-${{ matrix.platform }}
+          path: |
+            tsunagi-client-openwebui-*.tar.gz
+            tsunagi-client-openwebui-*.pkg.tar.xz
+            tsunagi-client-openwebui-*.zip
             tsunagi-setup-*.exe
           if-no-files-found: error
 
@@ -350,7 +389,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [build, android]
+    needs: [build, webui, android]
     if: ${{ github.server_url == 'https://github.com' }}
     runs-on: ubuntu-latest
     permissions:
@@ -374,7 +413,7 @@ jobs:
 
           # download-artifact nests each artifact under its own directory, so
           # the archives are artifacts/<asset>/<file>.
-          mapfile -t files < <(find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o -name '*.pkg.tar.zst' -o -name 'tsunagi-setup-*.exe' \))
+          mapfile -t files < <(find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o -name '*.pkg.tar.zst' -o -name '*.pkg.tar.xz' -o -name 'tsunagi-setup-*.exe' \))
           apk="artifacts/tsunagi-android/tsunagi-android-${TAG#v}-arm64-v8a.apk"
           [[ -s "$apk" ]] || { echo "::error::Missing release APK at $apk"; exit 1; }
           files+=("$apk")
@@ -449,29 +488,30 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Verify the published macOS archive
+      - name: Verify both published macOS archives
         if: steps.stable.outputs.publish == 'true'
         id: archive
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          archive="tsunagi-macos-aarch64-${RELEASE_TAG#v}.tar.gz"
-          digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" \
-            | jq -er --arg archive "$archive" '
-                select(.draft == false and .prerelease == false)
-                | .assets[] | select(.name == $archive and .state == "uploaded")
-                | .digest | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))
-              ')
-          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern "$archive" --dir "$RUNNER_TEMP"
-          hash="${digest#sha256:}"
-          actual=$(sha256sum "$RUNNER_TEMP/$archive")
-          if [[ "${actual%% *}" != "$hash" ]]; then
-            echo "::error::SHA-256 mismatch for $archive."
-            exit 1
-          fi
-          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$RUNNER_TEMP/release.json"
+          for component in desktop webui; do
+            archive="tsunagi-macos-aarch64-${RELEASE_TAG#v}.tar.gz"
+            if [[ "$component" == webui ]]; then
+              archive="tsunagi-client-openwebui-macos-aarch64-${RELEASE_TAG#v}.tar.gz"
+            fi
+            digest=$(jq -er --arg archive "$archive" '
+              select(.draft == false and .prerelease == false)
+              | .assets[] | select(.name == $archive and .state == "uploaded")
+              | .digest | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))
+            ' "$RUNNER_TEMP/release.json")
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --pattern "$archive" --dir "$RUNNER_TEMP"
+            hash="${digest#sha256:}"
+            echo "$hash  $RUNNER_TEMP/$archive" | sha256sum --check
+            echo "${component}_hash=$hash" >> "$GITHUB_OUTPUT"
+          done
 
       - uses: actions/checkout@v5
         if: steps.stable.outputs.publish == 'true'
@@ -484,23 +524,25 @@ jobs:
       - name: Update and push the formula and cask
         if: steps.stable.outputs.publish == 'true'
         env:
-          ARCHIVE_SHA256: ${{ steps.archive.outputs.hash }}
+          ARCHIVE_SHA256: ${{ steps.archive.outputs.desktop_hash }}
+          WEBUI_SHA256: ${{ steps.archive.outputs.webui_hash }}
         run: |
           set -euo pipefail
           # Retry from the latest tap state if another publisher pushes first.
           for attempt in 1 2 3; do
             git -C homebrew-tap fetch origin main
             git -C homebrew-tap checkout --detach --force FETCH_HEAD
-            python3 .github/scripts/update_homebrew.py homebrew-tap "$RELEASE_TAG" "$ARCHIVE_SHA256"
+            python3 .github/scripts/update_homebrew.py homebrew-tap "$RELEASE_TAG" "$ARCHIVE_SHA256" "$WEBUI_SHA256"
             cd homebrew-tap
             ruby -c Formula/tsunagi.rb
             ruby -c Casks/tsunagi-gui.rb
-            if git diff --quiet -- Formula/tsunagi.rb Casks/tsunagi-gui.rb; then
+            ruby -c Casks/tsunagi-client-openwebui.rb
+            git add -- Formula/tsunagi.rb Casks/tsunagi-gui.rb Casks/tsunagi-client-openwebui.rb
+            if git diff --cached --quiet; then
               exit 0
             fi
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            git add -- Formula/tsunagi.rb Casks/tsunagi-gui.rb
             git commit -m "tsunagi ${RELEASE_TAG#v}"
             if git push origin HEAD:main; then
               exit 0
@@ -528,7 +570,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --pattern '*.deb' --pattern '*.pkg.tar.zst' --dir packages
+            --pattern '*.deb' --pattern '*.pkg.tar.zst' --pattern '*.pkg.tar.xz' --dir packages
 
       - name: Publish packages
         shell: bash
@@ -543,7 +585,7 @@ jobs:
           echo "::add-mask::$oa_token"
           auth=(-H "Authorization: Bearer $oa_token")
 
-          for file in packages/*.deb packages/*.pkg.tar.zst; do
+          for file in packages/*.deb packages/*.pkg.tar.zst packages/*.pkg.tar.xz; do
             [[ -f "$file" ]] || { echo "Missing release artifact: $file"; exit 1; }
             name=${file##*/}
             case "$name" in
@@ -553,15 +595,15 @@ jobs:
                   "${auth[@]}" -F "file=@$file" -F "distribution=$APT_SUITE" -F component=main \
                   "$OA_SERVER/api/v1/repositories/hexor-apt/debs")
                 ;;
-              *.pkg.tar.zst)
+              *.pkg.tar.zst|*.pkg.tar.xz)
                 # Release asset names omit the epoch. OpenArtifact matches the
                 # upload path against the full version recorded in .PKGINFO.
-                pkginfo=$(tar --zstd -xOf "$file" .PKGINFO)
+                pkginfo=$(tar -xOf "$file" .PKGINFO)
                 pkg=$(sed -n 's/^pkgname = //p' <<< "$pkginfo")
                 version=$(sed -n 's/^pkgver = //p' <<< "$pkginfo")
                 arch=$(sed -n 's/^arch = //p' <<< "$pkginfo")
                 : "${pkg:?missing pkgname}" "${version:?missing pkgver}" "${arch:?missing arch}"
-                url="$OA_SERVER/repos/hexor-pacman/os/$arch/$pkg-$version-$arch.pkg.tar.zst"
+                url="$OA_SERVER/repos/hexor-pacman/os/$arch/$pkg-$version-$arch.pkg.tar.${file##*.}"
                 status=$(curl -sS -o "$RUNNER_TEMP/oa-upload.json" -w '%{http_code}' \
                   "${auth[@]}" -T "$file" "$url")
                 ;;

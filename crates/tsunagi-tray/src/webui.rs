@@ -157,7 +157,7 @@ pub(crate) async fn stop(agent: &str, network: &str) -> Result<(), String> {
     }
     // Older supervisors have no stop command. Only an explicit user stop may
     // look for the exact legacy launch script, state directory and parent.
-    let runtime = runtime::resolve().await?;
+    let runtime = runtime::resolve()?;
     let mut cmd = std::process::Command::new(runtime.python);
     background(&mut cmd);
     let output = tokio::process::Command::from(cmd)
@@ -327,7 +327,7 @@ async fn prepare(path: &Path, agent: &str, n: &str) -> Result<Server, String> {
         socket,
         network,
         owner,
-        runtime: runtime::resolve().await?,
+        runtime: runtime::resolve()?,
         gateway: snapshot.gateway,
     })
 }
@@ -358,7 +358,7 @@ impl Server {
         let nonce = hex::encode(rand::random::<[u8; 32]>());
         let mut cmd = std::process::Command::new(&self.runtime.python);
         let log = File::create(path.join("startup.log")).map_err(|e| e.to_string())?;
-        cmd.arg("-I")
+        cmd.args(["-I", "-B"])
             .arg(script)
             .arg(&self.runtime.packages)
             .arg(path)

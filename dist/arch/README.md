@@ -3,7 +3,7 @@
 Install the package built for your architecture:
 
 ```sh
-sudo pacman -U tsunagi-*-x86_64.pkg.tar.zst
+sudo pacman -U ./tsunagi-[0-9]*-1-x86_64.pkg.tar.zst
 ```
 
 It drops a static, dependency-free binary at `/usr/bin/tsng`, a systemd
@@ -44,8 +44,12 @@ CLI and the tray GUI without sudo; anyone else adds themselves with `sudo
 usermod -aG tsunagi "$USER"`. The group also lets its members configure
 systemd-resolved for the overlay zones through the polkit rule.
 
-The GUI package depends on `gtk3`, `libayatana-appindicator` (the tray icon),
-and the usual windowing libraries.
+The x86_64 desktop packages form a dependency chain. `tsunagi-gui` installs
+the tray and depends on the matching `tsunagi` agent, GTK and the desktop
+libraries. `tsunagi-client-openwebui` depends on that tray and supplies Python
+and Open WebUI in `/usr/lib/tsunagi/openwebui`. When installing downloaded
+files offline, pass the matching agent, tray and WebUI package files together
+to one `pacman -U` transaction.
 
 ## Removal
 
@@ -58,20 +62,33 @@ left in place; remove them by hand if you want them gone.
 
 ## Automatic package repository
 
-GitHub releases are also published to the Arch repository after all release
-assets have uploaded. Add this to `/etc/pacman.conf`:
+The signed `hexor-pacman` repository carries all three packages. Import its
+release key and locally trust its fingerprint:
 
-```ini
-[btwiusearch.net]
-SigLevel = Optional TrustAll
-Server = https://btwiusearch.net/arch_repo/$arch/
+```sh
+curl -fsSLo hexor-pacman.pub https://repo.hexor.cy/repos/hexor-pacman/public.key
+sudo pacman-key --add hexor-pacman.pub
+sudo pacman-key --lsign-key 30C4651AEA59B2667F4BDA6C676E68C36D14F61C
 ```
 
-Install with `sudo pacman -Syu tsunagi`, or `sudo pacman -Syu tsunagi-gui` for
-the x86_64 desktop variant. Subsequent versions arrive through `pacman -Syu`.
+Add this to `/etc/pacman.conf`:
+
+```ini
+[hexor-pacman]
+SigLevel = Required
+Server = https://repo.hexor.cy/repos/hexor-pacman/os/$arch
+```
+
+Install with `sudo pacman -Syu tsunagi`, `sudo pacman -Syu tsunagi-gui` for
+the x86_64 tray, or `sudo pacman -Syu tsunagi-client-openwebui` for the full
+desktop. Subsequent versions arrive through `pacman -Syu`.
 Prerelease tags are included. ARM packages are provided for `aarch64` and `armv7h`.
 
-Maintainers must set the `ARCH_REPO_TOKEN` Actions secret to a fine-grained token
+The existing `btwiusearch.net` mirror continues to serve the agent and tray.
+The larger WebUI package is also downloadable from GitHub Releases as
+`.pkg.tar.xz`.
+
+To publish to the legacy mirror, maintainers must set the `ARCH_REPO_TOKEN` Actions secret to a fine-grained token
 with **Contents: Read and write** permission on `house-of-vanity/arch_repo` only.
 The separate notification job fails clearly if the secret is missing; the built
 release remains available. Once the secret is configured, rerun the failed job.

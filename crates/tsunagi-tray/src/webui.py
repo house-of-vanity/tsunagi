@@ -64,7 +64,7 @@ if not re.fullmatch(r"[a-f0-9]{64}", secret):
 os.environ.update(
     WEBUI_SECRET_KEY=secret,
     CORS_ALLOW_ORIGIN=local,
-    DATA_DIR=str(state / "chats"), FROM_INIT_PY="true", WEBUI_AUTH="False",
+    STATIC_DIR=str(state / "static"), DATA_DIR=str(state / "chats"), FROM_INIT_PY="true", WEBUI_AUTH="False",
     OPENAI_API_BASE_URLS=local + "/tsunagi/provider/v1", OPENAI_API_KEYS=nonce,
     ENABLE_OLLAMA_API="False", ENABLE_PERSISTENT_CONFIG="False", OFFLINE_MODE="true",
     ENABLE_VERSION_UPDATE_CHECK="False", ENABLE_BASE_MODELS_CACHE="False",

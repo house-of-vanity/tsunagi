@@ -137,11 +137,6 @@ jobs:
             cargo build --release --locked --target "${{ matrix.target }}" --bin tsunagi-tray
           fi
 
-      - name: Bundle Open WebUI into the Windows tray
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./dist/windows/bundle-webui.ps1 'target/${{ matrix.target }}/release'
-
       - name: Package
         shell: bash
         run: |
@@ -195,29 +190,6 @@ jobs:
             tar -C dist/pkg -czf "${archive}" "${{ matrix.asset }}"
           fi
 
-      # The Windows installer: the agent as a service, Wintun, the tray and the
-      # PATH entry in one setup program. Wintun is the signed library from
-      # wintun.net, pinned by hash so a changed download fails the build.
-      - name: Build the Windows installer
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $version = $env:GITHUB_REF_NAME.TrimStart('v')
-          Invoke-WebRequest -Uri https://www.wintun.net/builds/wintun-0.14.1.zip -OutFile wintun.zip
-          $hash = (Get-FileHash wintun.zip -Algorithm SHA256).Hash
-          if ($hash -ne '07C256185D6EE3652E09FA55C0B673E2624B565E02C4B9091C79CA7D2F24EF51') {
-            throw "wintun.zip has an unexpected hash: $hash"
-          }
-          Expand-Archive wintun.zip -DestinationPath wintun-dl
-          choco install innosetup -y --no-progress
-          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          $stage = Join-Path $PWD 'dist/pkg/${{ matrix.asset }}'
-          & $iscc "/DAppVersion=$version" "/DSourceDir=$stage" `
-            "/DWintunDir=$(Join-Path $PWD 'wintun-dl/wintun/bin/amd64')" `
-            "/O$PWD" dist/windows/tsunagi.iss
-          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
-
       # A dependency-free .deb for the x86_64 and aarch64 Linux builds: it drops
       # the static binary, the systemd service and the polkit rule. Built with
       # dpkg-deb (present on the runner); see dist/deb/build-deb.sh.
@@ -249,8 +221,7 @@ jobs:
             "$version" \
             "tsunagi-${pkgver}-1-${{ matrix.pkg_arch }}.pkg.tar.zst"
 
-      # The GUI variants: the same agent plus the tray binary and a desktop
-      # launcher, named tsunagi-gui (conflicting with the headless packages).
+      # Debian bundles the agent; the Arch GUI depends on the agent package.
       - name: Build the GUI packages
         if: matrix.gnu_target
         shell: bash
@@ -279,12 +250,80 @@ jobs:
             ${{ matrix.asset }}-*.*
             *.deb
             *.pkg.tar.zst
+          if-no-files-found: error
+
+  webui:
+    name: Open WebUI (${{ matrix.platform }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, platform: linux }
+          - { os: macos-latest, platform: macos }
+          - { os: windows-latest, platform: windows }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.13.13"
+          enable-cache: false
+      - name: Stage and start the native runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          python=python3
+          [[ "${{ runner.os }}" != Windows ]] || python=python
+          "$python" dist/webui/build.py dist/pkg/openwebui
+          "$python" dist/webui/test-runtime.py dist/pkg/openwebui
+      - name: Package the Arch runtime
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libarchive-tools zstd
+          version="${GITHUB_REF_NAME#v}"
+          bash dist/arch/build-pkg.sh "" x86_64 "$version" \
+            "tsunagi-client-openwebui-${version//-/}-1-x86_64.pkg.tar.xz" "" dist/pkg/openwebui
+      - name: Package the Homebrew runtime
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          test "$(uname -m)" = arm64
+          tar -C dist/pkg -czf "tsunagi-client-openwebui-macos-aarch64-${GITHUB_REF_NAME#v}.tar.gz" openwebui
+      - name: Download the Windows binaries
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@v3
+        with:
+          name: tsunagi-windows-x86_64
+          path: base
+      - name: Package the portable runtime and component installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          Expand-Archive -LiteralPath "base/tsunagi-windows-x86_64-$version.zip" -DestinationPath base/extracted
+          Push-Location dist/pkg
+          7z a -tzip -mx=3 "../../tsunagi-client-openwebui-windows-x86_64-$version.zip" openwebui
+          if ($LASTEXITCODE -ne 0) { throw "Cannot archive Open WebUI" }
+          Pop-Location
+          ./dist/windows/build-setup.ps1 $version base/extracted/tsunagi-windows-x86_64 dist/pkg/openwebui
+      - uses: actions/upload-artifact@v3
+        with:
+          name: webui-${{ matrix.platform }}
+          path: |
+            tsunagi-client-openwebui-*.tar.gz
+            tsunagi-client-openwebui-*.pkg.tar.xz
+            tsunagi-client-openwebui-*.zip
             tsunagi-setup-*.exe
           if-no-files-found: error
 
   publish:
     name: Publish release
-    needs: build
+    needs: [build, webui]
     runs-on: ubuntu-latest
     steps:
       - name: Download every build artifact
@@ -351,5 +390,5 @@ jobs:
               cat up.json >&2 || true
               rc=1
             fi
-          done < <(find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o -name '*.pkg.tar.zst' -o -name 'tsunagi-setup-*.exe' \) -print0)
+          done < <(find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o -name '*.pkg.tar.zst' -o -name '*.pkg.tar.xz' -o -name 'tsunagi-setup-*.exe' \) -print0)
           exit "$rc"

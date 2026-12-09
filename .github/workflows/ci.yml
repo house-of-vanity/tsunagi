@@ -33,6 +33,12 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Check Debian release candidate upgrade ordering
         run: bash dist/deb/test-deb.sh
+      - name: Check the Homebrew tap update
+        run: python3 -m unittest discover -s .github/scripts -p test_update_homebrew.py
+      - name: Check Arch package contents and dependencies
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src archlinux:base-devel \
+            bash -c 'pacman -Syu --noconfirm --needed libarchive zstd xz binutils && bash dist/arch/test-pkg.sh'
 
   test:
     name: test (${{ matrix.os }})

@@ -1,76 +1,82 @@
-//! Resolve the interpreter and import directory shipped by each desktop platform.
-use std::path::PathBuf;
-#[cfg(windows)]
-use {
-    super::{lockfile, root},
-    fs4::FileExt,
-    std::{
-        fs::{self, File},
-        path::Path,
-    },
-};
+//! Locate the optional release component without starting or installing anything.
+use std::path::{Path, PathBuf};
 
 pub(super) struct Runtime {
     pub(super) python: PathBuf,
     pub(super) packages: PathBuf,
 }
 
-#[cfg(windows)]
-const VERSION: &str = "open-webui-0.14.0-py3.12.16-1";
-
-#[cfg(windows)]
-fn extract(exe: &Path, root: &Path) -> Result<PathBuf, String> {
-    use std::io::{Read, Seek, SeekFrom};
-    fs::create_dir_all(root).map_err(|e| e.to_string())?;
-    let guard = lockfile(&root.join("runtime.lock"))?;
-    FileExt::lock(&guard).map_err(|e| e.to_string())?;
-    let dest = root.join(VERSION);
-    if dest.join("complete").is_file() {
-        return Ok(dest);
+impl Runtime {
+    fn installed(root: &Path) -> Option<Self> {
+        let python = root.join(if cfg!(windows) {
+            "python/python.exe"
+        } else {
+            "python/bin/python3.12"
+        });
+        let packages = root.join("packages");
+        (python.is_file() && packages.join("open_webui/main.py").is_file())
+            .then_some(Self { python, packages })
     }
-    let mut file = File::open(exe).map_err(|e| e.to_string())?;
-    file.seek(SeekFrom::End(-16)).map_err(|e| e.to_string())?;
-    let mut footer = [0; 16];
-    file.read_exact(&mut footer).map_err(|e| e.to_string())?;
-    if &footer[8..] != b"TSNGWEB1" {
-        return Err("This tray build has no bundled WebUI runtime".into());
-    }
-    let mut archive =
-        zip::ZipArchive::new(file).map_err(|e| format!("Invalid WebUI runtime: {e}"))?;
-    fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
-    archive
-        .extract(&dest)
-        .map_err(|e| format!("Cannot unpack WebUI runtime: {e}"))?;
-    fs::write(dest.join("complete"), VERSION).map_err(|e| e.to_string())?;
-    Ok(dest)
 }
 
-#[cfg(windows)]
-pub(super) async fn resolve() -> Result<Runtime, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let parent = root()?.join("runtime");
-    let runtime = tokio::task::spawn_blocking(move || extract(&exe, &parent))
-        .await
-        .map_err(|e| e.to_string())??;
-    Ok(Runtime {
-        python: runtime.join("python/python.exe"),
-        packages: runtime.join("packages"),
-    })
-}
-
-#[cfg(not(windows))]
-pub(super) async fn resolve() -> Result<Runtime, String> {
-    let python = std::env::var_os("TSUNAGI_WEBUI_PYTHON").ok_or(
-        "Set TSUNAGI_WEBUI_PYTHON to the Python executable in an environment containing open-webui 0.14.0",
-    )?;
-    let python = PathBuf::from(python);
-    if !python.is_absolute() || !python.is_file() {
+pub(super) fn resolve() -> Result<Runtime, String> {
+    #[cfg(unix)]
+    if let Some(path) = std::env::var_os("TSUNAGI_WEBUI_PYTHON") {
+        let python = PathBuf::from(path);
+        if python.is_absolute() && python.is_file() {
+            return Ok(Runtime {
+                python,
+                packages: PathBuf::new(),
+            });
+        }
         return Err(
-            "TSUNAGI_WEBUI_PYTHON must be the absolute path to the Python executable".into(),
+            "TSUNAGI_WEBUI_PYTHON must point to an existing absolute Python executable".into(),
         );
     }
-    Ok(Runtime {
-        python,
-        packages: PathBuf::new(),
-    })
+    #[cfg(windows)]
+    let (root, hint) = (
+        std::env::current_exe()
+            .map_err(|e| e.to_string())?
+            .with_file_name("openwebui"),
+        "Run Tsunagi Setup and select the Open WebUI component.",
+    );
+    #[cfg(target_os = "macos")]
+    let (root, hint) = (
+        PathBuf::from("/Library/Application Support/Tsunagi/openwebui"),
+        "Install with brew install --cask house-of-vanity/tap/tsunagi-client-openwebui.",
+    );
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let (root, hint) = (
+        PathBuf::from("/usr/lib/tsunagi/openwebui"),
+        "On Arch, install tsunagi-client-openwebui. For a custom environment set TSUNAGI_WEBUI_PYTHON.",
+    );
+    Runtime::installed(&root)
+        .ok_or_else(|| format!("Open WebUI runtime missing or incomplete. {hint}"))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn only_a_complete_installed_component_is_available() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        assert!(Runtime::installed(root).is_none());
+        let bin = root.join(if cfg!(windows) {
+            "python/python.exe"
+        } else {
+            "python/bin/python3.12"
+        });
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(&bin, []).unwrap();
+        assert!(Runtime::installed(root).is_none());
+        fs::create_dir_all(root.join("packages/open_webui")).unwrap();
+        fs::write(root.join("packages/open_webui/main.py"), []).unwrap();
+        let runtime = Runtime::installed(root).unwrap();
+        assert_eq!(runtime.python, bin);
+        assert_eq!(runtime.packages, root.join("packages"));
+    }
 }

@@ -33,13 +33,18 @@ shell started `sudo`:
 
 ```sh
 brew tap house-of-vanity/tap
+brew install --cask tsunagi-client-openwebui    # full desktop, Apple Silicon on macOS 14+
 brew install --cask tsunagi-gui    # the tray app, and the agent it needs
 # or just the command line agent:
 brew install tsunagi
 sudo brew services start tsunagi   # the agent, as a root daemon at boot
 ```
 
-The cask starts the service for you. The agent runs as root, and its control
+The WebUI cask pulls in the tray cask and its agent formula. It places its
+private Python distribution in `/Library/Application Support/Tsunagi/openwebui`.
+Click **Start Open WebUI** in a network card to use it.
+
+The tray cask starts the agent service for you. The agent runs as root, and its control
 socket is open to the `admin` group, so the CLI and the tray work without
 `sudo` for an administrator.
 
@@ -58,8 +63,8 @@ with `sudo brew services info tsunagi`.
 ### Publishing Homebrew packages
 
 After a stable `vMAJOR.MINOR.PATCH` GitHub release uploads its assets, the
-`Update the Homebrew tap` job verifies the Apple Silicon archive against its
-GitHub release digest and updates the `tsunagi` formula and `tsunagi-gui` cask
+`Update the Homebrew tap` job verifies both Apple Silicon archives against their
+GitHub release digests and updates the `tsunagi` formula and both desktop casks
 together on `house-of-vanity/homebrew-tap`'s `main` branch.
 
 Set the `HOMEBREW_TAP_TOKEN` Actions secret in `house-of-vanity/tsunagi` to a
