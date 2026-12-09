@@ -1,6 +1,6 @@
 [package]
 name = "tsunagi"
-version = "1.0.15"
+version = "1.0.16"
 description = "The tsunagi command line agent."
 edition.workspace = true
 rust-version.workspace = true
@@ -13,11 +13,11 @@ path = "src/main.rs"
 
 [dependencies]
 tsunagi-ai = { path = "../tsunagi-ai" }
-tsunagi-runtime = { path = "../tsunagi-runtime", version = "1.0.15" }
-tsunagi-core = { path = "../tsunagi-core", version = "1.0.15", features = ["tun-device", "dns-publish"] }
-tsunagi-wireguard = { path = "../tsunagi-wireguard", version = "1.0.15" }
-tsunagi-wg-quic = { path = "../tsunagi-wg-quic", version = "1.0.15" }
-tsunagi-tcp-tls = { path = "../tsunagi-tcp-tls", version = "1.0.15" }
+tsunagi-runtime = { path = "../tsunagi-runtime", version = "1.0.16" }
+tsunagi-core = { path = "../tsunagi-core", version = "1.0.16", features = ["tun-device", "dns-publish"] }
+tsunagi-wireguard = { path = "../tsunagi-wireguard", version = "1.0.16" }
+tsunagi-wg-quic = { path = "../tsunagi-wg-quic", version = "1.0.16" }
+tsunagi-tcp-tls = { path = "../tsunagi-tcp-tls", version = "1.0.16" }
 iroh.workspace = true
 tokio = { version = "1.53", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "signal"] }
 tracing.workspace = true
