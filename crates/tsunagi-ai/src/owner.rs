@@ -114,7 +114,11 @@ impl AiHost for Host {
                 s.registry
                     .list(p)
                     .into_iter()
-                    .filter(|e| e.networks.contains(&n.to_string()))
+                    .filter(|e| {
+                        e.networks.contains(&n.to_string())
+                            && s.availability
+                                .published(p, s.agent.endpoint_id(), e.meta.id)
+                    })
                     .map(|e| e.meta)
                     .collect()
             })
@@ -127,7 +131,7 @@ impl AiHost for Host {
             if !endpoint.networks.contains(&n.to_string()) {
                 return Err("Endpoint withdrawn".into());
             }
-            s.serve_endpoint(p, &endpoint, call, None).await
+            s.serve_observed(p, &endpoint, call, None).await
         })
     }
     fn profile_call(&self, p: EndpointId, request: String) -> ReplyFuture<'_> {
@@ -136,11 +140,11 @@ impl AiHost for Host {
             match serde_json::from_str(&request).map_err(|_| "Invalid profile operation")? {
                 Request::Infer(call) => {
                     let endpoint = s.registry.lookup(p, &call.endpoint())?;
-                    s.serve_endpoint(p, &endpoint, call, None).await
+                    s.serve_observed(p, &endpoint, call, None).await
                 }
                 Request::InferSession(call, chat) => {
                     let endpoint = s.registry.lookup(p, &call.endpoint())?;
-                    s.serve_endpoint(p, &endpoint, call, Some(chat)).await
+                    s.serve_observed(p, &endpoint, call, Some(chat)).await
                 }
                 Request::Edit(n, cmd) => {
                     // A remote Codex selection must resolve on the user's desktop.
@@ -171,6 +175,22 @@ impl AiHost for Host {
     }
 }
 impl Service {
+    async fn serve_observed(
+        &self,
+        p: EndpointId,
+        endpoint: &crate::Endpoint,
+        call: AiCall,
+        chat: Option<[u8; 16]>,
+    ) -> Result<AiReply, String> {
+        if matches!(call, AiCall::Models { .. })
+            && let Some(reply) =
+                self.availability
+                    .catalog(p, self.agent.endpoint_id(), endpoint.meta.id)
+        {
+            return Ok(reply);
+        }
+        self.serve_endpoint(p, endpoint, call, chat).await
+    }
     pub(crate) async fn serve_endpoint(
         &self,
         p: EndpointId,
@@ -178,12 +198,17 @@ impl Service {
         call: AiCall,
         chat: Option<[u8; 16]>,
     ) -> Result<AiReply, String> {
-        let (EndpointBadge::Local, AiCall::Chat { json, .. }) = (endpoint.meta.badge, &call) else {
-            return provider::call_session(&self.registry.http, endpoint, call, chat).await;
+        let result = match (&call, endpoint.meta.badge) {
+            (AiCall::Models { .. }, EndpointBadge::Local) => {
+                provider::call_session(&self.registry.http, endpoint, call.clone(), chat).await
+            }
+            (AiCall::Chat { json, .. }, EndpointBadge::Local) => {
+                crate::codex::chat(endpoint, json, chat).await
+            }
+            _ => return provider::call_session(&self.registry.http, endpoint, call, chat).await,
         };
-        match crate::codex::chat(endpoint, json, chat).await {
-            Err(error) if error == "CLI worker refused connection" => {}
-            result => return result,
+        if !matches!(&result,Err(error) if error=="CLI worker refused connection") {
+            return result;
         }
         let recovered = {
             let _guard = self.edits.lock().await;
@@ -336,7 +361,9 @@ impl Service {
                 result.installs = list;
             }
         }
-        if result.record.is_some() {
+        if let Some(object) = result.record {
+            self.availability
+                .invalidate(p, self.agent.endpoint_id(), object.id);
             self.announce_all().await;
         }
         Ok(result)

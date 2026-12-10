@@ -6,9 +6,11 @@ An endpoint is immediately available to paired devices using this profile. Use *
 
 The network API URL ends in `/v1`. Append `/models` or `/chat/completions`. Its model IDs identify the serving device, endpoint and upstream model. This listener binds to loopback by default. Changing `--ai-bind` makes published endpoints available on the selected interface. The private profile API has a separate loopback listener and a profile-scoped bearer credential issued by local management IPC.
 
-## Native chat
+## Airs
 
-Choose **AI chat** in the tray to open the egui conversation window. The pencil starts a chat. Choose a provider beside the input and press Enter to send, or Shift+Enter for another line. Changing provider continues the same conversation with its existing text and drawings. The profile button opens the agent’s profile switcher in place. Switching rebuilds the chat list and provider menu for the selected profile.
+Airs is the assistant built on the Tsunagi mesh. Its identity stays the same across profiles, devices and providers. The active profile supplies its own history and preferences.
+
+Choose **Airs** in the tray to open the egui conversation window. The pencil starts a chat. Choose a provider beside the input and press Enter to send, or Shift+Enter for another line. Changing provider continues the same conversation with its existing text and drawings. The profile button opens the agent’s profile switcher in place. Switching rebuilds the chat list and provider menu for the selected profile.
 
 The window loads 24 messages at a time as you scroll. The agent stores outgoing turns locally before acknowledging a send. Paired devices using the same profile receive committed changes as the response streams. The creating device orders turns, and a queued turn resumes when it becomes reachable. Hover over the footer icon to see the local connection and queue status. The chat menu offers rename and delete. Confirming deletion removes the conversation across that profile.
 
@@ -18,19 +20,7 @@ During generation, a compact activity indicator takes the place of unfinished dr
 
 Endpoints shared by other network members appear in the provider picker and in **AI endpoints → Shared with me** while the peers have an authenticated connection. Publishing a provider shares access to inference. Conversation history follows paired devices on the same profile.
 
-## Open WebUI
-
-Choose **Start Open WebUI** under the active profile and open its link when ready. Each client stores its local Open WebUI projection and pending sends under the profile. Paired clients on the same active profile share chat IDs, titles, messages, generation progress and deletions. The creating agent orders each conversation. If it is offline, a client can read its replica and queue a turn until that agent returns. Closing the browser window leaves the agent running. Removing a profile or deleting a chat is independent of deleting an endpoint. Earlier network-local chat databases are left on disk and are outside the profile history.
-
-The model picker shows the endpoint name for CLI models named `auto`. The provider icon identifies Claude Code, Codex CLI, HTTP or a shared CLI whose family is private. The second line identifies the serving node. A monitor means this device and a network icon means a remote device. Hover over the row label for the full model ID, endpoint, host and test status. Search accepts a model, endpoint, node or provider name.
-
-An opened conversation stays on its selected model while available. A compatible endpoint owned by the profile can receive the portable history after a provider failure. A partially displayed generation is never appended to a generation from another provider. Codex uses app-server text deltas. Claude Code uses stream-json with partial messages. Both adapters resume an owner chat when the saved native session matches the confirmed message prefix. A missing session starts from the saved transcript. Native session handles are local to the serving worker.
-
-The sending Open WebUI process runs the chat tools. A follower observes the result. The public web tool uses local curl to read bounded HTTP(S) responses, including weather services. The interfaces tool reads the client's network interfaces. Setting `TSUNAGI_AI_HEALTH_URL` to a loopback HTTP(S) URL enables a health check on that client. Open WebUI probes the selected model's structured function call and tool-result support and selects Native or Legacy automatically.
-
-Windows Setup offers the **Open WebUI** component. On Arch the runtime is supplied by `tsunagi-client-openwebui`. It includes Python 3.12.16 and Open WebUI 0.14.0. Linux can also use an existing Python 3.11 or 3.12 environment with `open-webui==0.14.0` installed. Set `TSUNAGI_WEBUI_PYTHON` to its absolute interpreter path. macOS supports serving endpoints to these clients. The agent can run without Python.
-
-Once started, Open WebUI follows the active profile in the same browser tab. Bookmark the loopback link from the tray for a permanent entry point. The tray keeps the port open while it replaces the Python worker. Each profile has its own `*.localhost` name on that port, browser storage, database and gateway credentials. Switching opens the new profile’s chat list. Restarting the same profile reloads the current page. **Stop** releases the port and keeps the chats. The next launch reuses the saved port. Quitting the tray shuts down the worker.
+The serving agent reads HTTP model catalogs or checks the CLI worker and cached login regularly. Only the Test action sends a diagnostic prompt. Healthy endpoints appear automatically in the native picker. When a provider disappears mid-turn, the agent replaces its partial output and sends the confirmed transcript to the next available model. Private conversations can switch between profile-owned endpoints. Choosing a shared provider also permits replacements in its network. If no eligible route remains, the turn waits for one or can be stopped in the chat.
 
 ## Transport and compatibility
 

@@ -2,6 +2,8 @@
 
 Download `tsunagi-android-<version>-arm64-v8a.apk` from the project's GitHub release and open it on an ARM64 phone running Android 8 or later. If prompted, allow the app that opened the file to install it. Later releases can update the installed app and preserve the mesh identity. A prototype signed with a local debug key requires a fresh install to switch to the release signer. Uninstalling the prototype removes its local identity and saved networks. [GitHub Releases](https://github.com/house-of-vanity/tsunagi/releases)
 
+Open **Airs** in the top bar to chat through your paired devices and shared providers. The same conversation, drawings and code follow the active profile across Android and desktop.
+
 ## Pair devices
 
 The devices icon on the home screen opens **My devices**. Choose **Invite**

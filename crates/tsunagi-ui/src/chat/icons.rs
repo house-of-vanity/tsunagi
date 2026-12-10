@@ -1,4 +1,3 @@
-use eframe::egui;
 use egui_phosphor::regular as icon;
 enum Artwork {
     Glyph(&'static str),
@@ -37,7 +36,8 @@ fn provider(key: &str) -> Option<&'static Provider> {
 pub(super) fn name(key: &str) -> &str {
     provider(key).map_or("ИИ", |p| p.name)
 }
-pub(crate) fn show(ui: &mut egui::Ui, key: &str, size: f32) {
+/// Paint provider artwork at the requested logical size.
+pub fn show(ui: &mut egui::Ui, key: &str, size: f32) {
     let glyph = match provider(key).map(|p| &p.art) {
         Some(Artwork::Glyph(icon)) => *icon,
         Some(Artwork::Png(bytes)) => {

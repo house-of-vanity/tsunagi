@@ -55,7 +55,7 @@ pub(super) fn show(ui: &mut egui::Ui, state: &mut Network, network: bool) -> Opt
     } else {
         view.rows
             .iter()
-            .filter(|r| state.filter.as_ref().is_none_or(|p| p == &r.peer))
+            .filter(|r| r.online && state.filter.as_ref().is_none_or(|p| p == &r.peer))
             .collect()
     };
     if rows.is_empty() {
@@ -164,7 +164,7 @@ fn detail(ui: &mut egui::Ui, state: &mut Network, row: &EndpointRow) -> Option<C
             ui.visuals().weak_text_color()
         };
         ui.colored_label(color, if row.online { "Online" } else { "Offline" });
-        crate::chat::icons::show(ui, row.provider(state.manage), 16.);
+        tsunagi_ui::chat::provider_icon(ui, row.provider(state.manage), 16.);
         ui.weak(match row.badge {
             EndpointBadge::Remote => "HTTP API",
             EndpointBadge::Local if !state.manage => "CLI",

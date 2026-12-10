@@ -62,7 +62,7 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
     def nativeBuild = tasks.register("cargo${mode.capitalize()}", BuildRust) {
         workingDir workspace
         inputs.files(fileTree(workspace) {
-            include 'Cargo.toml', 'Cargo.lock', '.cargo/**', 'crates/**/Cargo.toml', 'crates/**/src/**', 'vendor/**'
+            include 'Cargo.toml', 'Cargo.lock', '.cargo/**', 'crates/**/Cargo.toml', 'crates/**/src/**', 'crates/**/build.rs', 'crates/tsunagi-ui/fonts/**', 'crates/tsunagi-ui/assets/**', 'vendor/**'
         })
         jniLibs.set(libs)
         commandLine 'cargo', 'ndk', '--target', abi, '--platform', '26', '-o', libs.get().asFile,

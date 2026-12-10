@@ -1,6 +1,6 @@
 //! The About window: what this software is, and what it is talking to.
 //!
-//! Compact on purpose — one table for the client, one for the agent. The agent
+//! Agent metrics are read from the live report. The agent
 //! half is whatever the agent says about itself, so a client and an agent that
 //! are not the same build show up as such.
 
@@ -14,82 +14,228 @@ const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const AUTHOR: &str = "AB <tsunagi@hexor.cy>";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Draws the window body into its viewport.
-pub fn show(ctx: &egui::Context, socket: Option<&std::path::Path>, snapshot: &Snapshot) {
-    egui::CentralPanel::default().show(ctx, |ui| {
-        // Long paths and a taller agent table must scroll rather than be cut.
-        egui::ScrollArea::both()
-            .auto_shrink([false, false])
-            .show(ui, |ui| body(ui, socket, snapshot));
-    });
+const PACKAGES: &str = include_str!(concat!(env!("OUT_DIR"), "/dependencies.txt"));
+
+/// Provider and model routes positively observed for the active profile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AirsStatus {
+    /// Distinct available endpoint routes.
+    pub endpoints: usize,
+    /// Available text model routes.
+    pub models: usize,
+    /// Endpoints operated by paired devices of this profile or this machine.
+    pub owned: usize,
 }
-
-fn body(ui: &mut egui::Ui, socket: Option<&std::path::Path>, snapshot: &Snapshot) {
-    {
-        ui.horizontal(|ui| {
-            ui.heading("tsunagi");
-            ui.label(egui::RichText::new(VERSION).small().weak());
-        });
-        ui.label("Peer-to-peer mesh network with no server.");
-        ui.add_space(6.0);
-
-        section(ui, "client");
-        grid(ui, "about client", |ui| {
-            row(ui, "repository", |ui| {
-                ui.hyperlink(REPOSITORY);
-            });
-            row(ui, "author", |ui| {
-                format::copy_field(ui, AUTHOR, AUTHOR);
-            });
-            row(ui, "license", |ui| {
-                ui.label(env!("CARGO_PKG_LICENSE"));
-            });
-            row(ui, "build", |ui| {
-                ui.label(format!(
-                    "{} {} · {}",
-                    std::env::consts::OS,
-                    std::env::consts::ARCH,
-                    if cfg!(debug_assertions) {
-                        "debug"
-                    } else {
-                        "release"
-                    }
-                ));
-            });
-        });
-
-        ui.add_space(8.0);
-        section(ui, "agent");
-        let socket = socket.map(|p| p.display().to_string());
-        match &snapshot.status {
-            None => {
-                grid(ui, "about agent", |ui| {
-                    if let Some(socket) = &socket {
-                        row(ui, "socket", |ui| format::copy_field(ui, socket, socket));
-                    }
-                    row(ui, "state", |ui| {
-                        ui.label("connecting…");
-                    });
-                });
+impl From<&tsunagi_ai::Snapshot> for AirsStatus {
+    fn from(view: &tsunagi_ai::Snapshot) -> Self {
+        let mut routes = std::collections::BTreeMap::new();
+        for (r, own) in view
+            .rows
+            .iter()
+            .map(|r| (r, false))
+            .chain(view.mine.iter().map(|r| (r, true)))
+        {
+            if r.online && !r.models.is_empty() {
+                routes.insert(
+                    (&r.peer, &r.id),
+                    (own, r.models.iter().filter(|m| m.kind == "llm").count()),
+                );
             }
-            Some(Err(error)) => {
-                grid(ui, "about agent", |ui| {
-                    if let Some(socket) = &socket {
-                        row(ui, "socket", |ui| format::copy_field(ui, socket, socket));
-                    }
-                    row(ui, "state", |ui| {
-                        ui.colored_label(egui::Color32::from_rgb(0xd8, 0x4a, 0x3a), "unreachable");
-                    });
-                    row(ui, "reason", |ui| {
-                        ui.add(egui::Label::new(error).wrap());
-                    });
-                });
-            }
-            Some(Ok(report)) => agent_table(ui, socket.as_deref(), report),
+        }
+        Self {
+            endpoints: routes.len(),
+            models: routes.values().map(|(_, n)| *n).sum(),
+            owned: routes.values().filter(|(o, _)| *o).count(),
         }
     }
 }
+/// Render the same compact status dashboard on both platforms.
+pub fn show(
+    ctx: &egui::Context,
+    socket: Option<&std::path::Path>,
+    snapshot: &Snapshot,
+    airs: Option<AirsStatus>,
+) {
+    egui::CentralPanel::default().show(ctx, |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let report = snapshot.status.as_ref().and_then(|r| r.as_ref().ok());
+                ui.horizontal_wrapped(|ui| {
+                    ui.heading("Tsunagi");
+                    ui.weak(VERSION).on_hover_text(format!(
+                        "Client · {} {}",
+                        std::env::consts::OS,
+                        std::env::consts::ARCH
+                    ));
+                    if let Some(report) = report {
+                        let online = egui::Color32::from_rgb(74, 172, 111);
+                        ui.colored_label(online, format!("● {}", report.hostname))
+                            .on_hover_text(format!(
+                                "Connected · agent {}\n{}",
+                                report.version, report.endpoint_id
+                            ));
+                    } else if let Some(Err(error)) = &snapshot.status {
+                        ui.colored_label(ui.visuals().error_fg_color, "● Offline")
+                            .on_hover_text(error);
+                    } else {
+                        ui.spinner();
+                        ui.weak("Connecting…");
+                    }
+                });
+                ui.separator();
+                if let Some(report) = report {
+                    metrics(ui, report, airs);
+                    if !report.networks.is_empty() {
+                        ui.collapsing(format!("Networks · {}", report.networks.len()), |ui| {
+                            network_rows(ui, report)
+                        });
+                    }
+                    let socket = socket.map(|p| p.to_string_lossy());
+                    ui.collapsing("Agent details", |ui| {
+                        agent_table(ui, socket.as_deref(), report)
+                    });
+                } else if let Some(socket) = socket {
+                    ui.weak(socket.display().to_string());
+                }
+                ui.collapsing("Client build", |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let mode = if cfg!(debug_assertions) {
+                            "debug"
+                        } else {
+                            "release"
+                        };
+                        ui.label(format!(
+                            "{} · {} · {mode}",
+                            std::env::consts::OS,
+                            std::env::consts::ARCH
+                        ));
+                        ui.hyperlink_to("Source", REPOSITORY)
+                            .on_hover_text(REPOSITORY);
+                        ui.weak(env!("CARGO_PKG_LICENSE")).on_hover_text(AUTHOR);
+                    });
+                });
+                dependencies(ui);
+            });
+    });
+}
 
+fn metrics(ui: &mut egui::Ui, report: &StatusReport, airs: Option<AirsStatus>) {
+    let peers: std::collections::BTreeSet<_> = report
+        .networks
+        .iter()
+        .flat_map(|n| n.peers.iter().map(|p| &p.endpoint_id))
+        .collect();
+    let active = report.networks.iter().filter(|n| n.active).count();
+    let endpoints = airs.map_or_else(|| "…".into(), |a| a.endpoints.to_string());
+    let models = airs.map_or_else(|| "…".into(), |a| a.models.to_string());
+    let info = airs.map_or_else(
+        || "Reading the active profile catalog".into(),
+        |a| {
+            format!(
+                "{} profile-owned · {} shared\n{} available model routes",
+                a.owned,
+                a.endpoints - a.owned,
+                a.models
+            )
+        },
+    );
+    ui.horizontal_wrapped(|ui| {
+        metric(
+            ui,
+            icon::GRAPH,
+            "Networks",
+            format!("{active}/{}", report.networks.len()),
+            "Active / configured networks",
+        );
+        metric(
+            ui,
+            icon::DEVICES,
+            "Peers",
+            peers.len().to_string(),
+            "Distinct authenticated devices currently connected",
+        );
+        metric(ui, icon::CHAT_CIRCLE_TEXT, "Airs", endpoints, &info);
+        metric(
+            ui,
+            icon::CUBE,
+            "Models",
+            models,
+            "Available text model routes in this profile",
+        );
+    });
+}
+
+fn network_rows(ui: &mut egui::Ui, report: &StatusReport) {
+    for net in &report.networks {
+        ui.horizontal_wrapped(|ui| {
+            let marker = if net.active { "●" } else { "○" };
+            ui.label(format!("{marker} {}", net.name))
+                .on_hover_text(&net.network_id);
+            ui.weak(format!("{} peers", net.peers.len()))
+                .on_hover_text(format!(
+                    "{} known members · {} discovery candidates\n{} forwarded datagrams",
+                    net.members.len(),
+                    net.candidates,
+                    net.relay_forwarded
+                ));
+        });
+    }
+}
+fn metric(ui: &mut egui::Ui, glyph: &str, label: &str, value: String, tip: &str) {
+    egui::Frame::group(ui.style())
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.small(format!("{glyph} {label}"));
+                ui.strong(value);
+            });
+        })
+        .response
+        .on_hover_text(tip);
+}
+fn dependencies(ui: &mut egui::Ui) {
+    use std::sync::LazyLock;
+    static LIST: LazyLock<Vec<&str>> = LazyLock::new(|| PACKAGES.lines().collect());
+    ui.collapsing(format!("Dependencies · {}", LIST.len()), |ui| {
+        ui.small("Cargo.lock · all workspace targets");
+        let id = ui.make_persistent_id("dependency search");
+        let mut query = ui
+            .data_mut(|d| d.get_temp::<String>(id))
+            .unwrap_or_default();
+        if ui
+            .add(egui::TextEdit::singleline(&mut query).hint_text("Find package"))
+            .changed()
+        {
+            ui.data_mut(|d| d.insert_temp(id, query.clone()));
+        }
+        let query = query.to_ascii_lowercase();
+        let rows: Vec<_> = LIST.iter().filter(|s| s.contains(&query)).collect();
+        egui::ScrollArea::vertical()
+            .id_salt("dependency rows")
+            .max_height(190.)
+            .show_rows(
+                ui,
+                ui.text_style_height(&egui::TextStyle::Small),
+                rows.len(),
+                |ui, range| {
+                    for index in range {
+                        if let Some((name, version)) = rows[index].split_once(' ') {
+                            ui.horizontal(|ui| {
+                                ui.small(name);
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.monospace(version);
+                                    },
+                                );
+                            });
+                        }
+                    }
+                },
+            );
+    });
+}
 fn agent_table(ui: &mut egui::Ui, socket: Option<&str>, report: &StatusReport) {
     grid(ui, "about agent", |ui| {
         if let Some(socket) = socket {
@@ -140,7 +286,7 @@ fn agent_table(ui: &mut egui::Ui, socket: Option<&str>, report: &StatusReport) {
             }
             PrivilegeReport::Available => {
                 ui.label(if socket.is_some() {
-                    "can be managed (CAP_NET_ADMIN)"
+                    "available"
                 } else {
                     "Android foreground service"
                 });
@@ -163,10 +309,6 @@ fn agent_table(ui: &mut egui::Ui, socket: Option<&str>, report: &StatusReport) {
             ui.label(report.bound_sockets.join(", "));
         });
     });
-}
-
-fn section(ui: &mut egui::Ui, title: &str) {
-    ui.label(egui::RichText::new(title).strong());
 }
 
 fn grid(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {

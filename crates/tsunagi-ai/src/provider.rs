@@ -38,9 +38,12 @@ pub(crate) async fn call_session(
 ) -> Result<AiReply, String> {
     if endpoint.meta.badge == EndpointBadge::Local {
         return match call {
-            AiCall::Models { .. } => Ok(one(
-                json!({"object":"list","data":[{"id":"auto","object":"model","kind":"llm"}]}),
-            )),
+            AiCall::Models { .. } => {
+                super::codex::ready(endpoint).await?;
+                Ok(one(
+                    json!({"object":"list","data":[{"id":"auto","object":"model","kind":"llm"}]}),
+                ))
+            }
             AiCall::Chat { json, .. } => super::codex::chat(endpoint, &json, chat).await,
         };
     }

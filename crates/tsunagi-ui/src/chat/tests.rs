@@ -29,10 +29,11 @@ fn code_actions_receive_pointer_input_inside_the_message_context_menu() {
             provider: "codex".into(),
             model: String::new(),
             pending: false,
+            notice: None,
             error: None,
         });
     let ctx = egui::Context::default();
-    ctx.set_fonts(tsunagi_ui::app_fonts());
+    ctx.set_fonts(crate::app_fonts());
     let mut now = 0.;
     let mut frame = |events| {
         now += 0.2;
@@ -120,6 +121,7 @@ fn previous_and_next_pages_keep_the_visible_rows_in_a_bounded_window() {
                 model: String::new(),
                 provider: String::new(),
                 pending: false,
+                notice: None,
                 error: None,
             })
             .collect(),
@@ -169,13 +171,14 @@ fn selecting_the_next_provider_preserves_history_and_an_acknowledged_draft() {
         host: "Desktop".into(),
         provider: "claude".into(),
         online: true,
+        network: None,
+        models: vec!["auto".into()],
     };
     let route = format!("{}auto", prefix(&choice));
     chat.s.profile = Some(p);
     chat.s.device = Some(p);
     chat.s.connected = true;
     chat.s.active = Some(thread.clone());
-    chat.s.models.insert(prefix(&choice), vec!["auto".into()]);
     chat.s.choices.push(choice);
     chat.s.route = route.clone();
     chat.s.manual = true;
@@ -192,6 +195,7 @@ fn selecting_the_next_provider_preserves_history_and_an_acknowledged_draft() {
             model: "old/endpoint/auto".into(),
             error: None,
             pending: false,
+            notice: None,
         }],
         ..Default::default()
     };
@@ -204,7 +208,7 @@ fn selecting_the_next_provider_preserves_history_and_an_acknowledged_draft() {
     assert_eq!(chat.s.route, route);
     assert_eq!(chat.s.page.messages[0].provider, "codex");
     let ctx = egui::Context::default();
-    ctx.set_fonts(tsunagi_ui::app_fonts());
+    ctx.set_fonts(crate::app_fonts());
     for w in [380., 740.] {
         let _ = ctx.run(
             egui::RawInput {

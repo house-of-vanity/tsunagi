@@ -26,6 +26,7 @@ use tsunagi_wg_quic::{DEFAULT_MTU, WireguardConfig, WireguardPlugin};
 struct Session {
     id: i64,
     last_refresh: Option<std::time::Instant>,
+    chat: watch::Receiver<Option<Result<Arc<crate::chat::Gateway>, String>>>,
     commands: mpsc::Sender<(Request, Reply)>,
     state: watch::Receiver<State>,
     underlay: watch::Sender<Vec<std::net::IpAddr>>,
@@ -197,6 +198,7 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_start(
         let (underlay, physical) = watch::channel(underlay_ips(&addresses));
         let (commands, rx) = mpsc::channel(16);
         let (state, state_rx) = watch::channel(State::Starting);
+        let (airs, chat) = watch::channel(None);
         let (signals, updates) = watch::channel(ServiceSignals {
             stopped: false,
             metered: metered != 0,
@@ -224,6 +226,7 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_start(
                             paths.state_dir.join("wg-quic"),
                         ))
                         .await?;
+                        let ai_path = paths.state_dir.join("ai.sqlite");
                         let config = AgentConfig::new(paths)
                             .with_transport(TransportPolicy::N0Defaults)
                             .with_dht(MainlineDiscovery::default())
@@ -238,6 +241,9 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_start(
                         .await?;
                         let agent = Agent::spawn(config).await?;
                         let _listeners = carriers.listen(&agent);
+                        airs.send_replace(Some(
+                            crate::chat::Gateway::open(agent.clone(), ai_path).await,
+                        ));
                         crate::service::serve(agent, wg, dns, rx, &state, updates, |notice| {
                             update_exit_notification(&notice_vm, &notice_service, id, notice);
                         })
@@ -252,6 +258,7 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_start(
         *slot = Some(Session {
             id,
             last_refresh: None,
+            chat,
             commands,
             state: state_rx,
             underlay,

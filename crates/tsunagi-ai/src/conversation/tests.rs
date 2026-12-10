@@ -33,6 +33,7 @@ fn queued_messages_share_the_same_page_limit_as_committed_messages() {
                 provider: String::new(),
                 model: String::new(),
                 pending: true,
+                notice: None,
                 error: None,
             })
             .collect()

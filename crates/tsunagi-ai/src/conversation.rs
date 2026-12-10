@@ -44,6 +44,8 @@ pub struct Submission {
     pub model: String,
     #[serde(default)]
     pub provider: String,
+    #[serde(default)]
+    pub network: Option<tsunagi::NetworkId>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -99,6 +101,8 @@ pub struct Message {
     pub model: String,
     pub error: Option<String>,
     pub pending: bool,
+    #[serde(default)]
+    pub notice: Option<String>,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[allow(missing_docs)]
@@ -110,8 +114,12 @@ pub struct Page {
     pub busy: bool,
     #[serde(default)]
     pub drawing: bool,
+    #[serde(default)]
+    pub waiting: bool,
     pub token: Option<String>,
     pub model: String,
+    #[serde(default)]
+    pub network: Option<tsunagi::NetworkId>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[allow(missing_docs)]
@@ -122,6 +130,46 @@ pub struct Choice {
     pub host: String,
     pub provider: String,
     pub online: bool,
+    #[serde(default)]
+    pub network: Option<tsunagi::NetworkId>,
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+/// Select the requested route when possible, then a matching model and provider.
+/// Shared replacements stay in the network the user selected. A caller may
+/// temporarily exclude failed routes without altering the durable preference.
+pub fn next_model<'a>(
+    catalog: &'a [Choice],
+    selected: &str,
+    provider: &str,
+    network: Option<tsunagi::NetworkId>,
+    available: impl Fn(&str) -> bool,
+) -> Option<(String, &'a Choice, &'a str)> {
+    let (_, _, wanted) = turn::route(selected).ok()?;
+    catalog
+        .iter()
+        .filter(|c| c.online)
+        .flat_map(|c| {
+            c.models
+                .iter()
+                .map(move |name| (format!("{}/{}/{name}", c.peer, c.id), c, name.as_str()))
+        })
+        .filter(|(key, c, _)| {
+            (key == selected || c.network.is_none() || c.network == network) && available(key)
+        })
+        .min_by(|(a, ac, an), (b, bc, bn)| {
+            let priority = |k: &str, c: &Choice, n: &str| {
+                (
+                    k != selected,
+                    n != wanted,
+                    c.provider != provider,
+                    c.network.is_some(),
+                )
+            };
+            priority(a, ac, an)
+                .cmp(&priority(b, bc, bn))
+                .then_with(|| a.cmp(b))
+        })
 }
 type Cached = BTreeMap<ObjectId, (u64, Option<Summary>)>;
 pub(crate) struct Runtime {
@@ -140,7 +188,7 @@ impl Runtime {
             observed: Default::default(),
         }
     }
-    fn notify(&self, index: usize) {
+    pub(crate) fn notify(&self, index: usize) {
         self.changes
             .send_modify(|g| g[index] = g[index].wrapping_add(1));
     }
@@ -165,7 +213,10 @@ pub(crate) fn start(service: &Arc<Service>) {
                     | Event::PeerDisconnected { .. }
                     | Event::NetworkActivated { .. }
                     | Event::NetworkDeactivated { .. },
-                ) => s.conversations.notify(1),
+                ) => {
+                    s.conversations.notify(1);
+                    s.availability.wake();
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     s.conversations.notify(0);
                     s.conversations.notify(1);
@@ -231,6 +282,7 @@ fn project(
                 model: text("model"),
                 provider: text("provider"),
                 error: m["error"]["content"].as_str().map(str::to_owned),
+                notice: m["routeNotice"].as_str().map(str::to_owned),
                 pending: false,
             }
         })
@@ -246,7 +298,9 @@ fn project(
         total,
         start,
         messages,
+        network: serde_json::from_value(doc["route"]["network"].clone()).unwrap_or_default(),
         busy: doc["run"].is_object(),
+        waiting: doc["run"]["waiting"].as_bool().unwrap_or(false),
         drawing: doc["run"]["drawing"].as_bool().unwrap_or(false),
         token: doc["run"]["token"].as_str().map(str::to_owned),
         model: doc["route"]["selected"]
@@ -348,6 +402,54 @@ async fn inbox(s: &Service, p: EndpointId) -> Result<Vec<Summary>, String> {
     rows.sort_by_key(|r| std::cmp::Reverse(r.updated));
     Ok(rows)
 }
+async fn choices(s: &Service, scope: Scope) -> Result<Vec<Choice>, String> {
+    let view = s.snapshot(scope).await?;
+    let mut rows = BTreeMap::new();
+    for (r, own) in view
+        .rows
+        .into_iter()
+        .map(|r| (r, false))
+        .chain(view.mine.into_iter().map(|r| (r, true)))
+    {
+        let peer = r.peer.parse().map_err(|_| "Invalid serving device")?;
+        let key = (peer, r.id.clone());
+        if !r.online {
+            rows.remove(&key);
+            continue;
+        }
+        let Some(models) = s.availability.models(scope.profile, &r.peer, &r.id) else {
+            continue;
+        };
+        let models: Vec<_> = models
+            .into_iter()
+            .filter(|(_, kind)| kind == "llm")
+            .map(|(id, _)| id)
+            .collect();
+        if models.is_empty() {
+            continue;
+        }
+        let provider = r.provider(own).into();
+        let network = if own {
+            None
+        } else {
+            r.publications.first().and_then(|n| n.parse().ok())
+        };
+        rows.insert(
+            key,
+            Choice {
+                peer,
+                id: r.id,
+                label: r.name,
+                host: r.peer_name,
+                online: true,
+                provider,
+                models,
+                network,
+            },
+        );
+    }
+    Ok(rows.into_values().collect())
+}
 pub(super) async fn handle(s: &Arc<Service>, p: EndpointId, cmd: Request) -> Result<Value, String> {
     let scope = Scope {
         profile: p,
@@ -364,31 +466,7 @@ pub(super) async fn handle(s: &Arc<Service>, p: EndpointId, cmd: Request) -> Res
             }
             Ok(json!(*rx.borrow()))
         }
-        Request::Catalog => {
-            let view = s.snapshot(scope).await?;
-            let mut rows = BTreeMap::new();
-            for (r, own) in view
-                .rows
-                .into_iter()
-                .map(|r| (r, false))
-                .chain(view.mine.into_iter().map(|r| (r, true)))
-            {
-                let peer = r.peer.parse().map_err(|_| "Invalid serving device")?;
-                let provider = r.provider(own);
-                rows.insert(
-                    (peer, r.id.clone()),
-                    Choice {
-                        peer,
-                        id: r.id,
-                        label: r.name,
-                        host: r.peer_name,
-                        online: r.online,
-                        provider: provider.into(),
-                    },
-                );
-            }
-            Ok(json!(rows.into_values().collect::<Vec<_>>()))
-        }
+        Request::Catalog => Ok(json!(choices(s, scope).await?)),
         Request::Models { peer, endpoint } => {
             s.snapshot(scope).await?;
             Ok(json!(
@@ -421,6 +499,7 @@ pub(super) async fn handle(s: &Arc<Service>, p: EndpointId, cmd: Request) -> Res
                     provider: turn.provider,
                     error,
                     pending: true,
+                    notice: None,
                 })
                 .collect();
             Ok(json!(project(&doc, version, end, pending)?))

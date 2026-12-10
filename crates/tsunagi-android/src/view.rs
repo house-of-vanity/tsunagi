@@ -20,6 +20,7 @@ enum Page {
     #[default]
     Home,
     About,
+    Chat,
     Pairing,
     Monitor,
     Join,
@@ -38,6 +39,7 @@ impl Page {
     fn title(&self) -> &'static str {
         match self {
             Self::Home => "tsunagi",
+            Self::Chat => "Airs",
             Self::About => "About",
             Self::Pairing => "My devices",
             Self::Monitor => "Traffic monitor",
@@ -92,6 +94,14 @@ struct Pending {
 #[derive(Default)]
 pub struct Phone {
     page: Page,
+    chat: Option<tsunagi_ui::chat::Chat>,
+    chat_error: Option<String>,
+    airs_status: Option<tsunagi_ui::about::AirsStatus>,
+    #[cfg(target_os = "android")]
+    airs_poll: Option<(
+        std::time::Instant,
+        tokio::sync::oneshot::Receiver<Option<tsunagi_ui::about::AirsStatus>>,
+    )>,
     monitor: Option<crate::monitor::Monitor>,
     cache_dir: Option<std::path::PathBuf>,
     forms: UiState,
@@ -122,6 +132,43 @@ pub fn configure(ctx: &Context) {
 }
 
 impl Phone {
+    #[cfg(target_os = "android")]
+    pub(crate) fn needs_chat(&self) -> bool {
+        self.page == Page::Chat && self.chat.is_none()
+    }
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn attach_chat(
+        &mut self,
+        ctx: &Context,
+        gateway: Result<&std::sync::Arc<crate::chat::Gateway>, &String>,
+    ) {
+        match gateway {
+            Ok(gateway) => {
+                self.chat = Some(gateway.screen(ctx));
+                self.chat_error = None;
+            }
+            Err(error) => self.chat_error = Some(error.clone()),
+        }
+    }
+    #[cfg(target_os = "android")]
+    pub(crate) fn poll_airs(&mut self, gateway: Option<&std::sync::Arc<crate::chat::Gateway>>) {
+        if self.page != Page::About || gateway.is_none() {
+            self.airs_poll = None;
+            self.airs_status = None;
+            return;
+        }
+        if let Some((at, rx)) = &mut self.airs_poll {
+            if let Ok(status) = rx.try_recv() {
+                self.airs_status = status;
+            }
+            if at.elapsed() < std::time::Duration::from_secs(4) {
+                return;
+            }
+        }
+        if let Some(gateway) = gateway {
+            self.airs_poll = Some((std::time::Instant::now(), gateway.status()));
+        }
+    }
     /// Accept text returned by the camera or clipboard only on the pairing page.
     pub fn pairing_input(&mut self, text: &str) {
         if self.page == Page::Pairing {
@@ -184,6 +231,8 @@ impl Phone {
     }
     fn home(&mut self) {
         self.monitor = None;
+        self.chat = None;
+        self.chat_error = None;
         if let Some(previous) = self.before_picker.take() {
             self.forms.exit_confirm = None;
             self.page = previous;
@@ -200,6 +249,9 @@ impl Phone {
 
     /// System Back and toolbar Back use the same draft and confirmation state.
     pub fn back(&mut self) -> Option<SystemAction> {
+        if self.page == Page::Chat && self.chat.as_mut().is_some_and(|chat| chat.back()) {
+            return None;
+        }
         if self.pending.is_some() {
             return None;
         }
@@ -429,7 +481,7 @@ impl Phone {
             if self.page.network().is_some()
                 || matches!(
                     self.page,
-                    Page::Join | Page::Monitor | Page::Exits | Page::Pairing
+                    Page::Join | Page::Monitor | Page::Exits | Page::Pairing | Page::Chat
                 )
             {
                 self.home();
@@ -483,6 +535,12 @@ impl Phone {
                     system = Some(SystemAction::Stop);
                 }
             });
+            if self.page == Page::Home && report.is_some() {
+                if tsunagi_ui::widgets::airs_button(ui).clicked() {
+                    self.page = Page::Chat;
+                }
+                ui.add_space(4.);
+            }
             if let Some(error) = &self.error {
                 ui.colored_label(BAD, error);
             }
@@ -504,7 +562,20 @@ impl Phone {
                         .show(ui, report.map(|r| r.as_ref()), self.snapshot.generation)
                 });
             }
-            (Page::About, _) => about::show(ctx, None, &self.snapshot),
+            (Page::Chat, _) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.show(ctx);
+                } else {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if let Some(error) = &self.chat_error {
+                            ui.label(error);
+                        } else {
+                            ui.spinner();
+                        }
+                    });
+                }
+            }
+            (Page::About, _) => about::show(ctx, None, &self.snapshot, self.airs_status),
             (Page::Pairing, _) => {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     if let Some(g) = &self.group {

@@ -101,6 +101,21 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, description: &str) -> Response {
     hint(r, description)
 }
 
+/// Main-window entry to Airs, with a larger touch target on Android.
+pub fn airs_button(ui: &mut Ui) -> Response {
+    let height = if ui.ctx().os() == egui::os::OperatingSystem::Android {
+        48.
+    } else {
+        36.
+    };
+    let label = egui::RichText::new(format!("{}  Airs", icon::CHAT_CIRCLE_TEXT)).size(17.);
+    let button = ui.add(egui::Button::new(label).min_size(egui::vec2(104., height)));
+    button.widget_info(|| {
+        WidgetInfo::labeled(WidgetType::Button, button.enabled(), "Open Airs chat")
+    });
+    hint(button, "Open Airs chat")
+}
+
 /// One full-width menu row. Reserve the trailing actions first, then give the
 /// leading content the remaining width, even for long names and input fields.
 pub fn menu_row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {

@@ -16,7 +16,6 @@ mod app;
 mod chat;
 mod monitor;
 mod profiles;
-mod webui;
 use tsunagi_ui::devices;
 mod icon;
 use tsunagi_ui::stats;
@@ -70,8 +69,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .any(|arg| arg == WINDOW_ARG || arg == TRAY_WINDOW_ARG || arg == "--chat")
     {
         window()
-    } else if args.first().is_some_and(|arg| arg == "--webui-supervisor") {
-        Err("Start Open WebUI from the active profile in the tray.".into())
     } else {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -91,7 +88,7 @@ fn window() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args_os().any(|arg| arg == "--chat") {
         let options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
-                .with_title("Tsunagi · Чат")
+                .with_title("Airs · Tsunagi")
                 .with_app_id(icon::APP_ID)
                 .with_icon(icon::window())
                 .with_inner_size([740., 510.])
@@ -99,7 +96,7 @@ fn window() -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         };
         eframe::run_native(
-            "Tsunagi Chat",
+            "Airs",
             options,
             Box::new(move |cc| Ok(Box::new(chat::Chat::new(cc, &handle)))),
         )?;

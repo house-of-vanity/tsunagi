@@ -1,7 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$Version,
-    [Parameter(Mandatory)][string]$BinaryDirectory,
-    [Parameter(Mandatory)][string]$RuntimeDirectory
+    [Parameter(Mandatory)][string]$BinaryDirectory
 )
 $ErrorActionPreference = 'Stop'
 Invoke-WebRequest -Uri https://www.wintun.net/builds/wintun-0.14.1.zip -OutFile wintun.zip
@@ -21,7 +20,6 @@ if ($result.ExitCode -ne 0) { throw "Cannot prepare Inno Setup: $($result.ExitCo
 $iscc = Join-Path $compiler 'ISCC.exe'
 $stage = (Resolve-Path $BinaryDirectory).Path
 & $iscc "/DAppVersion=$version" "/DSourceDir=$stage" `
-  "/DWebUIDir=$((Resolve-Path $RuntimeDirectory).Path)" `
   "/DWintunDir=$(Join-Path $PWD 'wintun-dl/wintun/bin/amd64')" `
   "/O$PWD" (Join-Path $PSScriptRoot 'tsunagi.iss')
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }

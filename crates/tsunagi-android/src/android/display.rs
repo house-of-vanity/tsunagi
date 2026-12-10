@@ -122,6 +122,15 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_draw(
             let _ = env.call_method(&host, "requestExitNotifications", "()V", &[]);
         }
         d.exit_active = exit_active;
+        let gateway = super::current()
+            .as_ref()
+            .and_then(|s| s.chat.borrow().clone());
+        d.ui.poll_airs(gateway.as_ref().and_then(|g| g.as_ref().ok()));
+        if d.ui.needs_chat()
+            && let Some(ready) = &gateway
+        {
+            d.ui.attach_chat(&d.ctx, ready.as_ref());
+        }
         let output = d.ctx.run(input, |ctx| {
             if !d.events.is_empty() {
                 ctx.request_repaint();

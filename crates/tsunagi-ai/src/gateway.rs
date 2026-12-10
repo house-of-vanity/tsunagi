@@ -332,18 +332,10 @@ async fn models(
         let local = row.peer == snapshot.device;
         let provider = row.provider(mine);
         async move {
-            let (models, online) = if row.online {
-                let peer = parse_peer(&row.peer).ok()?;
-                let id = parse_id(&row.id).ok()?;
-                // Use the ordinary authenticated request deadline even on a slow relay.
-                // Keep the last catalog after a transient provider or transport error.
-                match service.models(n, peer, id, private).await {
-                    Ok(models) => (models, true),
-                    Err(_) => (row.models, false),
-                }
-            } else {
-                (row.models, false)
-            };
+            if !row.online {return None;}
+            let peer=parse_peer(&row.peer).ok()?;
+            let id=parse_id(&row.id).ok()?;
+            let models=service.models(n,peer,id,private).await.ok()?;
             let source = format!("{} / {}", row.peer_name, row.name);
             Some(models.into_iter().map(|m| {
                 let alias = format!("{}/{}/{}", row.peer, row.id, m.id);
@@ -351,7 +343,7 @@ async fn models(
                 json!({
                     "id": alias, "name": format!("{label} · {}", row.peer_name),
                     "object": "model", "owned_by": row.peer, "kind": m.kind,
-                    "tsunagi": { "name": m.id, "kind":m.kind, "badge": row.badge,"owned":mine,"online":online,
+                    "tsunagi": { "name": m.id, "kind":m.kind, "badge": row.badge,"owned":mine,"online":true,
                         "source": source, "status": m.test.status, "provider": provider,
                         "local": local, "host": row.peer_name, "endpoint": row.name }
                 })

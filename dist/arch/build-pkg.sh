@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Assemble an Arch Linux package from prebuilt Tsunagi binaries or a native WebUI runtime.
+# Assemble an Arch Linux package from prebuilt Tsunagi binaries.
 #
-# Usage: build-pkg.sh <agent> <arch> <version> <output> [tray] [webui-directory]
-# Without optional arguments build the agent. A tray or runtime produces its
-# own package; the dependency chain is runtime -> tray -> agent.
+# Usage: build-pkg.sh <agent> <arch> <version> <output> [tray]
+# The optional tray package depends on the matching agent.
 # Needs bsdtar (libarchive-tools), zstd and xz on the builder.
 set -euo pipefail
 
@@ -12,7 +11,6 @@ arch="$2"
 version="$3"
 output="$4"
 tray="${5:-}"
-runtime="${6:-}"
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(mktemp -d)"
@@ -30,19 +28,7 @@ metadata=(.PKGINFO)
 owner=(--uid 0 --gid 0 --uname root --gname root)
 compress=(zstd -c -19 -T0)
 release="${epoch}:${pkgver}-${pkgrel}"
-if [[ -n "$runtime" ]]; then
-    # The Git-backed legacy mirror accepts only its original four .zst assets.
-    # Publish the larger runtime through the full pacman repository and releases.
-    [[ "$output" == *.pkg.tar.xz ]] || { echo "Expected .pkg.tar.xz for Open WebUI" >&2; exit 1; }
-    compress=(xz -c -3 -T2)
-    pkgname=tsunagi-client-openwebui
-    pkgdesc="Local Open WebUI runtime for the Tsunagi tray"
-    relations="depend = tsunagi-gui=$release"$'\n'
-    test -x "$runtime/python/bin/python3.12"
-    test -f "$runtime/packages/open_webui/main.py"
-    install -d "$root/usr/lib/tsunagi/openwebui"
-    cp -a "$runtime/." "$root/usr/lib/tsunagi/openwebui/"
-elif [[ -n "$tray" ]]; then
+if [[ -n "$tray" ]]; then
     pkgname=tsunagi-gui
     pkgdesc="Desktop tray for the Tsunagi agent"
     relations="depend = tsunagi=$release"$'\n'

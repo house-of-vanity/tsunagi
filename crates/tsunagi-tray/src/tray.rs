@@ -13,6 +13,29 @@ use tray_icon::{TrayIcon, TrayIconBuilder};
 use crate::icon;
 use crate::watch::{self, Health};
 
+pub(crate) fn background(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+fn read_requests(pipe: impl std::io::Read, open_chat: impl Fn()) {
+    use std::io::{BufRead, BufReader, Read};
+    let mut pipe = BufReader::new(pipe);
+    loop {
+        let mut line = String::new();
+        if (&mut pipe).take(160).read_line(&mut line).is_err() || !line.ends_with('\n') {
+            break;
+        }
+        if line.trim_end() == "chat-open" {
+            open_chat();
+        }
+    }
+}
+
 /// The window process, when there is one.
 #[derive(Default)]
 struct Window {
@@ -36,7 +59,7 @@ impl Window {
             .map_err(|err| err.to_string())
             .and_then(|exe| {
                 let mut cmd = Command::new(exe);
-                crate::webui::background(&mut cmd);
+                background(&mut cmd);
                 cmd.arg(if chat.is_some() {
                     crate::TRAY_WINDOW_ARG
                 } else {
@@ -49,9 +72,7 @@ impl Window {
         match started {
             Ok(mut child) => {
                 if let (Some(pipe), Some(chat)) = (child.stdout.take(), chat) {
-                    std::thread::spawn(move || {
-                        crate::webui::read_requests(pipe, || chat.open(None))
-                    });
+                    std::thread::spawn(move || read_requests(pipe, || chat.open(None)));
                 }
                 *slot = Some(child);
             }
@@ -79,7 +100,7 @@ struct Built {
 
 fn build() -> Result<Built, String> {
     let open = MenuItem::new("Open tsunagi", true, None);
-    let chat = MenuItem::new("AI chat", true, None);
+    let chat = MenuItem::new("Airs", true, None);
     let quit = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
     menu.append(&chat).map_err(|err| err.to_string())?;

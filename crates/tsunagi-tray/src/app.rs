@@ -203,14 +203,19 @@ impl App {
             .with_title("About tsunagi")
             .with_app_id(crate::icon::APP_ID)
             .with_icon(crate::icon::window())
-            .with_inner_size([560.0, 520.0])
+            .with_inner_size([490.0, 350.0])
             .with_min_inner_size([380.0, 280.0]);
         let socket = agent.socket();
         let keep = ctx.show_viewport_immediate(
             egui::ViewportId::from_hash_of("about"),
             builder,
             |vctx, _class| {
-                about::show(vctx, Some(&socket), snapshot);
+                let airs = snapshot
+                    .profiles
+                    .as_ref()
+                    .and_then(|p| p.as_ref().ok())
+                    .and_then(|p| agent.ai.status(&p.active.to_string()));
+                about::show(vctx, Some(&socket), snapshot, airs);
                 !vctx.input(|i| i.viewport().close_requested())
             },
         );

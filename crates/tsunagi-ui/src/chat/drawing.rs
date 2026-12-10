@@ -1,4 +1,4 @@
-use eframe::egui::{self, Color32, Pos2, Stroke};
+use egui::{Color32, Pos2, Stroke};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -311,7 +311,7 @@ mod tests {
     #[test]
     fn copying_a_closed_block_keeps_it_closed_and_preserves_every_byte() {
         let ctx = egui::Context::default();
-        ctx.set_fonts(tsunagi_ui::app_fonts());
+        ctx.set_fonts(crate::app_fonts());
         let code = "  value = 5  \n\n";
         let frame = |events| {
             ctx.run(

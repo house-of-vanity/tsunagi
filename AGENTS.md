@@ -13,6 +13,10 @@ messages. What it does and does not do is in [docs/architecture.md](docs/archite
 There is no central server, no owner, no registration and no majority vote.
 Design accordingly: a majority is not a root of trust.
 
+## Airs
+
+Tsunagi provides connectivity between machines. Airs is the AI assistant built on that mesh. Name the assistant and its launch controls **Airs** on every platform. Its system instruction introduces it as Airs across provider and profile changes. A profile supplies conversation context and preferences while the assistant keeps its name and identity. Provider and model names identify the backend serving each turn. Share the conversation protocol, state and egui screen between desktop and Android.
+
 ## User experience
 
 User convenience is a core requirement. The CLI should feel logical and

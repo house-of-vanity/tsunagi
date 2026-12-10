@@ -16,18 +16,35 @@ pub(super) fn route(model: &str) -> Result<(EndpointId, [u8; 16], &str), String>
     Ok((peer, endpoint, name))
 }
 // Every provider, including a text-only adapter, can produce the same portable drawing.
-pub const DRAW_INSTRUCTIONS: &str = r##"You may draw inline when it helps. Emit a fenced block labelled tsunagi-draw containing one JSON object: {"width":400,"height":120,"alt":"description","shapes":[{"type":"line","points":[[12,40],[90,65]],"color":"#477aff"},{"type":"rect","x":20,"y":12,"w":48,"h":16,"fill":"#89baec"},{"type":"ellipse","x":40,"y":35,"w":18,"h":18,"fill":"#488c76"},{"type":"text","x":80,"y":15,"text":"label"}]}. Polygon and polyline accept points; a curve uses four cubic Bezier points. Coordinates are local. Use up to 256 shapes, static geometry and short readable labels. Preserve earlier drawings when reasoning about them."##;
+pub const AIRS_INSTRUCTIONS: &str = r##"You are Airs, the AI assistant built on the Tsunagi mesh. Introduce yourself as Airs when asked who you are. Keep the same name and identity with every profile and provider. Adapt your approach to the user's preferences and the conversation supplied by the active profile. Identify a serving model or provider separately if asked. You may draw inline when it helps. Emit a fenced block labelled tsunagi-draw containing one JSON object: {"width":400,"height":120,"alt":"description","shapes":[{"type":"line","points":[[12,40],[90,65]],"color":"#477aff"},{"type":"rect","x":20,"y":12,"w":48,"h":16,"fill":"#89baec"},{"type":"ellipse","x":40,"y":35,"w":18,"h":18,"fill":"#488c76"},{"type":"text","x":80,"y":15,"text":"label"}]}. Polygon and polyline accept points; a curve uses four cubic Bezier points. Coordinates are local. Use up to 256 shapes, static geometry and short readable labels. Preserve earlier drawings when reasoning about them."##;
 enum Delta {
     Text(String),
     Drawing,
 }
-async fn stream(mut reply: AiReply, tx: mpsc::Sender<Delta>) -> Result<(), String> {
-    if !(200..300).contains(&reply.status) {
-        return Err(format!("Provider HTTP {}", reply.status));
+enum Failure {
+    Unavailable,
+    Invalid(String),
+}
+impl From<String> for Failure {
+    fn from(s: String) -> Self {
+        Self::Invalid(s)
     }
+}
+impl From<&str> for Failure {
+    fn from(s: &str) -> Self {
+        Self::Invalid(s.into())
+    }
+}
+async fn stream(mut reply: AiReply, tx: mpsc::Sender<Delta>) -> Result<(), Failure> {
     let mut drawings = tools::DrawCalls::default();
     if !reply.content_type.starts_with("text/event-stream") {
-        let body = crate::gateway::collect(reply).await?;
+        let body = crate::gateway::collect(reply).await.map_err(|e| {
+            if e == "Provider response exceeds limit" {
+                Failure::Invalid(e)
+            } else {
+                Failure::Unavailable
+            }
+        })?;
         let v: Value = serde_json::from_slice(&body).map_err(|_| "Invalid provider response")?;
         let message = &v["choices"][0]["message"];
         drawings.append(message)?;
@@ -41,7 +58,7 @@ async fn stream(mut reply: AiReply, tx: mpsc::Sender<Delta>) -> Result<(), Strin
     let mut line = Vec::new();
     let mut finished = false;
     while let Some(chunk) = reply.body.recv().await {
-        for b in chunk? {
+        for b in chunk.map_err(|_| Failure::Unavailable)? {
             if b != b'\n' {
                 if line.len() >= tsunagi::config::AI_OBJECT_BYTES {
                     return Err("Provider event is too large".into());
@@ -66,7 +83,7 @@ async fn stream(mut reply: AiReply, tx: mpsc::Sender<Delta>) -> Result<(), Strin
                 }
                 let v: Value = serde_json::from_str(data).map_err(|_| "Invalid provider event")?;
                 if v.get("error").is_some() {
-                    return Err("Provider reported a stream error".into());
+                    return Err(Failure::Unavailable);
                 }
                 let drawing = drawings.drawing();
                 drawings.append(&v["choices"][0]["delta"])?;
@@ -97,7 +114,7 @@ async fn stream(mut reply: AiReply, tx: mpsc::Sender<Delta>) -> Result<(), Strin
         }
         Ok(())
     } else {
-        Err("Provider stream was interrupted".into())
+        Err(Failure::Unavailable)
     }
 }
 pub(super) async fn run(s: &Arc<Service>, p: EndpointId, sub: &Submission) -> Result<bool, String> {
@@ -114,42 +131,60 @@ pub(super) async fn run(s: &Arc<Service>, p: EndpointId, sub: &Submission) -> Re
     let known = doc["conversation"]["history"]["messages"]
         .get(mid)
         .is_some();
-    let run = &doc["run"];
-    if run.is_object() {
+    let resuming = known && doc["run"]["message"] == *mid;
+    if doc["run"].is_object() {
         chain(&doc)?;
-        {
-            let mut observed = s
-                .conversations
-                .observed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let mark = observed.entry((p, id)).or_insert((version, Instant::now()));
-            if mark.0 != version {
-                *mark = (version, Instant::now());
-            }
-            if mark.1.elapsed() < Duration::from_secs(90) {
+        if doc["run"]["waiting"] == true {
+            if !resuming {
                 return Ok(false);
             }
-            observed.remove(&(p, id));
-        }
-        let last = doc["conversation"]["history"]["currentId"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        if let Some(reply) = doc["conversation"]["history"]["messages"].get_mut(&last) {
-            reply["done"] = json!(true);
-            reply["error"] = json!({"content":"Previous response was interrupted"});
-        }
-        doc["run"] = Value::Null;
-        if known {
-            return Ok(save(s, p, id, version, Some(&doc)).await.is_ok());
+        } else {
+            let recent = {
+                let mut observed = s
+                    .conversations
+                    .observed
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let mark = observed.entry((p, id)).or_insert((version, Instant::now()));
+                if mark.0 != version {
+                    *mark = (version, Instant::now());
+                }
+                if mark.1.elapsed() < Duration::from_secs(90) {
+                    true
+                } else {
+                    observed.remove(&(p, id));
+                    false
+                }
+            };
+            if recent {
+                return Ok(false);
+            }
+            if !resuming {
+                let last = doc["conversation"]["history"]["currentId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                if let Some(reply) = doc["conversation"]["history"]["messages"].get_mut(&last) {
+                    reply["done"] = json!(true);
+                    reply["error"] = json!({"content":"Previous response was interrupted"});
+                }
+                doc["run"] = Value::Null;
+                return Ok(save(s, p, id, version, Some(&doc)).await.is_ok() && known);
+            }
         }
     } else if known {
         return Ok(true);
     }
-    let (peer, endpoint, model) = route(&sub.model)?;
-    let mut transcript = vec![json!({"role":"system","content":DRAW_INSTRUCTIONS})];
+    let (_, _, model) = route(&sub.model)?;
+    let scope = Scope {
+        profile: p,
+        network: None,
+    };
+    let mut transcript = vec![json!({"role":"system","content":AIRS_INSTRUCTIONS})];
     for m in chain(&doc)? {
+        if m["id"] == *mid {
+            break;
+        }
         if m["error"].is_null() && matches!(m["role"].as_str(), Some("assistant" | "user")) {
             let mut content = m["content"].as_str().unwrap_or_default().to_owned();
             if let Some(output) = m["output"].as_array() {
@@ -166,128 +201,251 @@ pub(super) async fn run(s: &Arc<Service>, p: EndpointId, sub: &Submission) -> Re
     }
     transcript.push(json!({"role":"user","content":sub.text}));
     let mut payload = json!({"model":model,"messages":transcript,"stream":true});
-    let tools = sub.provider == "http";
-    if tools {
-        payload["tools"] = json!([tools::draw_tool()]);
-    }
     if payload.to_string().len() > tsunagi::config::AI_REQUEST_LIMIT {
         return Err("Conversation exceeds the provider request limit".into());
     }
-    let aid = hex::encode(rand::random::<[u8; 16]>());
-    let c = &mut doc["conversation"];
-    let h = &mut c["history"];
-    let prev = h["currentId"].clone();
-    if let Some(parent) = prev.as_str() {
-        let children = &mut h["messages"][parent]["childrenIds"];
-        if let Some(children) = children.as_array_mut() {
-            children.push(json!(mid));
-        } else {
-            *children = json!([mid]);
-        }
-    }
-    h["messages"][mid] = json!({"id":mid,"role":"user","parentId":prev,"childrenIds":[aid],"content":sub.text,"timestamp":now()});
-    h["messages"][&aid] = json!({"id":aid,"role":"assistant","parentId":mid,"childrenIds":[],"content":"","timestamp":now(),"model":sub.model,"provider":sub.provider,"modelName":model,"done":false});
-    h["currentId"] = json!(aid);
-    c["models"] = json!([sub.model]);
-    doc["route"] = json!({"selected":sub.model,"active":sub.model});
-    doc["run"] = json!({"token":aid,"origin":s.agent.endpoint_id().to_string(),"message":mid});
-    let overhead = doc.to_string().len() + 512;
-    if overhead >= tsunagi::config::AI_OBJECT_BYTES {
-        return Err("Chat is full. Start a new conversation.".into());
-    }
-    let Ok(mut version) = save(s, p, id, version, Some(&doc)).await else {
+    let aid = if resuming {
+        doc["run"]["token"]
+            .as_str()
+            .ok_or("Missing response token")?
+            .to_owned()
+    } else {
+        hex::encode(rand::random::<[u8; 16]>())
+    };
+    if resuming && doc["run"]["retryAfter"].as_u64().is_some_and(|n| n > now()) {
         return Ok(false);
-    };
-    let scope = Scope {
-        profile: p,
-        network: None,
-    };
-    let (tx, mut rx) = mpsc::channel(tsunagi::config::AI_QUEUE);
-    let generate = async {
-        let invoke = |body: &Value| {
-            s.invoke_session(
-                scope,
-                peer,
-                AiCall::Chat {
-                    endpoint,
-                    json: body.to_string().into_bytes(),
-                },
-                true,
-                Some(id.id),
-            )
-        };
-        let mut reply = invoke(&payload).await?;
-        if tools && matches!(reply.status, 400 | 422) {
-            // Text-only HTTP adapters often reject the tools field at validation.
-            if let Some(fields) = payload.as_object_mut() {
-                fields.remove("tools");
+    }
+    let previous_network =
+        (doc["route"]["selected"] == sub.model).then(|| doc["route"]["network"].clone());
+    if !resuming {
+        let c = &mut doc["conversation"];
+        let h = &mut c["history"];
+        let prev = h["currentId"].clone();
+        if let Some(parent) = prev.as_str() {
+            let children = &mut h["messages"][parent]["childrenIds"];
+            if let Some(children) = children.as_array_mut() {
+                children.push(json!(mid));
+            } else {
+                *children = json!([mid]);
             }
-            reply = invoke(&payload).await?;
         }
-        stream(reply, tx).await
-    };
-    tokio::pin!(generate);
-    let mut result = None;
-    let mut buf = String::new();
-    let mut encoded = 0;
-    let mut published = 0;
-    let mut last = Instant::now();
-    let mut progress = Instant::now();
-    let mut tick = tokio::time::interval(Duration::from_millis(180));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        h["messages"][mid] = json!({"id":mid,"role":"user","parentId":prev,"childrenIds":[aid],"content":sub.text,"timestamp":now()});
+        h["messages"][&aid] = json!({"id":aid,"role":"assistant","parentId":mid,"childrenIds":[],"content":"","timestamp":now(),"model":sub.model,"provider":sub.provider,"modelName":model,"done":false});
+        h["currentId"] = json!(aid);
+        c["models"] = json!([sub.model]);
+        doc["route"] = json!({"selected":sub.model,"active":sub.model});
+        doc["run"] = json!({"token":aid,"origin":s.agent.endpoint_id().to_string(),"message":mid});
+        doc["route"]["network"] = sub
+            .network
+            .map_or_else(|| previous_network.unwrap_or(Value::Null), |n| json!(n));
+    }
+    // A turn keeps the same user and assistant IDs across all attempts. The CAS below
+    // also fences concurrent submitters and stop/delete before each upstream call.
+    let mut version = version;
     loop {
-        let mut activity_changed = false;
-        tokio::select! {
-            done = &mut generate, if result.is_none() => {
-                result = Some(done);
-                continue;
+        let catalog = choices(s, scope).await?;
+        let current = doc["route"]["active"]
+            .as_str()
+            .unwrap_or(&sub.model)
+            .to_owned();
+        let wanted_name = route(&current)?.2;
+        let allowed_network: Option<tsunagi::NetworkId> =
+            serde_json::from_value(doc["route"]["network"].clone()).unwrap_or_default();
+        let next = next_model(&catalog, &current, &sub.provider, allowed_network, |key| {
+            doc["run"]["failed"][key]
+                .as_u64()
+                .is_none_or(|until| until <= now())
+        });
+        let Some((key, choice, name)) = next else {
+            if doc["run"]["waiting"] != true {
+                doc["run"]["waiting"] = json!(true);
+                doc["run"]["drawing"] = json!(false);
+                doc["conversation"]["history"]["messages"][&aid]["content"] = json!("");
+                let _ = save(s, p, id, version, Some(&doc)).await;
             }
-            delta = rx.recv() => match delta {
-                Some(Delta::Drawing) => {
-                    doc["run"]["drawing"]=json!(true);
-                    activity_changed=true;
-                    progress=Instant::now();
+            return Ok(false);
+        };
+        let label = if name == "auto" {
+            choice.label.clone()
+        } else {
+            format!("{name} · {}", choice.label)
+        };
+        let display = format!("{label} · {}", choice.host);
+        let reply = &mut doc["conversation"]["history"]["messages"][&aid];
+        if key != current {
+            let old = reply["routeLabel"].as_str().unwrap_or(wanted_name);
+            let notice = if old == display {
+                format!("Модель заменена · {display} → {}…", &key[..8])
+            } else {
+                format!("Модель заменена · {old} → {display}")
+            };
+            reply["routeNotice"] = json!(notice);
+        }
+        reply["routeLabel"] = json!(display);
+        reply["content"] = json!("");
+        reply["model"] = json!(key);
+        reply["modelName"] = json!(name);
+        reply["provider"] = json!(choice.provider);
+        doc["route"] =
+            json!({"active":key,"selected":key,"network":allowed_network.or(choice.network)});
+        doc["conversation"]["models"] = json!([key]);
+        doc["run"]["waiting"] = json!(false);
+        doc["run"]["drawing"] = json!(false);
+        payload["model"] = json!(name);
+        if choice.provider == "http" {
+            payload["tools"] = json!([tools::draw_tool()]);
+        } else if let Some(o) = payload.as_object_mut() {
+            o.remove("tools");
+        }
+        if payload.to_string().len() > tsunagi::config::AI_REQUEST_LIMIT {
+            return Err("Conversation exceeds the provider request limit".into());
+        }
+        let overhead = doc.to_string().len() + 512;
+        if overhead >= tsunagi::config::AI_OBJECT_BYTES {
+            return Err("Chat is full. Start a new conversation.".into());
+        }
+        let Ok(next) = save(s, p, id, version, Some(&doc)).await else {
+            return Ok(false);
+        };
+        version = next;
+        let (peer, endpoint, _) = route(&key)?;
+        let tools = choice.provider == "http";
+        let mut changes = s.conversations.changes.subscribe();
+        let mut stamp = *changes.borrow_and_update();
+        let (tx, mut rx) = mpsc::channel(tsunagi::config::AI_QUEUE);
+        let generate = async {
+            let invoke = |body: &Value| {
+                s.invoke_session(
+                    Scope {
+                        network: choice.network,
+                        ..scope
+                    },
+                    peer,
+                    AiCall::Chat {
+                        endpoint,
+                        json: body.to_string().into_bytes(),
+                    },
+                    true,
+                    Some(id.id),
+                )
+            };
+            let mut reply = invoke(&payload).await.map_err(|_| Failure::Unavailable)?;
+            if tools && matches!(reply.status, 400 | 422) {
+                // Text-only HTTP adapters often reject the tools field at validation.
+                if let Some(fields) = payload.as_object_mut() {
+                    fields.remove("tools");
                 }
-                Some(Delta::Text(text)) => {
-                    progress = Instant::now();
-                    encoded += json!(text).to_string().len() - 2;
-                    if encoded + overhead > tsunagi::config::AI_OBJECT_BYTES {
-                        result = Some(Err("Answer reached the chat size limit".into()));
+                reply = invoke(&payload).await.map_err(|_| Failure::Unavailable)?;
+            }
+            if !(200..300).contains(&reply.status) {
+                let status = reply.status;
+                let error = format!("Provider HTTP {status}");
+                return Err(
+                    if matches!(status, 401 | 403 | 404 | 408 | 410 | 429 | 500..=599) {
+                        Failure::Unavailable
+                    } else {
+                        Failure::Invalid(error)
+                    },
+                );
+            }
+            stream(reply, tx).await
+        };
+        tokio::pin!(generate);
+        let mut result = None;
+        let mut buf = String::new();
+        let mut encoded = 0;
+        let mut published = 0;
+        let mut last = Instant::now();
+        let mut progress = Instant::now();
+        let mut tick = tokio::time::interval(Duration::from_millis(180));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            let mut activity_changed = false;
+            tokio::select! {
+                done = &mut generate, if result.is_none() => {
+                    result = Some(done);
+                    continue;
+                }
+                delta = rx.recv() => match delta {
+                    Some(Delta::Drawing) => {
+                        doc["run"]["drawing"]=json!(true);
+                        activity_changed=true;
+                        progress=Instant::now();
+                    }
+                    Some(Delta::Text(text)) => {
+                        progress = Instant::now();
+                        encoded += json!(text).to_string().len() - 2;
+                        if encoded + overhead > tsunagi::config::AI_OBJECT_BYTES {
+                            result = Some(Err("Answer reached the chat size limit".into()));
+                            break;
+                        }
+                        buf.push_str(&text);
+                        if published > 0 { continue; }
+                    }
+                    None => {
+                        if result.is_none() { result = Some((&mut generate).await); }
                         break;
                     }
-                    buf.push_str(&text);
-                    if published > 0 { continue; }
+                },
+                Ok(()) = changes.changed() => {
+                    let next=*changes.borrow_and_update();
+                    if next[1]!=stamp[1] && !choices(s,scope).await?.iter().any(|c|c.peer==peer && c.id==choice.id && c.models.iter().any(|m|m==name)) {
+                        result=Some(Err(Failure::Unavailable));
+                        break;
+                    }
+                    stamp=next;
                 }
-                None => {
-                    if result.is_none() { result = Some((&mut generate).await); }
-                    break;
+                _ = tick.tick() => {}
+            }
+            if progress.elapsed() >= Duration::from_secs(180) {
+                result = Some(Err(Failure::Unavailable));
+                break;
+            }
+            if activity_changed
+                || published != buf.len()
+                || last.elapsed() >= Duration::from_secs(10)
+            {
+                doc["conversation"]["history"]["messages"][&aid]["content"] = json!(&buf);
+                let Ok(v) = save(s, p, id, version, Some(&doc)).await else {
+                    return Ok(false);
+                };
+                version = v;
+                last = Instant::now();
+                published = buf.len();
+            }
+        }
+        let failure = result.and_then(Result::err);
+        if matches!(failure, Some(Failure::Unavailable)) {
+            // Cool down this route even if its metadata is healthy (e.g. quota).
+            let failed = &mut doc["run"]["failed"];
+            if let Some(map) = failed.as_object_mut() {
+                map.retain(|_, t| t.as_u64().is_some_and(|n| n > now()));
+                if map.len() >= 32 {
+                    doc["run"]["waiting"] = json!(true);
+                    doc["run"]["retryAfter"] = json!(now() + 15);
+                    let _ = save(s, p, id, version, Some(&doc)).await;
+                    return Ok(false);
                 }
-            },
-            _ = tick.tick() => {}
+            }
+            doc["run"]["failed"][&key] = json!(now() + 15);
+            continue;
         }
-        if progress.elapsed() >= Duration::from_secs(180) {
-            result = Some(Err("Provider timed out".into()));
-            break;
+        let reply = &mut doc["conversation"]["history"]["messages"][&aid];
+        reply["content"] = json!(buf);
+        reply["done"] = json!(true);
+        if let Some(err) = failure
+            .and_then(|f| match f {
+                Failure::Invalid(e) => Some(e),
+                _ => None,
+            })
+            .or_else(|| {
+                buf.is_empty()
+                    .then(|| "Model returned an empty answer".into())
+            })
+        {
+            reply["error"] = json!({"content":err.chars().take(256).collect::<String>()});
         }
-        if activity_changed || published != buf.len() || last.elapsed() >= Duration::from_secs(10) {
-            doc["conversation"]["history"]["messages"][&aid]["content"] = json!(&buf);
-            let Ok(v) = save(s, p, id, version, Some(&doc)).await else {
-                return Ok(false);
-            };
-            version = v;
-            last = Instant::now();
-            published = buf.len();
-        }
+        doc["run"] = Value::Null;
+        return Ok(save(s, p, id, version, Some(&doc)).await.is_ok());
     }
-    let reply = &mut doc["conversation"]["history"]["messages"][&aid];
-    reply["content"] = json!(&buf);
-    reply["done"] = json!(true);
-    if let Some(err) = result.and_then(Result::err).or_else(|| {
-        buf.is_empty()
-            .then(|| "Model returned an empty answer".into())
-    }) {
-        reply["error"] = json!({"content":err.chars().take(256).collect::<String>()});
-    }
-    doc["run"] = Value::Null;
-    Ok(save(s, p, id, version, Some(&doc)).await.is_ok())
 }

@@ -1,5 +1,5 @@
-use eframe::egui::{self, Color32, FontId, TextFormat};
 use egui::text::LayoutJob;
+use egui::{Color32, FontId, TextFormat};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Ink {

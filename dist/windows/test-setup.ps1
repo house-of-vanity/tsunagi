@@ -7,7 +7,7 @@ if ((Get-Service Tsunagi -ErrorAction SilentlyContinue) -or
 }
 $setup = (Resolve-Path $Installer).Path
 $destination = Join-Path $env:RUNNER_TEMP 'Tsunagi component test'
-function Check-Installation([string]$selection, [bool]$tray, [bool]$web) {
+function Check-Installation([string]$selection, [bool]$tray) {
     $argsList = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$destination`"")
     if ($selection) { $argsList += "/COMPONENTS=`"$selection`"" }
     $result = Start-Process $setup -ArgumentList $argsList -Wait -PassThru -WindowStyle Hidden
@@ -16,23 +16,17 @@ function Check-Installation([string]$selection, [bool]$tray, [bool]$web) {
         'tsng.exe' = $true
         'wintun.dll' = $true
         'tsunagi-tray.exe' = $tray
-        'openwebui/python/python.exe' = $web
-        'openwebui/packages/open_webui/main.py' = $web
     }
     foreach ($file in $files.Keys) {
         if ((Test-Path -LiteralPath (Join-Path $destination $file)) -ne $files[$file]) {
             throw "Unexpected installed file state: $selection / $file"
         }
     }
-    if ($web) {
-        python "$PSScriptRoot/../webui/test-runtime.py" "$destination/openwebui"
-        if ($LASTEXITCODE -ne 0) { throw 'Installed Open WebUI did not serve its frontend' }
-    }
 }
 try {
-    Check-Installation '' $true $true
-    Check-Installation 'agent,agent\tray' $true $false
-    Check-Installation 'agent' $false $false
+    Check-Installation '' $true
+    Check-Installation 'agent,agent\tray' $true
+    Check-Installation 'agent' $false
 } finally {
     $uninstaller = Join-Path $destination 'unins000.exe'
     if (Test-Path -LiteralPath $uninstaller) {

@@ -255,70 +255,33 @@ jobs:
             *.pkg.tar.zst
           if-no-files-found: error
 
-  webui:
-    name: Open WebUI (${{ matrix.platform }})
+  windows-installer:
+    name: Windows installer
     needs: build
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest, platform: linux }
-          - { os: windows-latest, platform: windows }
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v7
-        with:
-          version: "0.13.13"
-          enable-cache: false
-      - name: Stage and start the native runtime
-        shell: bash
-        run: |
-          set -euo pipefail
-          python=python3
-          [[ "${{ runner.os }}" != Windows ]] || python=python
-          "$python" dist/webui/build.py dist/pkg/openwebui
-          "$python" dist/webui/test-runtime.py dist/pkg/openwebui
-      - name: Package the Arch runtime
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libarchive-tools zstd
-          version="${GITHUB_REF_NAME#v}"
-          bash dist/arch/build-pkg.sh "" x86_64 "$version" \
-            "tsunagi-client-openwebui-${version//-/}-1-x86_64.pkg.tar.xz" "" dist/pkg/openwebui
       - name: Download the Windows binaries
-        if: runner.os == 'Windows'
         uses: actions/download-artifact@v3
         with:
           name: tsunagi-windows-x86_64
           path: base
-      - name: Package the portable runtime and component installer
-        if: runner.os == 'Windows'
+      - name: Build the Windows installer
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
           Expand-Archive -LiteralPath "base/tsunagi-windows-x86_64-$version.zip" -DestinationPath base/extracted
-          Push-Location dist/pkg
-          7z a -tzip -mx=3 "../../tsunagi-client-openwebui-windows-x86_64-$version.zip" openwebui
-          if ($LASTEXITCODE -ne 0) { throw "Cannot archive Open WebUI" }
-          Pop-Location
-          ./dist/windows/build-setup.ps1 $version base/extracted/tsunagi-windows-x86_64 dist/pkg/openwebui
+          ./dist/windows/build-setup.ps1 $version base/extracted/tsunagi-windows-x86_64
       - uses: actions/upload-artifact@v3
         with:
-          name: webui-${{ matrix.platform }}
-          path: |
-            tsunagi-client-openwebui-*.pkg.tar.xz
-            tsunagi-client-openwebui-*.zip
-            tsunagi-setup-*.exe
+          name: windows-installer
+          path: tsunagi-setup-*.exe
           if-no-files-found: error
 
   publish:
     name: Publish release
-    needs: [build, webui]
+    needs: [build, windows-installer]
     runs-on: ubuntu-latest
     steps:
       - name: Download every build artifact

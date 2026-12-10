@@ -88,21 +88,16 @@ async fn fixture_reply(
         .into_iter()
         .flatten()
         .filter_map(|tool| tool["function"]["name"].as_str());
-    let tool = if prompt.contains("tsunagi_probe") {
-        names.clone().find(|name| *name == "tsunagi_probe")
-    } else if prompt.contains("client tool fixture") {
-        names
-            .clone()
-            .find(|name| name.ends_with("check_local_service"))
-    } else {
-        None
-    };
+    let tool = prompt
+        .contains("client tool fixture")
+        .then(|| {
+            names
+                .clone()
+                .find(|name| name.ends_with("check_local_service"))
+        })
+        .flatten();
     let message = if let Some(name) = tool {
-        let arguments = if name == "tsunagi_probe" {
-            r#"{"value":"ok"}"#
-        } else {
-            "{}"
-        };
+        let arguments = "{}";
         json!({"role":"assistant","tool_calls":[{"id":"call_fixture","index":0,"type":"function","function":{"name":name,"arguments":arguments}}]})
     } else {
         json!({"role":"assistant","content":answer})
@@ -110,7 +105,25 @@ async fn fixture_reply(
     if body["stream"] != true {
         return axum::Json(json!({"choices":[{"message":message}]})).into_response();
     }
-    let paused = prompt.contains("stream fixture");
+    if answer == "replacement" && prompt.contains("stream fixture") {
+        assert!(
+            messages[0]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("You are Airs")
+        );
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|m| m["content"] == "stream fixture")
+                .count(),
+            1
+        );
+        assert!(messages.iter().all(|m| m["content"] != "private "));
+        assert_eq!(messages[1]["content"], "remember the blue notebook");
+        assert_eq!(messages[2]["content"], "primary");
+    }
+    let paused = prompt.contains("stream fixture") && answer != "replacement";
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<String, std::convert::Infallible>>(4);
     tokio::spawn(async move {
         let chunks = if paused {
@@ -791,77 +804,7 @@ async fn paired_owner_can_manage_and_query_an_unpublished_service() {
         },
     )
     .await;
-    if let Some(root) = std::env::var_os("TSUNAGI_TEST_WEBUI") {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        let backup = axum::Router::new()
-            .route(
-                "/v1/models",
-                axum::routing::get(|| async { axum::Json(json!({"data":[{"id":"backup"}]})) }),
-            )
-            .route(
-                "/v1/chat/completions",
-                axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
-                    let context = body["messages"].to_string();
-                    let text = if context.contains("private answer")
-                        && context.contains("rotate fixture")
-                    {
-                        "recovered"
-                    } else {
-                        "missing history"
-                    };
-                    axum::Json(json!({"choices":[{"message":{"role":"assistant","content":text}}]}))
-                }),
-            );
-        tokio::spawn(async move { axum::serve(listener, backup).await.unwrap() });
-        client
-            .scoped_command(
-                None,
-                Command::Save {
-                    id: None,
-                    name: "Backup".into(),
-                    codex: false,
-                    cli: Default::default(),
-                    selection: None,
-                    address,
-                    key: None,
-                },
-            )
-            .await
-            .unwrap();
-        use tokio::io::AsyncWriteExt;
-        let root = std::path::PathBuf::from(root);
-        let python = root.join(if cfg!(windows) {
-            "python/python.exe"
-        } else {
-            "python/bin/python3.12"
-        });
-        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../dist/webui/test_clients.py");
-        let mut child = tokio::process::Command::new(python)
-            .args(["-I", "-B"])
-            .arg(script)
-            .arg(&root)
-            .stdin(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let other = server
-            .scoped_command(None, Command::Workspace)
-            .await
-            .unwrap();
-        let info = json!([{"gateway":view.gateway,"profile":view.profile,"workspace_key":key,"fixture":view.mine[0].address},{"gateway":other.gateway,"profile":other.profile,"workspace_key":other.workspace_key}]);
-        let mut input = child.stdin.take().unwrap();
-        input.write_all(info.to_string().as_bytes()).await.unwrap();
-        drop(input);
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_secs(540), child.wait())
-                .await
-                .unwrap()
-                .unwrap()
-                .success()
-        );
-    }
+
     let edit = |c| Command::OnDevice {
         peer: host.to_string(),
         command: Box::new(c),
@@ -899,4 +842,339 @@ async fn paired_owner_can_manage_and_query_an_unpublished_service() {
     );
     a.agent.shutdown().await;
     b.agent.shutdown().await;
+}
+
+#[tokio::test]
+async fn metadata_probes_withdraw_and_restore_a_shared_endpoint_without_generation() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+    };
+    let discovery = SharedMemoryDiscovery::new();
+    let owner = TestAgent::spawn(&discovery).await.unwrap();
+    let peer = TestAgent::spawn(&discovery).await.unwrap();
+    let (name, secret) = network("catalog-health");
+    let n = owner.agent.join_network(&name, &secret).await.unwrap();
+    peer.agent.join_network(&name, &secret).await.unwrap();
+    let service = Service::open(
+        owner.agent.clone(),
+        owner.dir.path().join("providers.sqlite"),
+        "127.0.0.1:0".parse().unwrap(),
+    )
+    .await
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let up = Arc::new(AtomicBool::new(true));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let app = axum::Router::new()
+        .route(
+            "/v1/models",
+            axum::routing::get({
+                let up = up.clone();
+                let reads = reads.clone();
+                move || {
+                    let ready = up.load(SeqCst);
+                    reads.fetch_add(1, SeqCst);
+                    async move {
+                        (
+                            if ready {
+                                axum::http::StatusCode::OK
+                            } else {
+                                axum::http::StatusCode::SERVICE_UNAVAILABLE
+                            },
+                            axum::Json(json!({"data":[{"id":"shared"}]})),
+                        )
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            axum::routing::post({
+                let calls = calls.clone();
+                move || {
+                    calls.fetch_add(1, SeqCst);
+                    async { axum::Json(json!({"choices":[{"message":{"content":"ok"}}]})) }
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let row = service
+        .command(
+            n,
+            Command::Save {
+                id: None,
+                name: "Observed".into(),
+                codex: false,
+                cli: Default::default(),
+                selection: None,
+                address,
+                key: None,
+            },
+        )
+        .await
+        .unwrap()
+        .mine
+        .remove(0);
+    service
+        .command(
+            n,
+            Command::Publish {
+                id: row.id.clone(),
+                enabled: true,
+            },
+        )
+        .await
+        .unwrap();
+    let visible = |expected| {
+        let agent = &peer.agent;
+        let row = &row;
+        async move {
+            let peers = agent.network_status(n).await.ok()?.peers;
+            peers
+                .iter()
+                .find(|p| {
+                    p.endpoint_id.to_string() == row.peer
+                        && p.ai_endpoints.iter().any(|e| hex::encode(e.id) == row.id) == expected
+                })
+                .map(|_| ())
+        }
+    };
+    wait_until("first owner metadata probe", || async {
+        (reads.load(SeqCst) > 0).then_some(())
+    })
+    .await;
+    wait_until("available in peer announcement", || visible(true)).await;
+    up.store(false, SeqCst);
+    wait_until("unavailable endpoint withdrawn from connected peer", || {
+        visible(false)
+    })
+    .await;
+    up.store(true, SeqCst);
+    wait_until("recovered endpoint reappears", || visible(true)).await;
+    assert_eq!(calls.load(SeqCst), 0);
+    service
+        .command(
+            n,
+            Command::Test {
+                peer: row.peer,
+                endpoint: row.id,
+                model: "shared".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(calls.load(SeqCst), 1);
+    peer.agent.shutdown().await;
+    owner.agent.shutdown().await;
+}
+
+#[tokio::test]
+async fn native_chat_replaces_a_departed_peer_without_duplicating_a_partial_turn() {
+    let discovery = SharedMemoryDiscovery::new();
+    let client = TestAgent::spawn(&discovery).await.unwrap();
+    let primary = TestAgent::spawn(&discovery).await.unwrap();
+    let backup = TestAgent::spawn(&discovery).await.unwrap();
+    let (name, secret) = network("native-failover");
+    let n = client.agent.join_network(&name, &secret).await.unwrap();
+    primary.agent.join_network(&name, &secret).await.unwrap();
+    backup.agent.join_network(&name, &secret).await.unwrap();
+    let client_service = Service::open(
+        client.agent.clone(),
+        client.dir.path().join("providers.sqlite"),
+        "127.0.0.1:0".parse().unwrap(),
+    )
+    .await
+    .unwrap();
+    let _primary_service = publish_fixture(&primary, n, "primary").await;
+    let _backup_service = publish_fixture(&backup, n, "replacement").await;
+    let view = wait_until("two shared endpoints", || async {
+        let v = client_service
+            .scoped_command(None, Command::Workspace)
+            .await
+            .ok()?;
+        (v.rows.len() == 2).then_some(v)
+    })
+    .await;
+    let http = tsunagi_ai::http_client()
+        .unwrap()
+        .no_proxy()
+        .build()
+        .unwrap();
+    let api = |body: Value| {
+        http.post(format!("{}/native", view.gateway))
+            .bearer_auth(view.workspace_key.as_ref().unwrap())
+            .json(&body)
+    };
+    let primary_row = view
+        .rows
+        .iter()
+        .find(|r| r.peer == primary.agent.endpoint_id().to_string())
+        .unwrap();
+    let route = format!("{}/{}/shared", primary_row.peer, primary_row.id);
+    let chat = json!({"home":view.device,"id":"03".repeat(16)});
+    let page = json!({"action":"page","chat":chat});
+    wait_until("both public model catalogs are confirmed", || async {
+        let v: Value = api(json!({"action":"catalog"}))
+            .send()
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        (v.as_array()?.len() == 2).then_some(())
+    })
+    .await;
+    api(json!({"action":"send","chat":chat,"message":"05".repeat(16),"text":"remember the blue notebook","model":route,"network":n,"provider":"http"})).send().await.unwrap().error_for_status().unwrap();
+    wait_until("first turn is committed", || async {
+        let p: Value = api(page.clone()).send().await.ok()?.json().await.ok()?;
+        (p["busy"] == false && p["messages"][1]["content"] == "primary").then_some(())
+    })
+    .await;
+    let send = json!({"action":"send","chat":chat,"message":"04".repeat(16),"text":"stream fixture","model":route,"network":n,"provider":"http"});
+    api(send.clone())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    wait_until("primary partial answer", || async {
+        let p: Value = api(page.clone()).send().await.ok()?.json().await.ok()?;
+        (p["messages"][3]["content"] == "private ").then_some(())
+    })
+    .await;
+    primary.agent.shutdown().await;
+    let p = wait_until("replacement completes same turn", || async {
+        let p: Value = api(page.clone()).send().await.ok()?.json().await.ok()?;
+        (p["messages"][3]["content"] == "replacement" && p["busy"] == false).then_some(p)
+    })
+    .await;
+    assert_eq!(p["total"], 4);
+    assert_eq!(p["messages"][2]["id"], send["message"]);
+    assert!(p["messages"][3]["notice"].as_str().unwrap().contains("→"));
+    assert!(
+        p["model"]
+            .as_str()
+            .unwrap()
+            .starts_with(&backup.agent.endpoint_id().to_string())
+    );
+    api(send).send().await.unwrap().error_for_status().unwrap();
+    client.agent.shutdown().await;
+    backup.agent.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_private_turn_waits_for_an_owned_endpoint_and_can_be_stopped() {
+    let discovery = SharedMemoryDiscovery::new();
+    let client = TestAgent::spawn(&discovery).await.unwrap();
+    let other = TestAgent::spawn(&discovery).await.unwrap();
+    let (name, secret) = network("waiting-private-chat");
+    let n = client.agent.join_network(&name, &secret).await.unwrap();
+    other.agent.join_network(&name, &secret).await.unwrap();
+    let shared = publish_fixture(&other, n, "private fallback").await;
+    let service = Service::open(
+        client.agent.clone(),
+        client.dir.path().join("providers.sqlite"),
+        "127.0.0.1:0".parse().unwrap(),
+    )
+    .await
+    .unwrap();
+    let view = service
+        .scoped_command(None, Command::Workspace)
+        .await
+        .unwrap();
+    let http = tsunagi_ai::http_client()
+        .unwrap()
+        .no_proxy()
+        .build()
+        .unwrap();
+    let api = |body: Value| {
+        http.post(format!("{}/native", view.gateway))
+            .bearer_auth(view.workspace_key.as_ref().unwrap())
+            .json(&body)
+    };
+    wait_until("another identity is offering a shared model", || async {
+        let rows: Value = api(json!({"action":"catalog"}))
+            .send()
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        (rows.as_array()?.len() == 1).then_some(())
+    })
+    .await;
+    let unavailable = format!("{}/{}/shared", view.device, "18".repeat(16));
+    let chat = json!({"home":view.device,"id":"11".repeat(16)});
+    let page = json!({"action":"page","chat":chat});
+    let send = |id: &str| json!({"action":"send","chat":chat,"message":id.repeat(16),"model":unavailable,"provider":"http","text":"private history"});
+    api(send("12"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let token = wait_until(
+        "private turn waits instead of using a shared model",
+        || async {
+            let p: Value = api(page.clone()).send().await.ok()?.json().await.ok()?;
+            (p["waiting"] == true).then(|| p["token"].clone())
+        },
+    )
+    .await;
+    api(json!({"action":"stop","chat":chat,"token":token}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let second = send("13");
+    api(second.clone())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    wait_until("second private turn is queued", || async {
+        let p: Value = api(page.clone()).send().await.ok()?.json().await.ok()?;
+        (p["waiting"] == true && p["total"] == 4).then_some(())
+    })
+    .await;
+    // Register the fixture's HTTP server as an explicitly profile-owned endpoint.
+    let address = shared
+        .command(n, Command::List)
+        .await
+        .unwrap()
+        .mine
+        .remove(0)
+        .address
+        .unwrap();
+    service
+        .scoped_command(
+            None,
+            Command::Save {
+                id: None,
+                name: "owned".into(),
+                codex: false,
+                cli: Default::default(),
+                selection: None,
+                address,
+                key: None,
+            },
+        )
+        .await
+        .unwrap();
+    let done = wait_until("the pending request resumes", || async {
+        let p: Value = api(page.clone()).send().await.ok()?.json().await.ok()?;
+        (p["busy"] == false && p["messages"][3]["content"] == "private fallback").then_some(p)
+    })
+    .await;
+    assert_eq!(done["total"], 4);
+    assert_eq!(done["messages"][1]["content"], "");
+    assert_eq!(done["messages"][2]["id"], second["message"]);
+    assert!(done["model"].as_str().unwrap().starts_with(&view.device));
+    other.agent.shutdown().await;
+    client.agent.shutdown().await;
 }

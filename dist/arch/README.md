@@ -46,10 +46,7 @@ systemd-resolved for the overlay zones through the polkit rule.
 
 The x86_64 desktop packages form a dependency chain. `tsunagi-gui` installs
 the tray and depends on the matching `tsunagi` agent, GTK and the desktop
-libraries. `tsunagi-client-openwebui` depends on that tray and supplies Python
-and Open WebUI in `/usr/lib/tsunagi/openwebui`. When installing downloaded
-files offline, pass the matching agent, tray and WebUI package files together
-to one `pacman -U` transaction.
+libraries. Install the matching agent and tray files together with pacman -U.
 
 ## Removal
 
@@ -62,7 +59,7 @@ left in place; remove them by hand if you want them gone.
 
 ## Automatic package repository
 
-The signed `hexor-pacman` repository carries all three packages. Import its
+The signed `hexor-pacman` repository carries both packages. Import its
 release key and locally trust its fingerprint:
 
 ```sh
@@ -80,13 +77,10 @@ Server = https://repo.hexor.cy/repos/hexor-pacman/os/$arch
 ```
 
 Install with `sudo pacman -Syu tsunagi`, `sudo pacman -Syu tsunagi-gui` for
-the x86_64 tray, or `sudo pacman -Syu tsunagi-client-openwebui` for the full
-desktop. Subsequent versions arrive through `pacman -Syu`.
+the x86_64 desktop and native chat. Subsequent versions arrive through `pacman -Syu`.
 Prerelease tags are included. ARM packages are provided for `aarch64` and `armv7h`.
 
 The existing `btwiusearch.net` mirror continues to serve the agent and tray.
-The larger WebUI package is also downloadable from GitHub Releases as
-`.pkg.tar.xz`.
 
 To publish to the legacy mirror, maintainers must set the `ARCH_REPO_TOKEN` Actions secret to a fine-grained token
 with **Contents: Read and write** permission on `house-of-vanity/arch_repo` only.

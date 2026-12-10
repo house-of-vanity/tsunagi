@@ -166,6 +166,7 @@ pub struct Service {
     pub(crate) conversations: crate::conversation::Runtime,
     pub(crate) agent: Agent,
     pub(crate) registry: Arc<Registry>,
+    pub(crate) availability: crate::availability::Monitor,
     owner_keys: Mutex<BTreeMap<EndpointId, String>>,
     owner_address: SocketAddr,
     pub(crate) edits: tokio::sync::Mutex<Option<EndpointId>>,
@@ -210,6 +211,7 @@ impl Service {
             registry,
             address,
             owner_address,
+            availability: Default::default(),
             owner_keys: Default::default(),
             edits: Default::default(),
             broker: Default::default(),
@@ -219,6 +221,7 @@ impl Service {
         this.agent
             .set_ai_host(Arc::new(crate::owner::Host(Arc::downgrade(&this))))?;
         crate::conversation::start(&this);
+        crate::availability::start(&this);
         let owner_router = gateway::owner_router(Arc::downgrade(&this));
         let mut private_stop = this.shutdown.subscribe();
         tokio::spawn(async move {
@@ -269,6 +272,15 @@ impl Service {
         format!("http://{addr}/n/{n}")
     }
     pub(crate) async fn snapshot(&self, scope: Scope) -> Result<Snapshot, String> {
+        let mut snapshot = self.inventory(scope).await?;
+        for row in snapshot.mine.iter_mut().chain(&mut snapshot.rows) {
+            if let Some(models) = self.availability.models(scope.profile, &row.peer, &row.id) {
+                row.online &= !models.is_empty();
+            }
+        }
+        Ok(snapshot)
+    }
+    pub(crate) async fn inventory(&self, scope: Scope) -> Result<Snapshot, String> {
         let Scope {
             profile,
             network: n,

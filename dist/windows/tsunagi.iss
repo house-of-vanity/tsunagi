@@ -8,7 +8,7 @@
 ;
 ; Built in CI (see .github/workflows/release.yml); locally:
 ;   ISCC.exe /DAppVersion=0.1.0 /DSourceDir=<dir with tsng.exe and tsunagi-tray.exe>
-;            /DWebUIDir=<portable runtime directory> /DWintunDir=<wintun\bin\amd64> /O<output dir> dist\windows\tsunagi.iss
+;            /DWintunDir=<wintun\bin\amd64> /O<output dir> dist\windows\tsunagi.iss
 ; Silent install: tsunagi-setup-<version>-x86_64.exe /VERYSILENT /SUPPRESSMSGBOXES
 ; Pick tasks with /TASKS="!autostart,addtopath,firewall".
 
@@ -20,10 +20,6 @@
 #endif
 #ifndef WintunDir
   #error WintunDir must point at the directory holding wintun.dll
-#endif
-
-#ifndef WebUIDir
-  #error WebUIDir must point at the prepared Open WebUI component
 #endif
 
 #define ServiceName "Tsunagi"
@@ -52,14 +48,13 @@ UninstallDisplayName=Tsunagi
 CloseApplications=no
 
 [Types]
-Name: "full"; Description: "Agent, tray and Open WebUI"
+Name: "full"; Description: "Agent and desktop chat"
 Name: "minimal"; Description: "Agent only"
 Name: "custom"; Description: "Custom installation"; Flags: iscustom
 
 [Components]
 Name: "agent"; Description: "Tsunagi agent and CLI"; Types: full minimal custom; Flags: fixed checkablealone
-Name: "agent\tray"; Description: "Desktop tray"; Types: full; Flags: checkablealone
-Name: "agent\tray\webui"; Description: "Open WebUI (includes Python)"; Types: full
+Name: "agent\tray"; Description: "Desktop tray and chat"; Types: full; Flags: checkablealone
 
 [Tasks]
 Name: "autostart"; Components: agent\tray; Description: "Start the tray icon when I sign in"; GroupDescription: "Tsunagi:"
@@ -75,7 +70,6 @@ Source: "{#SourceDir}\tsunagi-tray.exe"; Components: agent\tray; DestDir: "{app}
 Source: "{#WintunDir}\wintun.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#WintunDir}\..\..\LICENSE.txt"; DestDir: "{app}\licenses"; DestName: "wintun-LICENSE.txt"; Flags: ignoreversion
 
-Source: "{#WebUIDir}\*"; DestDir: "{app}\openwebui"; Components: agent\tray\webui; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
 ; The runtime contains only package-managed files. Per-user chats live elsewhere.

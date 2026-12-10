@@ -1,5 +1,6 @@
 //! Shared presentation for the egui clients.
 pub mod about;
+pub mod chat;
 pub mod client;
 pub mod devices;
 mod exit;

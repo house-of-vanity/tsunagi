@@ -1,5 +1,6 @@
 [package]
 name = "tsunagi-ui"
+build = "build.rs"
 version = "1.0.17"
 description = "Shared egui widgets for the tray and Android clients."
 edition.workspace = true
@@ -9,6 +10,14 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+tsunagi-ai = { path = "../tsunagi-ai" }
+serde.workspace = true
+serde_json = "1"
+tokio.workspace = true
+hex.workspace = true
+rand = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 postcard.workspace = true
 rusqlite = { version = "0.40", features = ["bundled", "functions"] }
 tempfile.workspace = true

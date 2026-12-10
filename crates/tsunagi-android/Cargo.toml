@@ -16,6 +16,7 @@ name = "vpn_source_probe"
 crate-type = ["cdylib"]
 
 [dependencies]
+tsunagi-ai = { path = "../tsunagi-ai" }
 tsunagi-runtime = { path = "../tsunagi-runtime", version = "1.0.17" }
 tsunagi-ui = { path = "../tsunagi-ui" }
 tsunagi-core = { path = "../tsunagi-core" }

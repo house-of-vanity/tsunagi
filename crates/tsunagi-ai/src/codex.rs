@@ -44,6 +44,28 @@ fn worker_request(
         .bearer_auth(key))
 }
 
+pub(super) async fn ready(endpoint: &Endpoint) -> Result<(), String> {
+    let reply = worker_request(endpoint, reqwest::Method::GET, "ready")?
+        .send()
+        .await
+        .map_err(|e| {
+            if e.is_connect() {
+                "CLI worker refused connection"
+            } else {
+                "CLI worker unavailable"
+            }
+        })?;
+    if reply.status().is_success() {
+        return Ok(());
+    }
+    if reply.status() == StatusCode::NOT_FOUND
+        && status(endpoint).await == Some(CliStatus::SignedIn)
+    {
+        return Ok(());
+    }
+    Err("CLI login unavailable".into())
+}
+
 pub(super) async fn status(endpoint: &Endpoint) -> Option<CliStatus> {
     let response = worker_request(endpoint, reqwest::Method::GET, "status")
         .ok()?
@@ -123,6 +145,7 @@ struct Worker {
     kind: codex_cli::CliKind,
     command: PathBuf,
     key: String,
+    login: std::sync::Arc<tokio::sync::Mutex<Option<(std::time::Instant, CliStatus)>>>,
     slots: std::sync::Arc<tokio::sync::Semaphore>,
     sessions: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, NativeSession>>>,
 }
@@ -175,6 +198,7 @@ pub async fn cli_worker(command: PathBuf, kind: codex_cli::CliKind) -> Result<()
     )
     .map_err(|e| e.to_string())?;
     let router = Router::new()
+        .route("/ready", get(ready_worker))
         .route("/status", get(check))
         .route("/chat", post(run))
         .layer(DefaultBodyLimit::max(tsunagi::config::AI_REQUEST_LIMIT))
@@ -182,6 +206,7 @@ pub async fn cli_worker(command: PathBuf, kind: codex_cli::CliKind) -> Result<()
             kind,
             command,
             key,
+            login: Default::default(),
             slots: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
             sessions: Default::default(),
         });
@@ -200,6 +225,25 @@ fn authorized(w: &Worker, headers: &HeaderMap) -> bool {
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
         == Some(w.key.as_str())
+}
+async fn ready_worker(State(w): State<Worker>, headers: HeaderMap) -> StatusCode {
+    if !authorized(&w, &headers) {
+        return StatusCode::UNAUTHORIZED;
+    }
+    let mut cached = w.login.lock().await;
+    let status = match *cached {
+        Some((at, status)) if at.elapsed() < Duration::from_secs(30) => status,
+        _ => {
+            let status = codex_cli::login(&w.command, w.kind).await;
+            *cached = Some((std::time::Instant::now(), status));
+            status
+        }
+    };
+    if status == CliStatus::SignedIn {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
 }
 async fn check(State(w): State<Worker>, headers: HeaderMap) -> Response {
     if !authorized(&w, &headers) {

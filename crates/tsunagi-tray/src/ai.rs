@@ -1,5 +1,4 @@
 //! Native network AI controls. Every blocking operation is dispatched off the UI thread.
-use crate::webui::{self, Status};
 use eframe::egui;
 use std::{
     collections::BTreeMap,
@@ -43,11 +42,6 @@ struct Network {
     busy: bool,
     refresh: Option<Instant>,
     error: Option<String>,
-    webui: Status,
-    starting: Option<Instant>,
-    stopping: bool,
-    status_checked: Option<Instant>,
-    launch_error: Option<String>,
     testing: Option<(String, String, String)>,
 }
 #[derive(Clone)]
@@ -149,118 +143,28 @@ impl AiUi {
             self.request(ctx, id, Command::List, None);
         }
     }
-    pub(crate) fn profile_card(&self, ui: &mut egui::Ui, id: &str, owner: &str) {
-        if ui
-            .button(format!(
-                "{} AI chat",
-                egui_phosphor::regular::CHAT_CIRCLE_TEXT
-            ))
-            .clicked()
-            && let Err(e) = crate::tray::open_chat()
-        {
-            ui.colored_label(ui.visuals().error_fg_color, e);
+    pub(crate) fn status(&self, profile: &str) -> Option<tsunagi_ui::about::AirsStatus> {
+        let nets = self.nets.lock().ok()?;
+        let state = nets.get(&format!("profile.{profile}"))?;
+        if state.error.is_some() {
+            return None;
         }
+        state.view.as_deref().map(Into::into)
+    }
+    pub(crate) fn profile_card(&self, ui: &mut egui::Ui, id: &str) {
         let mut nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
         let state = nets.entry(id.into()).or_default();
-        if webui::SUPPORTED
-            && state
-                .status_checked
-                .is_none_or(|t| t.elapsed() >= Duration::from_millis(250))
+        if ui
+            .link("AI endpoints")
+            .on_hover_text("Manage this profile’s providers and network sharing")
+            .clicked()
         {
-            state.status_checked = Some(Instant::now());
-            let observed = if state.stopping {
-                Status::Stopping
-            } else {
-                webui::status(owner, id)
-            };
-            state.webui = match (observed, state.starting) {
-                (Status::Idle | Status::Failed(_), Some(t))
-                    if t.elapsed() < Duration::from_secs(2) =>
-                {
-                    Status::Starting
-                }
-                (Status::Idle, Some(_)) => {
-                    state.launch_error = Some("Open WebUI stopped during startup".into());
-                    Status::Failed("Open WebUI stopped during startup".into())
-                }
-                (Status::Idle, None) if state.launch_error.is_some() => {
-                    Status::Failed(state.launch_error.clone().unwrap_or_default())
-                }
-                (status, _) => status,
-            };
-            if !matches!(
-                state.webui,
-                Status::Starting | Status::PreparingRuntime | Status::Restarting
-            ) {
-                state.starting = None;
-            }
-        }
-        let counts = state.view.as_ref().map(|view| {
-            (
-                view.mine.len(),
-                view.mine.iter().map(|r| r.models.len()).sum(),
-            )
-        });
-        let (browse, action) = launch::row(ui, &state.webui, counts);
-        if browse {
             state.manage = true;
             state.open = true;
             state.filter = None;
-            if state.error.is_some() {
-                state.refresh = None;
-                state.error = None;
-            }
-        }
-        if let Some(action) = action {
-            state.launch_error = None;
-            let result = match action {
-                launch::Action::Start => webui::start(owner, id),
-                launch::Action::Restart => webui::restart(owner, id),
-                launch::Action::Stop => {
-                    state.stopping = true;
-                    let (owner, id) = (owner.to_owned(), id.to_owned());
-                    let nets = Arc::clone(&self.nets);
-                    let ctx = ui.ctx().clone();
-                    self.runtime.spawn(async move {
-                        let result = webui::stop(&owner, &id).await;
-                        let mut nets = nets.lock().unwrap_or_else(|e| e.into_inner());
-                        let state = nets.entry(id).or_default();
-                        state.stopping = false;
-                        state.status_checked = None;
-                        state.launch_error = result.err();
-                        ctx.request_repaint();
-                    });
-                    Ok(())
-                }
-            };
-            match result {
-                Ok(()) => {
-                    state.starting = (action != launch::Action::Stop).then(Instant::now);
-                    state.webui = match action {
-                        launch::Action::Start => Status::Starting,
-                        launch::Action::Restart => Status::Restarting,
-                        launch::Action::Stop => Status::Stopping,
-                    }
-                }
-                Err(e) => {
-                    state.launch_error = Some(e.clone());
-                    state.webui = Status::Failed(e);
-                }
-            }
-        }
-        if let Some(e) = state.launch_error.as_ref().or(match &state.webui {
-            Status::Failed(e) => Some(e),
-            _ => None,
-        }) {
-            ui.colored_label(ui.visuals().error_fg_color, e);
         }
         self.refresh_catalog(ui.ctx(), id, state);
-        ui.ctx()
-            .request_repaint_after(Duration::from_millis(if state.starting.is_some() {
-                250
-            } else {
-                2000
-            }));
+        ui.ctx().request_repaint_after(Duration::from_secs(2));
     }
     pub(crate) fn windows(&self, ctx: &egui::Context) {
         let ids = self
@@ -362,7 +266,6 @@ impl AiUi {
 mod catalog;
 mod codex_picker;
 mod codex_search;
-mod launch;
 pub(crate) async fn request(
     id: &str,
     mut cmd: Command,
@@ -418,7 +321,7 @@ async fn launch_worker(
 ) -> Result<(String, String), String> {
     let tray = std::env::current_exe().map_err(|e| format!("Cannot locate Tsunagi tray: {e}"))?;
     let mut command = std::process::Command::new(tray);
-    webui::background(&mut command);
+    crate::tray::background(&mut command);
     command
         .arg(match kind {
             CliKind::Codex => "--codex-worker",

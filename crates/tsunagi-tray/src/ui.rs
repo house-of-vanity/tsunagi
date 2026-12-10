@@ -55,6 +55,13 @@ pub(crate) fn draw(
                 ui.selectable_value(&mut state.unit, Unit::Packets, "pkts");
             });
         });
+        ui.horizontal(|ui| {
+            if tsunagi_ui::widgets::airs_button(ui).clicked()
+                && let Err(error) = crate::tray::open_chat()
+            {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+        });
         ui.add_space(4.0);
     });
 
@@ -86,11 +93,9 @@ pub(crate) fn draw(
                 }
             });
             if let Some(Ok(profiles)) = &snapshot.profiles {
-                agent.ai.profile_card(
-                    ui,
-                    &format!("profile.{}", profiles.active),
-                    &report.endpoint_id,
-                );
+                agent
+                    .ai
+                    .profile_card(ui, &format!("profile.{}", profiles.active));
             }
             ui.separator();
             egui::ScrollArea::vertical()

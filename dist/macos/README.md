@@ -39,10 +39,6 @@ brew install tsunagi
 sudo brew services start tsunagi   # the agent, as a root daemon at boot
 ```
 
-Open WebUI is available on Windows and Linux. A Mac can host an AI endpoint
-for those clients. To remove an earlier WebUI installation, run
-`brew uninstall --cask tsunagi-client-openwebui`.
-
 The tray cask starts the agent service for you. The agent runs as root, and its control
 socket is open to the `admin` group, so the CLI and the tray work without
 `sudo` for an administrator.
