@@ -1,6 +1,6 @@
 [package]
 name = "tsunagi-android"
-version = "1.0.17"
+version = "1.0.18"
 description = "Android VPN client and egui views for tsunagi."
 edition.workspace = true
 rust-version.workspace = true
@@ -17,7 +17,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 tsunagi-ai = { path = "../tsunagi-ai" }
-tsunagi-runtime = { path = "../tsunagi-runtime", version = "1.0.17" }
+tsunagi-runtime = { path = "../tsunagi-runtime", version = "1.0.18" }
 tsunagi-ui = { path = "../tsunagi-ui" }
 tsunagi-core = { path = "../tsunagi-core" }
 tsunagi-wg-quic = { path = "../tsunagi-wg-quic" }
