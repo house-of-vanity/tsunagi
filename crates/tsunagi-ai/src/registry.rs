@@ -31,7 +31,7 @@ type Entries = BTreeMap<String, Endpoint>;
 
 /// Local configuration and the provider implementation shared by all networks of one agent.
 pub struct Registry {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     entries: RwLock<Entries>,
     writer: std::sync::Mutex<()>,
     pub(crate) http: reqwest::Client,
@@ -52,6 +52,7 @@ impl Registry {
         tokio::task::spawn_blocking(move || {
             let db = Connection::open(&path).map_err(db_err)?;
             tsunagi::storage::restrict_path_permissions(&path).map_err(|e| e.to_string())?;
+            db.execute_batch("CREATE TABLE IF NOT EXISTS chat_outbox(profile TEXT NOT NULL, message TEXT NOT NULL, body TEXT NOT NULL, error TEXT, PRIMARY KEY(profile,message))").map_err(db_err)?;
             db.execute_batch("CREATE TABLE IF NOT EXISTS providers(id INTEGER PRIMARY KEY CHECK(id=1), entries TEXT NOT NULL)").map_err(db_err)?;
             let raw: Option<String> = db
                 .query_row("SELECT entries FROM providers WHERE id=1", [], |row| row.get(0))

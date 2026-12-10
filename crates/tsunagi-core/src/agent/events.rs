@@ -18,6 +18,13 @@ use crate::proto::handshake::Role;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum Event {
+    /// A signed profile object was committed or received. Contains no private content.
+    AiObjectChanged {
+        /// Kind of object clients should refresh.
+        kind: crate::ai::ObjectKind,
+    },
+    /// An authenticated peer changed its advertised AI endpoints.
+    AiCatalogChanged,
     /// A network was activated locally.
     NetworkActivated {
         /// The network.

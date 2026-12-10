@@ -6,13 +6,16 @@ use tsunagi_ai::codex_cli::CliKind;
 pub(super) fn show(ui: &mut egui::Ui, state: &mut Network, network: bool) -> Option<Command> {
     let mut command = None;
     ui.horizontal(|ui| {
-        if network {
-            ui.selectable_value(&mut state.manage, true, "My endpoints");
-            ui.selectable_value(&mut state.manage, false, "Shared on this network");
-        } else {
-            state.manage = true;
-            ui.heading("My endpoints");
-        }
+        ui.selectable_value(&mut state.manage, true, "My endpoints");
+        ui.selectable_value(
+            &mut state.manage,
+            false,
+            if network {
+                "Shared on this network"
+            } else {
+                "Shared with me"
+            },
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if state.manage && ui.button(format!("{} Add endpoint", icon::PLUS)).clicked() {
                 state.editor = Some(Editor::default());
@@ -161,6 +164,7 @@ fn detail(ui: &mut egui::Ui, state: &mut Network, row: &EndpointRow) -> Option<C
             ui.visuals().weak_text_color()
         };
         ui.colored_label(color, if row.online { "Online" } else { "Offline" });
+        crate::chat::icons::show(ui, row.provider(state.manage), 16.);
         ui.weak(match row.badge {
             EndpointBadge::Remote => "HTTP API",
             EndpointBadge::Local if !state.manage => "CLI",

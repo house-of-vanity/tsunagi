@@ -24,7 +24,7 @@ def portable(chat):
     for mid, message in (history.get("messages") or {}).items():
         # Local account, socket and run credentials have no portable meaning.
         messages[mid] = {k: message[k] for k in ("id", "parentId", "childrenIds", "role", "content",
-                         "model", "modelName", "timestamp", "done", "error", "output", "statusHistory")
+                         "model", "modelName", "provider", "timestamp", "done", "error", "output", "statusHistory")
                          if k in message}
     return {"title": chat.get("title", "New Chat"), "models": chat.get("models", []),
             "history": {"messages": messages, "currentId": history.get("currentId")}}

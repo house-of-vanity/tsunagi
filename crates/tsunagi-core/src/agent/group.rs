@@ -210,6 +210,11 @@ impl Agent {
     }
     async fn local_object_request(&self, p: EndpointId, request: ObjectRequest) -> Result<Reply> {
         let key = self.inner.identity.clone();
+        let changed = match &request {
+            ObjectRequest::Write(id, ..) => Some(id.kind),
+            ObjectRequest::Push(row) => Some(row.id.kind),
+            _ => None,
+        };
         let reply = self
             .inner
             .storage
@@ -228,6 +233,12 @@ impl Agent {
                 }
             })
             .await?;
+        if let Some(kind) = changed {
+            let _ = self
+                .inner
+                .events
+                .send(super::Event::AiObjectChanged { kind });
+        }
         Ok(reply)
     }
     /// List revisions of the active identity without loading conversation contents.
@@ -336,10 +347,16 @@ impl Agent {
         if group.book.digest()? != head || !group.book.members()?.contains_key(&peer) {
             return Err(reject("AI device group changed"));
         }
+        let kind = row.id.kind;
         self.inner
             .storage
             .with_state(move |s| s.merge_ai_object(p, &row))
-            .await
+            .await?;
+        let _ = self
+            .inner
+            .events
+            .send(super::Event::AiObjectChanged { kind });
+        Ok(())
     }
     async fn sync_ai_objects(&self, peer: EndpointId, head: Hash) -> Result<()> {
         let p = self.profiles().await?.active;

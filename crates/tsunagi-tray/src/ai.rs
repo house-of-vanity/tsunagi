@@ -144,13 +144,22 @@ impl AiUi {
             && state
                 .refresh
                 .is_none_or(|t| t.elapsed() > Duration::from_secs(3))
-            && (state.view.is_some() || state.error.is_none())
         {
             state.busy = true;
             self.request(ctx, id, Command::List, None);
         }
     }
     pub(crate) fn profile_card(&self, ui: &mut egui::Ui, id: &str, owner: &str) {
+        if ui
+            .button(format!(
+                "{} AI chat",
+                egui_phosphor::regular::CHAT_CIRCLE_TEXT
+            ))
+            .clicked()
+            && let Err(e) = crate::tray::open_chat()
+        {
+            ui.colored_label(ui.visuals().error_fg_color, e);
+        }
         let mut nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
         let state = nets.entry(id.into()).or_default();
         if webui::SUPPORTED
@@ -352,7 +361,11 @@ mod catalog;
 mod codex_picker;
 mod codex_search;
 mod launch;
-async fn request(id: &str, mut cmd: Command, expected: Option<String>) -> Result<Snapshot, String> {
+pub(crate) async fn request(
+    id: &str,
+    mut cmd: Command,
+    expected: Option<String>,
+) -> Result<Snapshot, String> {
     let mut registration = PendingWorker(None);
     if let Command::Save {
         codex: true,

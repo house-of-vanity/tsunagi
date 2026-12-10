@@ -3205,7 +3205,10 @@ impl Runtime {
                     session
                         .agent_version
                         .clone_from(&announcement.agent_version);
-                    session.ai_endpoints.clone_from(&announcement.ai_endpoints);
+                    if session.ai_endpoints != announcement.ai_endpoints {
+                        session.ai_endpoints.clone_from(&announcement.ai_endpoints);
+                        let _ = self.params.events.send(Event::AiCatalogChanged);
+                    }
                     session.profile = profile;
                     session.group_version = announcement.group_version;
                     session.uses_our_exit = announcement.uses_your_exit;

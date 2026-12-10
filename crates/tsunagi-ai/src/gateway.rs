@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Weak};
 use tsunagi::{
     NetworkId,
-    ai::{AiCall, AiReply, EndpointBadge},
+    ai::{AiCall, AiReply},
     iroh_types::EndpointId,
 };
 type Shared = Weak<Service>;
@@ -46,6 +46,7 @@ pub(super) fn owner_router(state: Shared) -> Router {
         .route("/p/{profile}/v1/models", get(models))
         .route("/p/{profile}/v1/chat/completions", post(chat))
         .route("/p/{profile}/v1/chats", post(chat_state))
+        .route("/p/{profile}/v1/native", post(native_chat))
         .route("/p/{profile}/n/{network}/v1/models", get(models))
         .route("/p/{profile}/n/{network}/v1/chat/completions", post(chat))
         .route("/p/{profile}/n/{network}/v1/chats", post(chat_state))
@@ -99,6 +100,18 @@ enum ChatAction {
         expected: u64,
         chat: Option<Value>,
     },
+}
+
+async fn native_chat(
+    State(state): State<Shared>,
+    Path(route): Path<Route>,
+    Json(cmd): Json<crate::conversation::Request>,
+) -> Result<Response, ApiError> {
+    let (service, scope) = resolve(&state, &route).await?;
+    let value = crate::conversation::handle(&service, scope.profile, cmd)
+        .await
+        .map_err(|e| ApiError(StatusCode::CONFLICT, e))?;
+    Ok(Json(value).into_response())
 }
 
 async fn chat_state(
@@ -317,11 +330,7 @@ async fn models(
         let service = service.clone();
         let mine=private && owned.contains(&(row.peer.clone(),row.id.clone()));
         let local = row.peer == snapshot.device;
-        let provider = match row.badge {
-            EndpointBadge::Remote => "http",
-            EndpointBadge::Local if mine => row.cli.binary(),
-            EndpointBadge::Local => "cli",
-        };
+        let provider = row.provider(mine);
         async move {
             let (models, online) = if row.online {
                 let peer = parse_peer(&row.peer).ok()?;

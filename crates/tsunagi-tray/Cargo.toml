@@ -20,6 +20,7 @@ directories = "6.0"
 fs4 = { version = "1.1", features = ["sync"] }
 futures-util = "0.3"
 hex.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
 rand = "0.10"
 tsunagi-ui = { path = "../tsunagi-ui" }
 # The agent control client and the report types: the GUI is a thin client over

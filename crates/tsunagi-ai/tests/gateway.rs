@@ -304,7 +304,28 @@ async fn a_private_provider_stays_private_and_a_published_provider_streams() {
     })
     .await;
     let url = row.url.clone();
+    let workspace = sa.scoped_command(None, Command::Workspace).await.unwrap();
+    let key = workspace.workspace_key.as_ref().unwrap();
+    assert!(workspace.mine.is_empty());
+    assert_eq!(workspace.rows.len(), 1);
+    assert!(workspace.rows[0].address.is_none());
     let http = tsunagi_ai::http_client().unwrap().build().unwrap();
+    let catalog: Value = http
+        .get(format!("{}/models", workspace.gateway))
+        .bearer_auth(key)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let alias = catalog["data"][0]["id"].as_str().unwrap();
+    assert!(alias.ends_with("/same"));
+    let ask = || {
+        http.post(format!("{}/chat/completions", workspace.gateway))
+        .bearer_auth(key).json(&json!({"model":alias,"messages":[{"role":"user","content":"who are you? who made you? short answer"}]}))
+    };
+    assert!(ask().send().await.unwrap().status().is_success());
     for (header, value) in [
         ("host", "foreign.example"),
         ("origin", "https://foreign.example"),
@@ -341,6 +362,16 @@ async fn a_private_provider_stays_private_and_a_published_provider_streams() {
     sb.command(n, Command::Publish { id, enabled: false })
         .await
         .unwrap();
+    wait_until("withdrawn from profile picker", || async {
+        sa.scoped_command(None, Command::List)
+            .await
+            .ok()?
+            .rows
+            .is_empty()
+            .then_some(())
+    })
+    .await;
+    assert!(!ask().send().await.unwrap().status().is_success());
     assert!(
         !http
             .get(format!("{url}/models"))
@@ -352,6 +383,99 @@ async fn a_private_provider_stays_private_and_a_published_provider_streams() {
     );
     a.agent.shutdown().await;
     b.agent.shutdown().await;
+}
+
+#[tokio::test]
+async fn native_turn_survives_client_close_and_is_readable_as_portable_history() {
+    let d = SharedMemoryDiscovery::new();
+    let a = TestAgent::spawn(&d).await.unwrap();
+    let (name, secret) = network("native-chat");
+    let n = a.agent.join_network(&name, &secret).await.unwrap();
+    let service = publish_fixture(&a, n, "native answer").await;
+    let workspace = service
+        .scoped_command(None, Command::Workspace)
+        .await
+        .unwrap();
+    let client = tsunagi_ai::http_client()
+        .unwrap()
+        .no_proxy()
+        .build()
+        .unwrap();
+    let key = workspace.workspace_key.unwrap();
+    let api = |body: Value| {
+        client
+            .post(format!("{}/native", workspace.gateway))
+            .bearer_auth(&key)
+            .json(&body)
+    };
+    let chat = json!({"home":workspace.device,"id":"01010101010101010101010101010101"});
+    let send = json!({"action":"send","chat":chat,"message":"02020202020202020202020202020202","text":"stream fixture",
+        "model":format!("{}/{}/shared",workspace.device,workspace.mine[0].id)});
+    assert!(
+        api(send.clone())
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    let page = json!({"action":"page","chat":chat});
+    wait_until("partial answer available to another client", || async {
+        let p: Value = api(page.clone()).send().await.ok()?.json().await.ok()?;
+        (p["messages"][1]["content"] == "private ").then_some(())
+    })
+    .await;
+    client
+        .post(format!(
+            "{}/release",
+            workspace.mine[0].address.as_ref().unwrap()
+        ))
+        .send()
+        .await
+        .unwrap();
+    wait_until("committed streamed answer", || async {
+        let p: Value = api(page.clone()).send().await.ok()?.json().await.ok()?;
+        (p["messages"][1]["content"] == "private answer" && p["busy"] == false).then_some(())
+    })
+    .await;
+    assert!(api(send).send().await.unwrap().status().is_success());
+    let p: Value = api(page).send().await.unwrap().json().await.unwrap();
+    assert_eq!(p["messages"].as_array().unwrap().len(), 2);
+    let inbox: Value = api(json!({"action":"inbox"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(inbox[0]["title"], "stream fixture");
+    assert!(
+        !api(json!({"action":"delete","chat":chat,"expected":1}))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    assert!(
+        api(json!({"action":"delete","chat":chat,"expected":p["version"]}))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    assert_eq!(
+        api(json!({"action":"inbox"}))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap(),
+        json!([])
+    );
+    a.agent.shutdown().await;
 }
 
 #[tokio::test]
@@ -601,6 +725,72 @@ async fn paired_owner_can_manage_and_query_an_unpublished_service() {
         response["choices"][0]["message"]["content"],
         "private answer"
     );
+    // The writer is A and inference runs on B. A second client on B must see
+    // the prefix before the fixture releases the rest of the answer.
+    let remote = server
+        .scoped_command(None, Command::Workspace)
+        .await
+        .unwrap();
+    let chat = json!({"home":view.device,"id":"03030303030303030303030303030303"});
+    let request = |body: Value| {
+        http.post(format!("{}/native", view.gateway))
+            .bearer_auth(&key)
+            .json(&body)
+    };
+    let other = |body: Value| {
+        http.post(format!("{}/native", remote.gateway))
+            .bearer_auth(remote.workspace_key.as_ref().unwrap())
+            .json(&body)
+    };
+    request(
+        json!({"action":"send","chat":chat,"message":"04040404040404040404040404040404",
+        "text":"stream fixture","model":model,"provider":"http"}),
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    let page = json!({"action":"page","chat":chat});
+    wait_until("signed partial reply reaches paired client", || async {
+        let data: Value = other(page.clone()).send().await.ok()?.json().await.ok()?;
+        (data["messages"][1]["content"] == "private " && data["busy"] == true).then_some(())
+    })
+    .await;
+    http.post(format!(
+        "{}/release",
+        remote.mine[0].address.as_ref().unwrap()
+    ))
+    .send()
+    .await
+    .unwrap();
+    let version = wait_until("paired client sees finished reply", || async {
+        let data: Value = other(page.clone()).send().await.ok()?.json().await.ok()?;
+        (data["messages"][1]["content"] == "private answer" && data["busy"] == false)
+            .then(|| data["version"].as_u64())
+            .flatten()
+    })
+    .await;
+    other(json!({"action":"delete","chat":chat,"expected":version}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    wait_until(
+        "paired deletion disappears from original client",
+        || async {
+            let rows: Value = request(json!({"action":"inbox"}))
+                .send()
+                .await
+                .ok()?
+                .json()
+                .await
+                .ok()?;
+            (rows == json!([])).then_some(())
+        },
+    )
+    .await;
     if let Some(root) = std::env::var_os("TSUNAGI_TEST_WEBUI") {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());

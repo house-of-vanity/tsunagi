@@ -124,6 +124,16 @@ pub struct EndpointRow {
     pub url: String,
     pub models: Vec<Model>,
 }
+impl EndpointRow {
+    /// Presentation key available to this viewer. Network announcements disclose only the adapter class.
+    pub fn provider(&self, owned: bool) -> &'static str {
+        match self.badge {
+            EndpointBadge::Remote => "http",
+            EndpointBadge::Local if owned => self.cli.binary(),
+            EndpointBadge::Local => "cli",
+        }
+    }
+}
 /// Snapshot for a single network. Credentials are excluded.
 #[derive(Clone, Serialize, Deserialize)]
 #[allow(missing_docs)]
@@ -153,6 +163,7 @@ pub(crate) struct Scope {
 type Route = (EndpointId, Option<NetworkId>, EndpointId, [u8; 16]);
 /// Owns the agent's HTTP gateway, its provider registry and per-network observations.
 pub struct Service {
+    pub(crate) conversations: crate::conversation::Runtime,
     pub(crate) agent: Agent,
     pub(crate) registry: Arc<Registry>,
     owner_keys: Mutex<BTreeMap<EndpointId, String>>,
@@ -194,6 +205,7 @@ impl Service {
 
         let (shutdown, mut stop) = tokio::sync::watch::channel(());
         let this = Arc::new(Self {
+            conversations: crate::conversation::Runtime::new(),
             agent,
             registry,
             address,
@@ -206,6 +218,7 @@ impl Service {
         });
         this.agent
             .set_ai_host(Arc::new(crate::owner::Host(Arc::downgrade(&this))))?;
+        crate::conversation::start(&this);
         let owner_router = gateway::owner_router(Arc::downgrade(&this));
         let mut private_stop = this.shutdown.subscribe();
         tokio::spawn(async move {
@@ -268,10 +281,19 @@ impl Service {
             .members;
         self.recover_descriptions(profile).await?;
         let remote = self.remote_endpoints(profile).await?;
-        let status = if let Some(n) = n {
-            self.agent.network_status(n).await.ok()
+        let statuses = if let Some(n) = n {
+            self.agent
+                .network_status(n)
+                .await
+                .ok()
+                .into_iter()
+                .collect()
         } else {
-            None
+            self.agent
+                .status()
+                .await
+                .map_err(|e| e.to_string())?
+                .networks
         };
         let base = n
             .map(|n| self.base(n))
@@ -300,6 +322,15 @@ impl Service {
                           cli| {
             let key = (profile, n, peer, meta.id);
             let id = hex::encode(meta.id);
+            let shared_base = (n.is_none() && published)
+                .then(|| {
+                    publications
+                        .first()
+                        .and_then(|v| v.parse().ok())
+                        .map(|network| self.base(network))
+                })
+                .flatten();
+            let base = shared_base.as_deref().unwrap_or(&base);
             let row = EndpointRow {
                 peer: peer.to_string(),
                 peer_name: peer_name.into(),
@@ -355,12 +386,17 @@ impl Service {
                 );
             }
         }
-        for peer in status.into_iter().flat_map(|s| s.peers) {
+        let mut advertised = std::collections::BTreeSet::new();
+        for (network, peer) in statuses
+            .into_iter()
+            .flat_map(|s| s.peers.into_iter().map(move |peer| (s.network_id, peer)))
+        {
             online.push(peer.endpoint_id);
             for meta in &peer.ai_endpoints {
-                if remote
-                    .iter()
-                    .any(|(host, m, ..)| *host == peer.endpoint_id && m.id == meta.id)
+                if !advertised.insert((peer.endpoint_id, meta.id))
+                    || remote
+                        .iter()
+                        .any(|(host, m, ..)| *host == peer.endpoint_id && m.id == meta.id)
                 {
                     continue;
                 }
@@ -370,7 +406,7 @@ impl Service {
                     meta,
                     true,
                     None,
-                    vec![],
+                    vec![network.to_string()],
                     Default::default(),
                 );
             }
@@ -379,7 +415,7 @@ impl Service {
             if key.0 != profile || key.1 != n || seen.contains(key) {
                 return true;
             }
-            if online.contains(&key.2) {
+            if n.is_none() || online.contains(&key.2) {
                 return false;
             }
             row.online = false;
@@ -441,6 +477,9 @@ impl Service {
             profile,
             network: n,
         } = scope;
+        if self.active_profile().await? != profile {
+            return Err("Active profile changed".into());
+        }
         if private && peer != self.agent.endpoint_id() {
             let id = tsunagi::ai::ObjectId {
                 kind: tsunagi::ai::ObjectKind::Endpoint,
@@ -465,13 +504,27 @@ impl Service {
             let endpoint = self.registry.lookup(profile, &call.endpoint())?;
             return self.serve_endpoint(profile, &endpoint, call, chat).await;
         }
-        self.agent
-            .ai_call(
-                n.ok_or("Choose a network for shared endpoints")?,
-                peer,
-                call,
-            )
-            .await
+        let network = match n {
+            Some(network) => network,
+            None if private => self
+                .agent
+                .status()
+                .await
+                .map_err(|e| e.to_string())?
+                .networks
+                .into_iter()
+                .filter(|network| {
+                    network.peers.iter().any(|session| {
+                        session.endpoint_id == peer
+                            && session.ai_endpoints.iter().any(|e| e.id == call.endpoint())
+                    })
+                })
+                .map(|s| s.network_id)
+                .min()
+                .ok_or("Endpoint is no longer shared on an active network")?,
+            None => return Err("Choose a network for shared endpoints".into()),
+        };
+        self.agent.ai_call(network, peer, call).await
     }
     pub(crate) async fn models(
         &self,

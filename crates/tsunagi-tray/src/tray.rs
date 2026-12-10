@@ -14,6 +14,7 @@ use crate::icon;
 use crate::watch::{self, Health};
 
 /// The window process, when there is one.
+#[derive(Default)]
 struct Window {
     child: Mutex<Option<Child>>,
 }
@@ -23,7 +24,7 @@ impl Window {
     ///
     /// Raising an existing one is not something a process can ask for on
     /// every platform, so choosing Open while it is open does nothing.
-    fn open(&self) {
+    fn open(&self, chat: Option<Arc<Window>>) {
         let mut slot = self.child.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(child) = slot.as_mut() {
             match child.try_wait() {
@@ -36,15 +37,21 @@ impl Window {
             .and_then(|exe| {
                 let mut cmd = Command::new(exe);
                 crate::webui::background(&mut cmd);
-                cmd.arg(crate::TRAY_WINDOW_ARG)
-                    .stdout(std::process::Stdio::piped())
-                    .spawn()
-                    .map_err(|err| err.to_string())
+                cmd.arg(if chat.is_some() {
+                    crate::TRAY_WINDOW_ARG
+                } else {
+                    "--chat"
+                })
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .map_err(|err| err.to_string())
             });
         match started {
             Ok(mut child) => {
-                if let Some(pipe) = child.stdout.take() {
-                    std::thread::spawn(move || crate::webui::read_requests(pipe));
+                if let (Some(pipe), Some(chat)) = (child.stdout.take(), chat) {
+                    std::thread::spawn(move || {
+                        crate::webui::read_requests(pipe, || chat.open(None))
+                    });
                 }
                 *slot = Some(child);
             }
@@ -66,13 +73,16 @@ impl Window {
 struct Built {
     icon: TrayIcon,
     open: MenuId,
+    chat: MenuId,
     quit: MenuId,
 }
 
 fn build() -> Result<Built, String> {
     let open = MenuItem::new("Open tsunagi", true, None);
+    let chat = MenuItem::new("AI chat", true, None);
     let quit = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
+    menu.append(&chat).map_err(|err| err.to_string())?;
     menu.append(&open).map_err(|err| err.to_string())?;
     menu.append(&PredefinedMenuItem::separator())
         .map_err(|err| err.to_string())?;
@@ -87,6 +97,7 @@ fn build() -> Result<Built, String> {
     Ok(Built {
         icon,
         open: open.id().clone(),
+        chat: chat.id().clone(),
         quit: quit.id().clone(),
     })
 }
@@ -123,19 +134,35 @@ fn show(icon: &TrayIcon, shown: &mut Option<Health>, health: Health) {
 
 /// Acts on menu choices as the platform's loop delivers them.
 fn handle_menu(built: &Built, window: Arc<Window>) {
+    let chat = Arc::new(Window::default());
+    let chat_menu = built.chat.clone();
     // A desktop launcher may request the same owned window as the Open menu.
     if std::env::args_os().any(|arg| arg == "--open") {
-        window.open();
+        window.open(Some(chat.clone()));
     }
     let (open, quit) = (built.open.clone(), built.quit.clone());
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         if event.id == open {
-            window.open();
+            window.open(Some(chat.clone()));
+        } else if event.id == chat_menu {
+            chat.open(None);
         } else if event.id == quit {
+            chat.close();
             window.close();
             std::process::exit(0);
         }
     }));
+}
+
+pub(crate) fn open_chat() -> Result<(), String> {
+    if std::env::args_os().any(|a| a == crate::TRAY_WINDOW_ARG) {
+        use std::io::Write;
+        writeln!(std::io::stdout().lock(), "chat-open").map_err(|e| e.to_string())
+    } else {
+        static CHAT: std::sync::OnceLock<Window> = std::sync::OnceLock::new();
+        CHAT.get_or_init(Window::default).open(None);
+        Ok(())
+    }
 }
 
 /// Shows the icon and runs until Quit.

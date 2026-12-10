@@ -12,6 +12,27 @@ use tsunagi::ipc::{
 };
 
 #[test]
+fn arrows_and_emoji_have_glyphs_in_labels_code_and_titles() {
+    let ctx = Context::default();
+    ctx.set_fonts(crate::app_fonts());
+    let _ = ctx.run(Default::default(), |ctx| {
+        for family in [
+            egui::FontFamily::Proportional,
+            egui::FontFamily::Monospace,
+            egui::FontFamily::Name("Bold".into()),
+        ] {
+            let font = egui::FontId::new(16., family);
+            for c in "схема → ← ↑ ↓ ↔ ✓ λ 🐶 💡 🧭 🥳 🚀".chars() {
+                assert!(
+                    ctx.fonts(|f| f.has_glyph(&font, c)),
+                    "missing {c} in {font:?}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
 fn keyboard_focus_explains_an_icon_and_the_shared_font_contains_the_status_glyphs() {
     let ctx = Context::default();
     ctx.set_fonts(crate::app_fonts());

@@ -6,6 +6,18 @@ An endpoint is immediately available to paired devices using this profile. Use *
 
 The network API URL ends in `/v1`. Append `/models` or `/chat/completions`. Its model IDs identify the serving device, endpoint and upstream model. This listener binds to loopback by default. Changing `--ai-bind` makes published endpoints available on the selected interface. The private profile API has a separate loopback listener and a profile-scoped bearer credential issued by local management IPC.
 
+## Native chat
+
+Choose **AI chat** in the tray to open the egui conversation window. The pencil starts a chat. Choose a provider beside the input and press Enter to send, or Shift+Enter for another line. Changing provider continues the same conversation with its existing text and drawings. The profile button opens the agent’s profile switcher in place. Switching rebuilds the chat list and provider menu for the selected profile.
+
+The window loads 24 messages at a time as you scroll. The agent stores outgoing turns locally before acknowledging a send. Paired devices using the same profile receive committed changes as the response streams. The creating device orders turns, and a queued turn resumes when it becomes reachable. Hover over the footer icon to see the local connection and queue status. The chat menu offers rename and delete. Confirming deletion removes the conversation across that profile.
+
+Providers can show a static drawing inline using a fenced `tsunagi-draw` JSON block. The agent supplies the format with each turn and additionally offers a `draw` function to HTTP providers. A drawing declares its width, height, alternative text and up to 256 shapes. Lines, polylines, polygons and cubic curves take point arrays. Rectangles and ellipses use a bounding box, and text has a top-left position. The client paints the geometry directly in egui. New provider artwork belongs in the native chat’s provider catalog, which accepts a bundled PNG or a font icon.
+
+During generation, a compact activity indicator takes the place of unfinished drawing instructions and fenced code. A completed code block starts folded. Click its header to expand the syntax highlighting, or use the upper-right icon to copy the source while the block is folded.
+
+Endpoints shared by other network members appear in the provider picker and in **AI endpoints → Shared with me** while the peers have an authenticated connection. Publishing a provider shares access to inference. Conversation history follows paired devices on the same profile.
+
 ## Open WebUI
 
 Choose **Start Open WebUI** under the active profile and open its link when ready. Each client stores its local Open WebUI projection and pending sends under the profile. Paired clients on the same active profile share chat IDs, titles, messages, generation progress and deletions. The creating agent orders each conversation. If it is offline, a client can read its replica and queue a turn until that agent returns. Closing the browser window leaves the agent running. Removing a profile or deleting a chat is independent of deleting an endpoint. Earlier network-local chat databases are left on disk and are outside the profile history.

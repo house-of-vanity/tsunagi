@@ -2,6 +2,37 @@
 use egui::{Response, Sense, Ui, WidgetInfo, WidgetType};
 use egui_phosphor::regular as icon;
 
+/// A centered desktop question. Escape and a click outside dismiss it.
+/// Returns the decision only after the user acts.
+pub fn confirm_dialog(
+    ctx: &egui::Context,
+    id: egui::Id,
+    title: &str,
+    detail: &str,
+    cancel: &str,
+    accept: &str,
+) -> Option<bool> {
+    let response = egui::Modal::new(id).show(ctx, |ui| {
+        ui.set_width((ctx.screen_rect().width() - 48.).clamp(140., 300.));
+        ui.heading(title);
+        ui.label(detail);
+        ui.add_space(ui.spacing().item_spacing.y);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button(accept).clicked() {
+                Some(true)
+            } else if ui.button(cancel).clicked() {
+                Some(false)
+            } else {
+                None
+            }
+        })
+        .inner
+    });
+    response
+        .inner
+        .or_else(|| response.should_close().then_some(false))
+}
+
 /// Supplied by Android so the soft keyboard never looks like an orientation change.
 pub fn set_landscape(ctx: &egui::Context, landscape: bool) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::new("window landscape"), landscape));

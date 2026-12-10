@@ -54,7 +54,7 @@ with relay fallback), and keep the network state among themselves.
 - **Multi-hop:** members that can't reach each other directly are routed through a member that can, over whatever kind of link each hop has. A member reached that way is online, and shown as relayed; traffic moves to a direct link by itself the moment one comes up.
 - **LAN games:** UDP broadcasts are relayed, so "LAN" lobbies show up across the mesh.
 - **Several networks at once** on one device.
-- **Peer AI endpoints.** Publish a model provider to individual networks and use it from the tray or a local OpenAI-compatible client. [AI endpoints and Open WebUI](docs/ai-endpoints.md).
+- **Peer AI endpoints and chat.** Publish a model provider to selected networks. Open the native tray chat to continue a conversation across providers and paired devices, including inline drawings. [AI endpoints and chat](docs/ai-endpoints.md).
 - **Tray app** for Windows, macOS and Linux; a command line for everything.
 - **Android prototype** for ARM64 phones, with the same egui forms and a foreground VPN service. [Build and run the Android client](android/README.md).
 

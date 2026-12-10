@@ -226,13 +226,17 @@ pub(crate) fn start(agent: &str, network: &str) -> Result<(), String> {
 
 /// Only a window spawned by this tray has the write end of this pipe. Closing
 /// the window ends the reader, while each server remains in the tray process.
-pub(crate) fn read_requests(pipe: impl std::io::Read) {
+pub(crate) fn read_requests(pipe: impl std::io::Read, open_chat: impl Fn()) {
     use std::io::{BufRead, BufReader, Read};
     let mut pipe = BufReader::new(pipe);
     loop {
         let mut line = String::new();
         if (&mut pipe).take(160).read_line(&mut line).is_err() || !line.ends_with('\n') {
             break;
+        }
+        if line.trim_end() == "chat-open" {
+            open_chat();
+            continue;
         }
         let Some((agent, network)) = line
             .trim_end()

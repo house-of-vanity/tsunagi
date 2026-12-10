@@ -13,6 +13,7 @@ use tsunagi_ui::about;
 mod agent;
 mod ai;
 mod app;
+mod chat;
 mod monitor;
 mod profiles;
 mod webui;
@@ -66,7 +67,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(Into::into)
     } else if args
         .iter()
-        .any(|arg| arg == WINDOW_ARG || arg == TRAY_WINDOW_ARG)
+        .any(|arg| arg == WINDOW_ARG || arg == TRAY_WINDOW_ARG || arg == "--chat")
     {
         window()
     } else if args.first().is_some_and(|arg| arg == "--webui-supervisor") {
@@ -87,6 +88,23 @@ fn window() -> Result<(), Box<dyn std::error::Error>> {
         .enable_all()
         .build()?;
     let handle = runtime.handle().clone();
+    if std::env::args_os().any(|arg| arg == "--chat") {
+        let options = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_title("Tsunagi · Чат")
+                .with_app_id(icon::APP_ID)
+                .with_icon(icon::window())
+                .with_inner_size([740., 510.])
+                .with_min_inner_size([370., 290.]),
+            ..Default::default()
+        };
+        eframe::run_native(
+            "Tsunagi Chat",
+            options,
+            Box::new(move |cc| Ok(Box::new(chat::Chat::new(cc, &handle)))),
+        )?;
+        return Ok(());
+    }
     if std::env::args_os().any(|arg| arg == WINDOW_ARG) {
         handle.spawn(ai::serve_worker_jobs());
     }

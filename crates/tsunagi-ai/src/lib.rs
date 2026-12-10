@@ -2,6 +2,7 @@
 pub mod broker;
 mod codex;
 pub mod codex_cli;
+pub mod conversation;
 mod gateway;
 mod native;
 mod owner;

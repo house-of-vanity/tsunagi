@@ -1,0 +1,621 @@
+use super::*;
+use egui::{Align, Layout};
+
+pub(super) fn bubble_fill(visuals: &egui::Visuals, user: bool) -> egui::Color32 {
+    let base = visuals.panel_fill;
+    if user {
+        base.lerp_to_gamma(
+            visuals.selection.bg_fill.to_opaque(),
+            if visuals.dark_mode { 0.52 } else { 0.27 },
+        )
+    } else {
+        base.lerp_to_gamma(visuals.strong_text_color(), 0.055)
+    }
+}
+impl Chat {
+    pub(super) fn draw(&mut self, ctx: &egui::Context) {
+        let wide = ctx.screen_rect().width() > 490.;
+        let panel = egui::SidePanel::left("chat-library")
+            .default_width(164.)
+            .width_range(112.0..=250.)
+            .resizable(true);
+        panel.show_animated(ctx, wide && !self.s.hidden, |ui| {
+            ui.horizontal(|ui| {
+                if icon_button(ui, icon::MAGNIFYING_GLASS, "Найти чат").clicked() {
+                    self.s.search = if self.s.search.is_some() {
+                        None
+                    } else {
+                        Some(String::new())
+                    };
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if icon_button(ui, icon::NOTE_PENCIL, "Новый чат").clicked() {
+                        self.open(None);
+                    }
+                });
+            });
+            if let Some(q) = &mut self.s.search {
+                ui.add(
+                    egui::TextEdit::singleline(q)
+                        .hint_text("Найти чат")
+                        .desired_width(f32::INFINITY),
+                );
+            }
+            egui::TopBottomPanel::bottom("profile-state").show_inside(ui, |ui| {
+                ui.horizontal(|ui| {
+                    self.profile_menu(ui, true);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.connection_icon(ui);
+                    });
+                });
+            });
+            let query = self.s.search.as_deref().unwrap_or_default().to_lowercase();
+            let rows: Vec<_> = self
+                .s
+                .rows
+                .iter()
+                .filter(|r| query.is_empty() || r.title.to_lowercase().contains(&query))
+                .collect();
+            let mut select = None;
+            egui::ScrollArea::vertical().id_salt("chat-list").show_rows(
+                ui,
+                25.,
+                rows.len(),
+                |ui, range| {
+                    for r in &rows[range] {
+                        if ui
+                            .add_sized(
+                                [ui.available_width(), 25.],
+                                egui::Button::new(&r.title)
+                                    .truncate()
+                                    .selected(Some(&r.chat) == self.s.active.as_ref()),
+                            )
+                            .on_hover_text(&r.title)
+                            .clicked()
+                        {
+                            select = Some(r.chat.clone());
+                        }
+                    }
+                },
+            );
+            if let Some(chat) = select {
+                self.open(Some(chat));
+            }
+        });
+        egui::TopBottomPanel::top("conversation-header").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if wide {
+                    if icon_button(ui, icon::SIDEBAR_SIMPLE, "Список чатов").clicked() {
+                        self.s.hidden = !self.s.hidden;
+                    }
+                } else {
+                    let mut select = None;
+                    ui.menu_button(icon::CHATS, |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(280.)
+                            .show(ui, |ui| {
+                                for row in &self.s.rows {
+                                    if ui.button(&row.title).clicked() {
+                                        select = Some(row.chat.clone());
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
+                    });
+                    if let Some(c) = select {
+                        self.open(Some(c));
+                    }
+                    if icon_button(ui, icon::NOTE_PENCIL, "Новый чат").clicked() {
+                        self.open(None);
+                    }
+                }
+                if !wide || self.s.hidden {
+                    self.profile_menu(ui, false);
+                    self.connection_icon(ui);
+                }
+                let row = self
+                    .s
+                    .rows
+                    .iter()
+                    .find(|r| Some(&r.chat) == self.s.active.as_ref());
+                let title = row.map_or("Новый чат", |r| r.title.as_str()).to_owned();
+                if let Some(name) = &mut self.s.rename {
+                    let enter = ui.text_edit_singleline(name).lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if enter || icon_button(ui, icon::CHECK, "Сохранить название").clicked()
+                    {
+                        let title = name.clone();
+                        if let Some(chat) = self.s.active.clone() {
+                            self.request(Request::Rename {
+                                chat,
+                                expected: self.s.page.version,
+                                title,
+                            });
+                        }
+                        self.s.rename = None;
+                    }
+                    if icon_button(ui, icon::X, "Отмена").clicked() {
+                        self.s.rename = None;
+                    }
+                } else {
+                    ui.add_sized(
+                        [(ui.available_width() - 36.).max(40.), 25.],
+                        egui::Label::new(RichText::new(&title).strong())
+                            .truncate()
+                            .halign(Align::Min),
+                    );
+                    if row.is_some() && self.s.page.version > 0 {
+                        ui.menu_button(icon::DOTS_THREE, |ui| {
+                            if ui.button("Переименовать").clicked() {
+                                self.s.rename = Some(title.clone());
+                                ui.close_menu();
+                            }
+                            if ui.button("Удалить…").clicked() {
+                                self.s.delete = true;
+                                ui.close_menu();
+                            }
+                        });
+                    }
+                }
+            });
+        });
+        egui::TopBottomPanel::bottom("composer").show(ctx, |ui| {
+            if let Some(e) = self.s.error.clone() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(ui.visuals().error_fg_color, &e);
+                    if icon_button(ui, icon::X, "Закрыть").clicked() {
+                        self.s.error = None;
+                    }
+                });
+            }
+            self.composer(ui);
+        });
+        egui::CentralPanel::default().show(ctx, |ui| {
+            if !self.s.connected && self.s.error.is_none() {
+                ui.centered_and_justified(|ui| {
+                    egui::Frame::NONE.show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(if self.s.name.is_empty() {
+                                "Подключение…".into()
+                            } else {
+                                format!("Подключение к «{}»…", self.s.name)
+                            });
+                        });
+                    });
+                });
+            } else {
+                self.history(ui);
+            }
+        });
+        if self.s.delete {
+            let title = self
+                .s
+                .rows
+                .iter()
+                .find(|r| Some(&r.chat) == self.s.active.as_ref())
+                .map_or("Чат", |r| r.title.as_str());
+            let detail = format!("«{title}» будет удалён на устройствах этого профиля.");
+            if let Some(accept) = tsunagi_ui::widgets::confirm_dialog(
+                ctx,
+                egui::Id::new("delete chat"),
+                "Удалить чат?",
+                &detail,
+                "Отмена",
+                "Удалить",
+            ) {
+                if accept && let Some(chat) = self.s.active.clone() {
+                    self.request(Request::Delete {
+                        chat,
+                        expected: self.s.page.version,
+                    });
+                }
+                self.s.delete = false;
+            }
+        }
+    }
+    fn connection_icon(&self, ui: &mut egui::Ui) {
+        let queued = self.s.rows.iter().filter(|r| r.pending).count();
+        let (glyph, status, color) = if self.s.connected && queued == 0 {
+            (
+                icon::CHECK_CIRCLE,
+                "Агент на связи",
+                if ui.visuals().dark_mode {
+                    egui::Color32::from_rgb(112, 201, 146)
+                } else {
+                    egui::Color32::from_rgb(35, 119, 70)
+                },
+            )
+        } else if self.s.connected {
+            (icon::CLOCK, "Ожидает отправки", ui.visuals().warn_fg_color)
+        } else if self.s.error.is_some() {
+            (icon::PLUG, "Нет связи", ui.visuals().error_fg_color)
+        } else {
+            (
+                icon::ARROWS_CLOCKWISE,
+                "Подключение…",
+                ui.visuals().warn_fg_color,
+            )
+        };
+        ui.label(RichText::new(glyph).size(16.).color(color))
+            .on_hover_ui(|ui| {
+                ui.strong(status);
+                egui::Grid::new("chat-status-values")
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        ui.label("Чаты");
+                        ui.monospace(self.s.rows.len().to_string());
+                        ui.end_row();
+                        if self.s.connected {
+                            ui.label("Провайдеры");
+                            ui.monospace(
+                                self.s
+                                    .choices
+                                    .iter()
+                                    .filter(|c| c.online)
+                                    .count()
+                                    .to_string(),
+                            );
+                            ui.end_row();
+                        }
+                        if queued > 0 {
+                            ui.label("Чаты в очереди");
+                            ui.monospace(queued.to_string());
+                            ui.end_row();
+                        }
+                    });
+            });
+    }
+    fn profile_menu(&mut self, ui: &mut egui::Ui, named: bool) {
+        let label = if named {
+            format!(
+                "{}  {}  {}",
+                icon::USER_CIRCLE,
+                self.s.name.chars().take(17).collect::<String>(),
+                icon::CARET_DOWN
+            )
+        } else {
+            icon::USER_CIRCLE.to_string()
+        };
+        let mut selected = None;
+        ui.menu_button(label, |ui| {
+            for entry in &self.s.profiles {
+                if ui
+                    .selectable_label(Some(entry.id) == self.s.profile, &entry.name)
+                    .clicked()
+                {
+                    selected = Some(entry.clone());
+                    ui.close_menu();
+                }
+            }
+        })
+        .response
+        .on_hover_text("Сменить активный профиль");
+        if let Some(profile) = selected {
+            self.switch_profile(&profile);
+        }
+    }
+    fn composer(&mut self, ui: &mut egui::Ui) {
+        let mut submit = false;
+        ui.horizontal(|ui| {
+            let selected = self
+                .s
+                .choices
+                .iter()
+                .find(|r| self.s.route.starts_with(&prefix(r)))
+                .cloned();
+            let label = selected.as_ref().map_or_else(
+                || "ИИ".to_string(),
+                |r| {
+                    let k = prefix(r);
+                    if self.s.models.get(&k).is_some_and(|m| m.len() > 1) {
+                        self.s.route.strip_prefix(&k).unwrap_or(&r.label).into()
+                    } else {
+                        r.label.clone()
+                    }
+                },
+            );
+            if let Some(r) = &selected {
+                icons::show(ui, &r.provider, 17.);
+            }
+            let mut choice = None;
+            ui.menu_button(
+                format!(
+                    "{} {}",
+                    label.chars().take(17).collect::<String>(),
+                    icon::CARET_DOWN
+                ),
+                |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(270.)
+                        .show(ui, |ui| {
+                            if self.s.choices.is_empty() {
+                                ui.weak("Нет доступных провайдеров");
+                            }
+                            for c in &self.s.choices {
+                                let key = prefix(c);
+                                let active = self.s.route.starts_with(&key);
+                                let label = if self.s.choices.iter().any(|other| {
+                                    other.label == c.label
+                                        && (other.peer, &other.id) != (c.peer, &c.id)
+                                }) {
+                                    format!("{} · {}", c.label, c.host)
+                                } else {
+                                    c.label.clone()
+                                };
+                                ui.horizontal(|ui| {
+                                    icons::show(ui, &c.provider, 18.);
+                                    if ui
+                                        .add_enabled(
+                                            c.online,
+                                            egui::Button::new(label).selected(active),
+                                        )
+                                        .on_hover_text(format!(
+                                            "{} · {}",
+                                            icons::name(&c.provider),
+                                            c.host
+                                        ))
+                                        .clicked()
+                                    {
+                                        choice = Some(key.clone());
+                                        if self.s.models.get(&key).is_some_and(|m| m.len() == 1) {
+                                            ui.close_menu();
+                                        }
+                                    }
+                                    if active && self.s.loading_models.contains_key(&key) {
+                                        ui.spinner();
+                                    }
+                                });
+                                if active && let Some(models) = self.s.models.get(&key) {
+                                    if models.is_empty() {
+                                        ui.weak("Нет текстовых моделей");
+                                    }
+                                    if models.len() > 1 {
+                                        ui.indent(&key, |ui| {
+                                            for m in models {
+                                                let model = format!("{key}{m}");
+                                                if ui
+                                                    .selectable_label(model == self.s.route, m)
+                                                    .clicked()
+                                                {
+                                                    choice = Some(model);
+                                                    ui.close_menu();
+                                                }
+                                            }
+                                        });
+                                    }
+                                }
+                            }
+                        });
+                },
+            )
+            .response
+            .on_hover_text(&label);
+            if let Some(choice) = choice {
+                self.s.manual = true;
+                if choice.ends_with('/') {
+                    self.pick(choice);
+                } else {
+                    self.s.route = choice;
+                }
+            }
+            let width = (ui.available_width() - 34.).max(40.);
+            let id = ui.make_persistent_id("chat-draft");
+            if self.s.focus {
+                ui.memory_mut(|m| m.request_focus(id));
+                self.s.focus = false;
+            }
+            if ui.memory(|m| m.has_focus(id)) {
+                submit = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            }
+            let draft = self.s.drafts.entry(self.s.active.clone()).or_default();
+            let lines = draft.lines().count().clamp(1, 4);
+            ui.add(
+                egui::TextEdit::multiline(draft)
+                    .id(id)
+                    .hint_text("Сообщение…")
+                    .desired_rows(lines)
+                    .desired_width(width)
+                    .char_limit(tsunagi::config::CHAT_INPUT_BYTES)
+                    .return_key(egui::KeyboardShortcut::new(
+                        egui::Modifiers::SHIFT,
+                        egui::Key::Enter,
+                    )),
+            );
+            let ready = self.s.connected
+                && self.s.flight.is_none()
+                && !draft.trim().is_empty()
+                && selected.as_ref().is_some_and(|c| {
+                    let key = prefix(c);
+                    c.online
+                        && self.s.models.get(&key).is_some_and(|ms| {
+                            ms.iter().any(|m| self.s.route == format!("{key}{m}"))
+                        })
+                });
+            if self.s.page.busy && draft.is_empty() {
+                if icon_button(ui, icon::STOP, "Остановить ответ").clicked()
+                    && let Some(chat) = self.s.active.clone()
+                    && let Some(token) = self.s.page.token.clone()
+                {
+                    self.request(Request::Stop { chat, token });
+                }
+            } else {
+                submit |= ui
+                    .add_enabled(ready, egui::Button::new(icon::PAPER_PLANE_RIGHT))
+                    .on_hover_text("Отправить · Enter")
+                    .clicked();
+                submit &= ready;
+            }
+        });
+        if submit {
+            self.send();
+        }
+    }
+    fn history(&mut self, ui: &mut egui::Ui) {
+        let mut next = None;
+        let mut dismiss = None;
+        let page = &self.s.page;
+        let older = page.start > 0;
+        let visible_end = page.start + page.messages.len();
+        let newer = self.s.end.is_some() && visible_end < page.total;
+        let anchor = if self.s.loading_page {
+            None
+        } else {
+            self.s.anchor.take()
+        };
+        let width = (ui.available_width() * 0.88).max(100.);
+        let out = egui::ScrollArea::vertical()
+            .id_salt(("messages", &self.s.active.as_ref().map(|c| (&c.id, c.home))))
+            .stick_to_bottom(self.s.end.is_none())
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if older && ui.small_button("↑ Ранее").clicked() {
+                    next = Some(false);
+                }
+                for (msg, parts) in page.messages.iter().zip(&self.s.blocks) {
+                    let user = msg.role == "user";
+                    let bubble = ui
+                        .with_layout(
+                            if user {
+                                Layout::right_to_left(Align::Min)
+                            } else {
+                                Layout::left_to_right(Align::Min)
+                            },
+                            |ui| {
+                                let fill = bubble_fill(ui.visuals(), user);
+                                let ink = ui.visuals().strong_text_color();
+                                let mut text_font = egui::TextStyle::Body.resolve(ui.style());
+                                text_font.size = text_font.size.max(16.);
+                                let max_width = width - 24.;
+                                let content_width = if let (true, [drawing::Block::Text(text)]) =
+                                    (user, parts.as_slice())
+                                {
+                                    ui.painter()
+                                        .layout(text.clone(), text_font.clone(), ink, max_width)
+                                        .size()
+                                        .x
+                                        .ceil()
+                                        .min(max_width)
+                                } else {
+                                    max_width
+                                };
+                                egui::Frame::new()
+                                    .fill(fill)
+                                    .corner_radius(8)
+                                    .inner_margin(egui::Margin::symmetric(10, 7))
+                                    .show(ui, |ui| {
+                                        ui.set_max_width(content_width);
+                                        ui.visuals_mut().override_text_color = Some(ink);
+                                        ui.style_mut()
+                                            .text_styles
+                                            .insert(egui::TextStyle::Body, text_font);
+                                        ui.vertical(|ui| {
+                                            let mut body = parts.iter().enumerate();
+                                            if !user {
+                                                let provider = if msg.provider.is_empty() {
+                                                    self.s
+                                                        .choices
+                                                        .iter()
+                                                        .find(|c| msg.model.starts_with(&prefix(c)))
+                                                        .map_or("", |c| &c.provider)
+                                                } else {
+                                                    &msg.provider
+                                                };
+                                                ui.horizontal_top(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 5.;
+                                                    icons::show(ui, provider, 16.);
+                                                    if let Some((idx, first)) = body.next() {
+                                                        drawing::show(ui, first, (&msg.id, idx));
+                                                    } else if page.busy {
+                                                        ui.spinner();
+                                                    }
+                                                });
+                                            }
+                                            for (idx, part) in body {
+                                                drawing::show(ui, part, (&msg.id, idx));
+                                            }
+                                            if let Some(e) = &msg.error {
+                                                ui.colored_label(ui.visuals().error_fg_color, e);
+                                            }
+                                            if msg.pending {
+                                                ui.horizontal(|ui| {
+                                                    ui.weak(icon::CLOCK).on_hover_text(
+                                                        "В очереди на этом устройстве",
+                                                    );
+                                                    if msg.error.is_some()
+                                                        && icon_button(
+                                                            ui,
+                                                            icon::X,
+                                                            "Убрать из очереди",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        dismiss = Some(msg.id.clone());
+                                                    }
+                                                });
+                                            }
+                                        });
+                                    })
+                                    .response
+                                    .context_menu(|ui| {
+                                        if ui.button("Копировать").clicked() {
+                                            ui.ctx().copy_text(msg.content.clone());
+                                            ui.close_menu();
+                                        }
+                                    });
+                            },
+                        )
+                        .response;
+                    if let Some((id, align)) = &anchor
+                        && id == &msg.id
+                    {
+                        bubble.scroll_to_me_animation(
+                            Some(*align),
+                            egui::style::ScrollAnimation::none(),
+                        );
+                    }
+                    ui.add_space(5.);
+                }
+                if newer && ui.small_button("Позднее ↓").clicked() {
+                    next = Some(true);
+                }
+            });
+        if !self.s.loading_page
+            && out
+                .inner_rect
+                .contains(ui.input(|i| i.pointer.hover_pos().unwrap_or_default()))
+        {
+            let wheel = ui.input(|i| i.raw_scroll_delta.y);
+            if older && wheel > 0. && out.state.offset.y < 14. {
+                next = Some(false);
+            }
+            if newer
+                && wheel < 0.
+                && out.state.offset.y + out.inner_rect.height() >= out.content_size.y - 14.
+            {
+                next = Some(true);
+            }
+        }
+        if let Some(forward) = next
+            && !self.s.loading_page
+        {
+            let end = if forward {
+                let end = visible_end + tsunagi::config::CHAT_PAGE_SIZE - 2;
+                (end < page.total).then_some(end)
+            } else {
+                Some(page.start + 2)
+            };
+            let mark = if forward {
+                page.messages.last()
+            } else {
+                page.messages.first()
+            }
+            .map(|m| m.id.clone());
+            self.fetch(end);
+            self.s.anchor = mark.map(|id| (id, if forward { Align::Max } else { Align::Min }));
+        }
+        if let Some(message) = dismiss {
+            self.request(Request::Dismiss { message });
+        }
+    }
+}

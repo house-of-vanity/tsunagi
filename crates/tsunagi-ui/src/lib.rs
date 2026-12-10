@@ -20,6 +20,29 @@ pub mod widgets;
 pub fn app_fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    for (name, data) in [
+        (
+            "Noto Symbols",
+            include_bytes!("../fonts/NotoSansSymbols2-Regular.ttf").as_slice(),
+        ),
+        (
+            "Noto Emoji",
+            include_bytes!("../fonts/NotoEmoji.ttf").as_slice(),
+        ),
+    ] {
+        fonts
+            .font_data
+            .insert(name.into(), egui::FontData::from_static(data).into());
+        for family in fonts.families.values_mut() {
+            family.push(name.into());
+        }
+    }
+    // The bundled monospace face also contains common arrows and math symbols.
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .push("Hack".into());
     let mut bold = fonts.families[&egui::FontFamily::Proportional].clone();
     bold.insert(0, "Source Sans Pro Bold".into());
     fonts.font_data.insert(

@@ -179,6 +179,14 @@ pub const AI_CONCURRENCY: usize = 32;
 pub const AI_OBJECT_BYTES: usize = 512 * 1024;
 /// Bound the per-profile replica index, including deletion markers.
 pub const AI_OBJECT_COUNT: usize = 4096;
+/// Turns accepted locally while the chat writer is unavailable.
+pub const CHAT_OUTBOX_LIMIT: usize = 128;
+/// Maximum UTF-8 bytes in one native composer submission.
+pub const CHAT_INPUT_BYTES: usize = 32 * 1024;
+/// Maximum projected messages per native history page.
+pub const CHAT_PAGE_SIZE: usize = 24;
+/// Maximum primitive count per inline drawing.
+pub const CHAT_DRAW_SHAPES: usize = 256;
 
 /// Bounds applied to everything that comes off the network.
 ///
