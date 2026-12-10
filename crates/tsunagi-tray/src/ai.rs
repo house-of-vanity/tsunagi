@@ -276,6 +276,8 @@ impl AiUi {
                 egui::ViewportId::from_hash_of(("ai", &id)),
                 egui::ViewportBuilder::default()
                     .with_title("AI endpoints")
+                    .with_app_id(crate::icon::APP_ID)
+                    .with_icon(crate::icon::window())
                     .with_inner_size([710., 455.])
                     .with_min_inner_size([350., 300.]),
                 |ctx, _| {

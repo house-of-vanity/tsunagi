@@ -10,6 +10,16 @@ systemd-resolved is decided by polkit. There are three ways to run it; pick one.
 > On Debian/Ubuntu and Arch, prefer the native package (`.deb` / `.pkg.tar.zst`)
 > from the release — it does all of the below for you.
 
+The x86_64 archive also includes the desktop tray. To register its launcher
+and icon for the current user, run these commands from the extracted archive
+with `~/.local/bin` on your `PATH`.
+
+```sh
+install -Dm755 tsunagi-tray ~/.local/bin/tsunagi-tray
+install -Dm644 tsunagi-tray.desktop ~/.local/share/applications/tsunagi-tray.desktop
+install -Dm644 tsunagi.svg ~/.local/share/icons/hicolor/scalable/apps/tsunagi.svg
+```
+
 ## Quick install — systemd service as a dedicated user
 
 ```sh

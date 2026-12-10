@@ -26,6 +26,7 @@ short="${version%%-*}"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 0755 "$tray" "$app/Contents/MacOS/tsunagi-tray"
+install -m 0644 "$(dirname "$0")/tsunagi.icns" "$app/Contents/Resources/tsunagi.icns"
 
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -40,6 +41,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <string>cy.hexor.tsunagi.tray</string>
     <key>CFBundleExecutable</key>
     <string>tsunagi-tray</string>
+    <key>CFBundleIconFile</key>
+    <string>tsunagi.icns</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleVersion</key>
@@ -57,7 +60,11 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 
 if command -v codesign >/dev/null 2>&1; then
+    # Validate the resource Finder and Spotlight will resolve from the bundle.
+    icon=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$app/Contents/Info.plist")
+    sips -g format "$app/Contents/Resources/$icon" | grep -q 'format: icns'
     codesign --force --deep --sign - "$app"
+    codesign --verify --strict "$app"
 fi
 
 echo "built $app"

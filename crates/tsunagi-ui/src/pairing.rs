@@ -113,7 +113,11 @@ fn issued(ui: &mut Ui, code: &PairingCode) {
 }
 
 /// Display a large QR in its own desktop viewport or in the phone viewport.
-pub fn qr_window(ctx: &Context, group: Option<&DeviceGroup>, mobile: bool) {
+pub fn qr_window(
+    ctx: &Context,
+    group: Option<&DeviceGroup>,
+    desktop: Option<egui::ViewportBuilder>,
+) {
     let id = egui::Id::new("pair-qr-open");
     let cache = id.with("symbol");
     let Some((code, _)) = group
@@ -163,15 +167,10 @@ pub fn qr_window(ctx: &Context, group: Option<&DeviceGroup>, mobile: bool) {
         ui.monospace(code.expose());
     };
     let mut open = true;
-    if mobile {
-        egui::Window::new("Pair device")
-            .open(&mut open)
-            .resizable(false)
-            .show(ctx, paint);
-    } else {
+    if let Some(viewport) = desktop {
         ctx.show_viewport_immediate(
             egui::ViewportId::from_hash_of("pair-qr"),
-            egui::ViewportBuilder::default()
+            viewport
                 .with_title("Tsunagi pairing code")
                 .with_inner_size([372., 402.])
                 .with_min_inner_size([280., 310.]),
@@ -182,6 +181,11 @@ pub fn qr_window(ctx: &Context, group: Option<&DeviceGroup>, mobile: bool) {
                 egui::CentralPanel::default().show(child, |ui| ui.vertical_centered(paint));
             },
         );
+    } else {
+        egui::Window::new("Pair device")
+            .open(&mut open)
+            .resizable(false)
+            .show(ctx, paint);
     }
     if !open {
         ctx.data_mut(|d| d.remove::<bool>(id));

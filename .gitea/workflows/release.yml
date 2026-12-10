@@ -169,6 +169,9 @@ jobs:
               cp dist/linux/tsunagi.service dist/linux/install.sh \
                  dist/linux/50-tsunagi-resolved.rules "$stage/"
               cp dist/linux/README.md "$stage/INSTALL.md"
+              if [[ -f "$stage/tsunagi-tray" ]]; then
+                cp dist/linux/tsunagi-tray.desktop dist/linux/tsunagi.svg "$stage/"
+              fi
               ;;
             macOS)
               cp dist/macos/cy.hexor.tsunagi.plist "$stage/"

@@ -16,6 +16,11 @@ if grep -Fxq 'application-debuggable' <<< "$badging"; then
     echo "The release APK enables Android debugging" >&2
     exit 1
 fi
+launcher_icon=$(sed -n "s/^application: .* icon='\([^']*\)'.*/\1/p" <<< "$badging")
+if [[ -z "$launcher_icon" ]] || ! unzip -tq "$apk" "$launcher_icon" >/dev/null; then
+    echo "Missing launcher icon in the release APK" >&2
+    exit 1
+fi
 if ! grep -Fxq "native-code: 'arm64-v8a'" <<< "$badging"; then
     echo "Expected an arm64-v8a APK" >&2
     exit 1

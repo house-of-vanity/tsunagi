@@ -517,7 +517,7 @@ impl Phone {
                         ui.spinner();
                     }
                 });
-                tsunagi_ui::pairing::qr_window(ctx, self.group.as_ref(), true);
+                tsunagi_ui::pairing::qr_window(ctx, self.group.as_ref(), None);
                 system = self.pairing.pairing.take_input().map(|r| match r {
                     tsunagi_ui::pairing::Input::Paste => SystemAction::PastePair,
                     tsunagi_ui::pairing::Input::Scan => SystemAction::ScanPair,

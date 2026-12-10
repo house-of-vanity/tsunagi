@@ -99,7 +99,11 @@ impl eframe::App for App {
                 .as_ref()
                 .and_then(|r| r.as_ref().ok())
                 .map(AsRef::as_ref),
-            false,
+            Some(
+                egui::ViewportBuilder::default()
+                    .with_app_id(crate::icon::APP_ID)
+                    .with_icon(crate::icon::window()),
+            ),
         );
         self.agent.ai.windows(ctx);
         if state.monitor_open {

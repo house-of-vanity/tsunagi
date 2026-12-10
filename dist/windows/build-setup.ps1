@@ -25,3 +25,4 @@ $stage = (Resolve-Path $BinaryDirectory).Path
   "/DWintunDir=$(Join-Path $PWD 'wintun-dl/wintun/bin/amd64')" `
   "/O$PWD" (Join-Path $PSScriptRoot 'tsunagi.iss')
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
+& "$PSScriptRoot/test-icons.ps1" "$stage/tsng.exe" "$stage/tsunagi-tray.exe" "$PWD/tsunagi-setup-$version-x86_64.exe"
