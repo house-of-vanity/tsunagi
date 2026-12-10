@@ -1,7 +1,7 @@
 [package]
 name = "tsunagi"
 build = "../../dist/windows/build-resource.rs"
-version = "1.0.18"
+version = "1.0.19"
 description = "The tsunagi command line agent."
 edition.workspace = true
 rust-version.workspace = true
@@ -17,11 +17,11 @@ winresource = { version = "0.1.34", default-features = false }
 
 [dependencies]
 tsunagi-ai = { path = "../tsunagi-ai" }
-tsunagi-runtime = { path = "../tsunagi-runtime", version = "1.0.18" }
-tsunagi-core = { path = "../tsunagi-core", version = "1.0.18", features = ["tun-device", "dns-publish"] }
-tsunagi-wireguard = { path = "../tsunagi-wireguard", version = "1.0.18" }
-tsunagi-wg-quic = { path = "../tsunagi-wg-quic", version = "1.0.18" }
-tsunagi-tcp-tls = { path = "../tsunagi-tcp-tls", version = "1.0.18" }
+tsunagi-runtime = { path = "../tsunagi-runtime", version = "1.0.19" }
+tsunagi-core = { path = "../tsunagi-core", version = "1.0.19", features = ["tun-device", "dns-publish"] }
+tsunagi-wireguard = { path = "../tsunagi-wireguard", version = "1.0.19" }
+tsunagi-wg-quic = { path = "../tsunagi-wg-quic", version = "1.0.19" }
+tsunagi-tcp-tls = { path = "../tsunagi-tcp-tls", version = "1.0.19" }
 iroh.workspace = true
 tokio = { version = "1.53", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "signal"] }
 tracing.workspace = true
