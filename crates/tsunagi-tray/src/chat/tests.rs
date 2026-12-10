@@ -3,6 +3,95 @@ use super::*;
 use tokio::sync::mpsc;
 
 #[test]
+fn code_actions_receive_pointer_input_inside_the_message_context_menu() {
+    let (tx, _) = mpsc::channel(8);
+    let (_, rx) = mpsc::channel(8);
+    let mut chat = Chat {
+        client: client::Client {
+            tx,
+            rx,
+            switch: mpsc::channel(1).0,
+        },
+        s: State {
+            connected: true,
+            ..Default::default()
+        },
+    };
+    let content = "Ответ\n```python\nreturn 42\n```";
+    chat.s.blocks.push(drawing::blocks(content, false));
+    chat.s
+        .page
+        .messages
+        .push(tsunagi_ai::conversation::Message {
+            id: "m".into(),
+            role: "assistant".into(),
+            content: content.into(),
+            provider: "codex".into(),
+            model: String::new(),
+            pending: false,
+            error: None,
+        });
+    let ctx = egui::Context::default();
+    ctx.set_fonts(tsunagi_ui::app_fonts());
+    let mut now = 0.;
+    let mut frame = |events| {
+        now += 0.2;
+        ctx.run(
+            egui::RawInput {
+                time: Some(now),
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(740., 510.),
+                )),
+                ..Default::default()
+            },
+            |ctx| chat.draw(ctx),
+        )
+    };
+    frame(vec![]);
+    let mut output = frame(vec![]);
+    for action in [icon::COPY, "Код · python"] {
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains(action) => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap();
+        for pressed in [true, false] {
+            output = frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+        if action == icon::COPY {
+            assert!(
+                output
+                    .platform_output
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c,egui::OutputCommand::CopyText(t) if t=="return 42\n"))
+            );
+        }
+        output = frame(vec![]);
+    }
+    assert!(
+        output.shapes.iter().any(
+            |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("return 42"))
+        )
+    );
+}
+
+#[test]
 fn both_bubble_styles_have_high_contrast_in_each_default_theme() {
     let luminance = |color: egui::Color32| {
         let c = egui::Rgba::from(color);

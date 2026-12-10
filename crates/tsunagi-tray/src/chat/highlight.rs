@@ -230,9 +230,14 @@ impl egui::cache::ComputerMut<Key<'_>, LayoutJob> for Highlighter {
     }
 }
 pub(super) fn show(ui: &mut egui::Ui, language: &str, source: &str) {
+    // The last newline separates the content from its closing fence.
+    let display = source
+        .strip_suffix("\r\n")
+        .or_else(|| source.strip_suffix('\n'))
+        .unwrap_or(source);
     let key = (
         language,
-        source,
+        display,
         ui.visuals().dark_mode,
         ui.visuals().text_color(),
         egui::TextStyle::Monospace
@@ -241,17 +246,82 @@ pub(super) fn show(ui: &mut egui::Ui, language: &str, source: &str) {
             .max(14.)
             .to_bits(),
     );
-    let job = ui.ctx().memory_mut(|m| {
+    let mut job = ui.ctx().memory_mut(|m| {
         m.caches
             .cache::<egui::cache::FrameCache<LayoutJob, Highlighter>>()
             .get(key)
     });
-    ui.add(egui::Label::new(job).wrap().selectable(true));
+    let font = FontId::monospace(11.5);
+    let count = display.bytes().filter(|b| *b == b'\n').count() + 1;
+    let gutter = ui.fonts(|f| f.glyph_width(&font, '0')) * (count.ilog10() + 1) as f32 + 5.;
+    let gap = 9.;
+    job.wrap.max_width = (ui.available_width() - gutter - gap).max(12.);
+    let galley = ui.painter().layout_job(job);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(gutter, galley.size().y), egui::Sense::hover());
+        let muted = ui.visuals().text_color().gamma_multiply(0.55);
+        let mut first = true;
+        let mut number = 0;
+        for row in &galley.rows {
+            if first {
+                number += 1;
+                let center = egui::pos2(rect.right(), rect.top() + row.rect.center().y);
+                if center.y >= ui.clip_rect().top() - font.size
+                    && center.y <= ui.clip_rect().bottom() + font.size
+                {
+                    ui.painter().text(
+                        center,
+                        egui::Align2::RIGHT_CENTER,
+                        number,
+                        font.clone(),
+                        muted,
+                    );
+                }
+            }
+            first = row.ends_with_newline;
+        }
+        ui.add(egui::Label::new(galley).selectable(true));
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gutter_counts_source_lines_and_skips_continuations() {
+        let ctx = egui::Context::default();
+        let source = "a long expression that wraps several times\n\nreturn 42\n";
+        let frame = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(136., 400.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_width(120.);
+                    show(ui, "python", source);
+                });
+            },
+        );
+        let mut labels = std::collections::BTreeMap::new();
+        for shape in frame.shapes {
+            if let egui::Shape::Text(t) = shape.shape
+                && let Ok(n) = t.galley.text().parse::<usize>()
+            {
+                labels.insert(n, t.visual_bounding_rect().center().y);
+            }
+        }
+        assert_eq!(labels.len(), 3);
+        assert!(
+            labels[&2] - labels[&1] > 1.5 * (labels[&3] - labels[&2]),
+            "{labels:?}"
+        );
+    }
     #[test]
     fn comments_and_strings_keep_their_contents_and_unknown_languages_stay_readable() {
         for (lang, source, expected) in [

@@ -499,70 +499,87 @@ impl Chat {
                                 } else {
                                     max_width
                                 };
-                                egui::Frame::new()
-                                    .fill(fill)
-                                    .corner_radius(8)
-                                    .inner_margin(egui::Margin::symmetric(10, 7))
-                                    .show(ui, |ui| {
-                                        ui.set_max_width(content_width);
-                                        ui.visuals_mut().override_text_color = Some(ink);
-                                        ui.style_mut()
-                                            .text_styles
-                                            .insert(egui::TextStyle::Body, text_font);
-                                        ui.vertical(|ui| {
-                                            let mut body = parts.iter().enumerate();
-                                            if !user {
-                                                let provider = if msg.provider.is_empty() {
-                                                    self.s
-                                                        .choices
-                                                        .iter()
-                                                        .find(|c| msg.model.starts_with(&prefix(c)))
-                                                        .map_or("", |c| &c.provider)
-                                                } else {
-                                                    &msg.provider
-                                                };
-                                                ui.horizontal_top(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 5.;
-                                                    icons::show(ui, provider, 16.);
-                                                    if let Some((idx, first)) = body.next() {
-                                                        drawing::show(ui, first, (&msg.id, idx));
-                                                    } else if page.busy {
-                                                        ui.spinner();
+                                // Register the bubble first so its context menu sits behind its controls.
+                                ui.scope_builder(
+                                    egui::UiBuilder::new().sense(egui::Sense::click()),
+                                    |ui| {
+                                        egui::Frame::new()
+                                            .fill(fill)
+                                            .corner_radius(8)
+                                            .inner_margin(egui::Margin::symmetric(10, 7))
+                                            .show(ui, |ui| {
+                                                ui.set_max_width(content_width);
+                                                ui.visuals_mut().override_text_color = Some(ink);
+                                                ui.style_mut()
+                                                    .text_styles
+                                                    .insert(egui::TextStyle::Body, text_font);
+                                                ui.vertical(|ui| {
+                                                    let mut body = parts.iter().enumerate();
+                                                    if !user {
+                                                        let provider = if msg.provider.is_empty() {
+                                                            self.s
+                                                                .choices
+                                                                .iter()
+                                                                .find(|c| {
+                                                                    msg.model
+                                                                        .starts_with(&prefix(c))
+                                                                })
+                                                                .map_or("", |c| &c.provider)
+                                                        } else {
+                                                            &msg.provider
+                                                        };
+                                                        ui.horizontal_top(|ui| {
+                                                            ui.spacing_mut().item_spacing.x = 5.;
+                                                            icons::show(ui, provider, 16.);
+                                                            if let Some((idx, first)) = body.next()
+                                                            {
+                                                                drawing::show(
+                                                                    ui,
+                                                                    first,
+                                                                    (&msg.id, idx),
+                                                                );
+                                                            } else if page.busy {
+                                                                ui.spinner();
+                                                            }
+                                                        });
+                                                    }
+                                                    for (idx, part) in body {
+                                                        drawing::show(ui, part, (&msg.id, idx));
+                                                    }
+                                                    if let Some(e) = &msg.error {
+                                                        ui.colored_label(
+                                                            ui.visuals().error_fg_color,
+                                                            e,
+                                                        );
+                                                    }
+                                                    if msg.pending {
+                                                        ui.horizontal(|ui| {
+                                                            ui.weak(icon::CLOCK).on_hover_text(
+                                                                "В очереди на этом устройстве",
+                                                            );
+                                                            if msg.error.is_some()
+                                                                && icon_button(
+                                                                    ui,
+                                                                    icon::X,
+                                                                    "Убрать из очереди",
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                dismiss = Some(msg.id.clone());
+                                                            }
+                                                        });
                                                     }
                                                 });
-                                            }
-                                            for (idx, part) in body {
-                                                drawing::show(ui, part, (&msg.id, idx));
-                                            }
-                                            if let Some(e) = &msg.error {
-                                                ui.colored_label(ui.visuals().error_fg_color, e);
-                                            }
-                                            if msg.pending {
-                                                ui.horizontal(|ui| {
-                                                    ui.weak(icon::CLOCK).on_hover_text(
-                                                        "В очереди на этом устройстве",
-                                                    );
-                                                    if msg.error.is_some()
-                                                        && icon_button(
-                                                            ui,
-                                                            icon::X,
-                                                            "Убрать из очереди",
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        dismiss = Some(msg.id.clone());
-                                                    }
-                                                });
-                                            }
-                                        });
-                                    })
-                                    .response
-                                    .context_menu(|ui| {
-                                        if ui.button("Копировать").clicked() {
-                                            ui.ctx().copy_text(msg.content.clone());
-                                            ui.close_menu();
-                                        }
-                                    });
+                                            });
+                                    },
+                                )
+                                .response
+                                .context_menu(|ui| {
+                                    if ui.button("Копировать").clicked() {
+                                        ui.ctx().copy_text(msg.content.clone());
+                                        ui.close_menu();
+                                    }
+                                });
                             },
                         )
                         .response;
