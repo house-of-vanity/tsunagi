@@ -30,6 +30,8 @@ struct Display {
     touch: TouchInput,
     start: Instant,
     ime: i32,
+    draft_session: jlong,
+    draft: Option<(egui::Id, String, [usize; 2])>,
     exit_active: bool,
 }
 thread_local! { static DISPLAY: RefCell<Option<Display>> = const {RefCell::new(None)}; }
@@ -64,6 +66,7 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_surface(
     let cache = env.get_string(&cache).ok().map(String::from);
     DISPLAY.with_borrow_mut(|d| {
         // If Android discarded the old EGL context, its GPU resources are already gone.
+        let draft_session = d.as_ref().map_or(0, |old| old.draft_session);
         let mut ui = d
             .take()
             .map(|old| {
@@ -85,6 +88,8 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_surface(
             touch: TouchInput::default(),
             start: Instant::now(),
             ime: -1,
+            draft_session,
+            draft: None,
             exit_active: false,
         });
     });
@@ -175,8 +180,34 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_draw(
                 );
             }
         }
+        let draft =
+            d.ui.active_chat()
+                .and_then(|chat| chat.focused_draft(&d.ctx));
         let ime = if output.platform_output.ime.is_none() {
             0
+        } else if let Some((id, value, selection)) = draft {
+            // External edits (touch selection, hardware keys, send, switching chat)
+            // invalidate the keyboard's snapshot. Its own edits are already mirrored.
+            if d.draft.as_ref().is_none_or(|(old, text, range)| {
+                (*old, text.as_str(), *range) != (id, value, selection)
+            }) && let Ok(text) = env.new_string(value)
+            {
+                d.draft_session = d.draft_session.wrapping_add(1);
+                let _ = env.call_method(
+                    &host,
+                    "draftKeyboard",
+                    "(JLjava/lang/String;III)V",
+                    &[
+                        JValue::Long(d.draft_session),
+                        JValue::Object(&text),
+                        JValue::Int(selection[0] as i32),
+                        JValue::Int(selection[1] as i32),
+                        JValue::Int(tsunagi::config::CHAT_INPUT_BYTES as i32),
+                    ],
+                );
+                d.draft = Some((id, value.to_owned(), selection));
+            }
+            3
         } else if d.ui.secret_focused(&d.ctx) {
             2
         } else {
@@ -184,7 +215,10 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_draw(
         };
         if ime != d.ime {
             d.ime = ime;
-            let _ = env.call_method(&host, "keyboard", "(I)V", &[JValue::Int(ime)]);
+            if ime != 3 {
+                d.draft = None;
+                let _ = env.call_method(&host, "keyboard", "(I)V", &[JValue::Int(ime)]);
+            }
         }
         let ppp = output.pixels_per_point;
         let primitives = d.ctx.tessellate(output.shapes, ppp);
@@ -199,6 +233,36 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_draw(
                 v.repaint_delay.as_millis().clamp(16, 1000) as jlong
             })
     })
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_cy_hexor_tsunagi_Native_editDraft(
+    mut env: JNIEnv,
+    _: JObject,
+    session: jlong,
+    value: JString,
+    anchor: jint,
+    caret: jint,
+) {
+    with_display(|d| {
+        let Some((id, text, range)) = d.draft.as_mut() else {
+            return;
+        };
+        if session != d.draft_session {
+            return;
+        }
+        let Ok(value) = env.get_string(&value) else {
+            return;
+        };
+        let value = String::from(value);
+        let selection = [anchor as usize, caret as usize];
+        if d.ui
+            .active_chat()
+            .is_some_and(|chat| chat.edit_draft(&d.ctx, *id, value.clone(), selection))
+        {
+            *text = value;
+            *range = selection;
+        }
+    });
 }
 #[unsafe(no_mangle)]
 extern "system" fn Java_cy_hexor_tsunagi_Native_touch(

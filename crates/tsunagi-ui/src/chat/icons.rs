@@ -38,6 +38,12 @@ pub(super) fn name(key: &str) -> &str {
 }
 /// Paint provider artwork at the requested logical size.
 pub fn show(ui: &mut egui::Ui, key: &str, size: f32) {
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+    paint(ui, key, rect);
+    response.on_hover_text(name(key));
+}
+
+pub(super) fn paint(ui: &egui::Ui, key: &str, rect: egui::Rect) {
     let glyph = match provider(key).map(|p| &p.art) {
         Some(Artwork::Glyph(icon)) => *icon,
         Some(Artwork::Png(bytes)) => {
@@ -56,14 +62,23 @@ pub fn show(ui: &mut egui::Ui, key: &str, size: f32) {
                 Some(t)
             });
             if let Some(t) = handle {
-                ui.image((t.id(), egui::Vec2::splat(size)))
-                    .on_hover_text(name(key));
+                ui.painter().image(
+                    t.id(),
+                    rect,
+                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                    egui::Color32::WHITE,
+                );
                 return;
             }
             icon::PLUG
         }
         None => icon::PLUG,
     };
-    ui.label(egui::RichText::new(glyph).size(size))
-        .on_hover_text(name(key));
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        glyph,
+        egui::FontId::proportional(rect.height()),
+        ui.visuals().text_color(),
+    );
 }

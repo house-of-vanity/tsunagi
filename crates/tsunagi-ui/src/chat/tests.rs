@@ -3,6 +3,216 @@ use super::*;
 use tokio::sync::mpsc;
 
 #[test]
+fn live_blocks_inherit_the_last_click_and_reopened_history_is_collapsed() {
+    let peer = tsunagi::DeviceIdentity::generate().endpoint_id();
+    let chat = ChatRef {
+        home: peer,
+        id: "ab".repeat(16),
+    };
+    let content = "```rust\n42\n```";
+    let msg = |id: &str| tsunagi_ai::conversation::Message {
+        id: id.into(),
+        role: "assistant".into(),
+        provider: "http".into(),
+        model: "demo".into(),
+        content: content.into(),
+        notice: None,
+        stats: None,
+        error: None,
+        pending: false,
+    };
+    let mut page = Page {
+        total: 1,
+        messages: vec![msg("old")],
+        ..Page::default()
+    };
+    let mut folds = Folds::default();
+    let observe = |folds: &mut Folds, page: &Page| {
+        folds.observe(
+            page,
+            &page
+                .messages
+                .iter()
+                .map(|m| drawing::blocks(&m.content, false))
+                .collect::<Vec<_>>(),
+        )
+    };
+    observe(&mut folds, &page);
+    assert!(folds.states.values().all(|open| !open));
+    let click = |message: &str, open, clock| FoldEvent {
+        fold: Fold {
+            chat: chat.clone(),
+            message: message.into(),
+            block: 0,
+            open,
+        },
+        order: (clock, peer),
+    };
+    folds.received(click("old", true, 1));
+    page.messages.push(msg("new"));
+    page.total += 1;
+    observe(&mut folds, &page);
+    assert_eq!(folds.states.get(&("new".into(), 0)), Some(&true));
+    folds.received(click("new", false, 2));
+    page.messages.push(msg("last"));
+    page.total += 1;
+    observe(&mut folds, &page);
+    assert_eq!(folds.states.get(&("last".into(), 0)), Some(&false));
+    folds.received(click("last", true, 3));
+    folds.open_view();
+    observe(&mut folds, &page);
+    assert!(folds.states.values().all(|open| !open) && folds.default_open);
+}
+
+#[test]
+fn markdown_renders_emphasis_code_and_nested_lists_without_delimiters() {
+    let body = markdown::parse("## Тема\n\n1. **Бигль**\n   - `win-lms`\n2. *Готово*");
+    let job = body.layout(&egui::Style::default());
+    assert!(
+        job.text.contains("1. Бигль")
+            && job.text.contains("• win-lms")
+            && job.text.contains("2. Готово")
+    );
+    assert!(!job.text.contains(['*', '`', '#']));
+    let style = |target: &str| {
+        &job.sections
+            .iter()
+            .find(|s| &job.text[s.byte_range.clone()] == target)
+            .unwrap()
+            .format
+    };
+    assert_eq!(
+        style("Бигль").font_id.family,
+        egui::FontFamily::Name("Bold".into())
+    );
+    assert_eq!(style("win-lms").font_id.family, egui::FontFamily::Monospace);
+    assert!(style("Готово").italics);
+}
+
+#[test]
+fn home_launcher_fills_the_mobile_and_desktop_row() {
+    let ctx = egui::Context::default();
+    for (width, os) in [
+        (360., egui::os::OperatingSystem::Android),
+        (640., egui::os::OperatingSystem::Windows),
+    ] {
+        ctx.set_os(os);
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 420.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let width = ui.available_width();
+                    let r = crate::widgets::airs_launcher(ui, None);
+                    assert!((r.rect.width() - width).abs() < 1.);
+                    assert!(r.rect.height() <= 38.);
+                });
+            },
+        );
+    }
+}
+
+#[test]
+fn keyboard_edits_preserve_unicode_selection_and_cannot_cross_chats() {
+    let (tx, _) = mpsc::channel(8);
+    let (_, rx) = mpsc::channel(8);
+    let mut chat = Chat {
+        client: client::Client {
+            tx,
+            rx,
+            switch: mpsc::channel(1).0,
+        },
+        s: State {
+            focus: true,
+            ..Default::default()
+        },
+    };
+    let ctx = egui::Context::default();
+    let _ = ctx.run(Default::default(), |ctx| chat.draw(ctx));
+    let (id, _, _) = chat.focused_draft(&ctx).unwrap();
+    assert!(chat.edit_draft(&ctx, id, "🐶. привет".into(), [9, 3]));
+    let _ = ctx.run(Default::default(), |ctx| chat.draw(ctx));
+    assert_eq!(chat.focused_draft(&ctx), Some((id, "🐶. привет", [9, 3])));
+    assert!(!chat.edit_draft(&ctx, id, "x".into(), [3, 3]));
+    chat.open(Some(ChatRef {
+        home: tsunagi::DeviceIdentity::generate().endpoint_id(),
+        id: "ab".repeat(16),
+    }));
+    assert!(!chat.edit_draft(&ctx, id, "late".into(), [4, 4]));
+    assert_eq!(chat.s.drafts.get(&None).unwrap(), "🐶. привет");
+}
+
+#[test]
+fn codex_progress_follows_only_the_active_reply_and_clears_on_completion() {
+    let (tx, _) = mpsc::channel(8);
+    let (updates, rx) = mpsc::channel(8);
+    let thread = ChatRef {
+        home: tsunagi::DeviceIdentity::generate().endpoint_id(),
+        id: "ab".repeat(16),
+    };
+    let mut chat = Chat {
+        client: client::Client {
+            tx,
+            rx,
+            switch: mpsc::channel(1).0,
+        },
+        s: State {
+            active: Some(thread.clone()),
+            ..Default::default()
+        },
+    };
+    let msg = tsunagi_ai::conversation::Message {
+        id: "reply".into(),
+        role: "assistant".into(),
+        provider: "codex".into(),
+        model: String::new(),
+        content: "Вступление.".into(),
+        notice: None,
+        stats: None,
+        error: None,
+        pending: false,
+    };
+    let mut page = Page {
+        busy: true,
+        token: Some(msg.id.clone()),
+        messages: vec![msg],
+        total: 1,
+        codex_activity: Some(tsunagi_ai::conversation::CodexActivity::Thinking),
+        ..Default::default()
+    };
+    for (busy, waiting, visible) in [
+        (true, false, true),
+        (true, true, false),
+        (false, false, false),
+    ] {
+        page.version += 1;
+        page.busy = busy;
+        page.waiting = waiting;
+        if !busy {
+            page.token = None;
+        }
+        assert!(
+            updates
+                .try_send(client::Update::Page(thread.clone(), None, page.clone()))
+                .is_ok()
+        );
+        chat.changes();
+        assert_eq!(
+            matches!(
+                chat.s.blocks[0].last(),
+                Some(drawing::Block::Pending("Codex обдумывает ответ…"))
+            ),
+            visible
+        );
+    }
+}
+
+#[test]
 fn code_actions_receive_pointer_input_inside_the_message_context_menu() {
     let (tx, _) = mpsc::channel(8);
     let (_, rx) = mpsc::channel(8);
@@ -30,6 +240,7 @@ fn code_actions_receive_pointer_input_inside_the_message_context_menu() {
             model: String::new(),
             pending: false,
             notice: None,
+            stats: None,
             error: None,
         });
     let ctx = egui::Context::default();
@@ -122,6 +333,7 @@ fn previous_and_next_pages_keep_the_visible_rows_in_a_bounded_window() {
                 provider: String::new(),
                 pending: false,
                 notice: None,
+                stats: None,
                 error: None,
             })
             .collect(),
@@ -196,6 +408,7 @@ fn selecting_the_next_provider_preserves_history_and_an_acknowledged_draft() {
             error: None,
             pending: false,
             notice: None,
+            stats: None,
         }],
         ..Default::default()
     };

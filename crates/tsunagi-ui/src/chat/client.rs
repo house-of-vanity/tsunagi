@@ -7,6 +7,7 @@ use tsunagi::iroh_types::EndpointId;
 use tsunagi_ai::conversation::{ChatRef, Choice, Page, Request, Summary};
 
 pub(super) enum Update {
+    Folds(Vec<tsunagi_ai::conversation::FoldEvent>),
     Connected(EndpointId, EndpointId, String),
     Profiles(Vec<ProfileInfo>),
     Switched(Result<(), String>),
@@ -54,26 +55,64 @@ impl Session {
             profiles: profiles.entries,
         })
     }
-    async fn api<T: DeserializeOwned>(&self, cmd: &Request) -> Result<T, String> {
-        let response = self
-            .http
+    async fn request(&self, cmd: &Request) -> Result<reqwest::Response, String> {
+        self.http
             .post(&self.url)
             .bearer_auth(&self.key)
             .json(cmd)
             .send()
             .await
-            .map_err(|_| "Агент недоступен")?;
+            .map_err(|e| {
+                if e.is_timeout() {
+                    "Истекло время ожидания ответа агента"
+                } else {
+                    "Не удалось подключиться к локальному агенту"
+                }
+                .into()
+            })
+    }
+    async fn api<T: DeserializeOwned>(&self, cmd: &Request) -> Result<T, String> {
+        Self::decode(self.request(cmd).await?).await
+    }
+    async fn decode<T: DeserializeOwned>(response: reqwest::Response) -> Result<T, String> {
         if !response.status().is_success() {
+            let status = response.status();
             let v: Value = response.json().await.unwrap_or_default();
-            return Err(v["error"]["message"]
-                .as_str()
-                .unwrap_or("Профиль изменился или агент недоступен")
-                .to_owned());
+            return Err(format!(
+                "{} · HTTP {}",
+                v["error"]["message"]
+                    .as_str()
+                    .unwrap_or(match status.as_u16() {
+                        404 =>
+                            "У агента нет этого маршрута Airs. Проверьте версию запущенного агента",
+                        401 | 403 => "Нет доступа к чату активного профиля",
+                        409 => "Состояние чата изменилось",
+                        _ => "Агент отклонил запрос Airs",
+                    }),
+                status.as_u16()
+            ));
         }
         response
             .json()
             .await
             .map_err(|_| "Некорректный ответ агента".into())
+    }
+
+    async fn watch(
+        &self,
+        since: [u64; 2],
+        after: Option<u64>,
+        legacy: &mut bool,
+    ) -> Result<([u64; 2], u64, Vec<tsunagi_ai::conversation::FoldEvent>), String> {
+        if !*legacy {
+            let response = self.request(&Request::WatchScreen { since, after }).await?;
+            // Older native agents reject an unknown tagged request while decoding its body.
+            if response.status() != reqwest::StatusCode::UNPROCESSABLE_ENTITY {
+                return Self::decode(response).await;
+            }
+            *legacy = true;
+        }
+        Ok((self.api(&Request::Watch { since }).await?, 0, Vec::new()))
     }
 }
 #[derive(Clone)]
@@ -140,14 +179,15 @@ async fn follow(
     commands: &mut mpsc::Receiver<(EndpointId, Request)>,
 ) -> Result<(), String> {
     let mut stamp = [0; 2];
+    let mut after = None;
+    let mut legacy = false;
     let mut last_catalog = std::time::Instant::now();
     loop {
-        let watch = Request::Watch { since: stamp };
         tokio::select! {
             biased;
             cmd = commands.recv() => {
                 let Some((profile, cmd)) = cmd else { return Ok(()) };
-                if profile != s.profile {
+                if profile != s.profile || (legacy && matches!(cmd, Request::SetFold { .. })) {
                     continue;
                 }
                 let result = match &cmd {
@@ -162,8 +202,10 @@ async fn follow(
                 };
                 sink.put(result.unwrap_or_else(Update::Error)).await;
             }
-            result = s.api::<[u64; 2]>(&watch) => {
-                let next = result?;
+            result = s.watch(stamp, after, &mut legacy) => {
+                let (next, cursor, folds) = result?;
+                after = Some(cursor);
+                if !folds.is_empty() { sink.put(Update::Folds(folds)).await; }
                 if next[0] != stamp[0] {
                     sink.put(Update::Inbox(s.api(&Request::Inbox).await?)).await;
                 }

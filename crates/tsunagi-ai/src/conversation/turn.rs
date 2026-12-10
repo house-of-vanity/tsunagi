@@ -20,6 +20,8 @@ pub const AIRS_INSTRUCTIONS: &str = r##"You are Airs, the AI assistant built on 
 enum Delta {
     Text(String),
     Drawing,
+    Codex(CodexActivity),
+    Usage(Option<u64>, Option<u64>),
 }
 enum Failure {
     Unavailable,
@@ -35,8 +37,9 @@ impl From<&str> for Failure {
         Self::Invalid(s.into())
     }
 }
-async fn stream(mut reply: AiReply, tx: mpsc::Sender<Delta>) -> Result<(), Failure> {
+async fn stream(mut reply: AiReply, tx: mpsc::Sender<Delta>, codex: bool) -> Result<(), Failure> {
     let mut drawings = tools::DrawCalls::default();
+    let mut previous_usage = (None, None);
     if !reply.content_type.starts_with("text/event-stream") {
         let body = crate::gateway::collect(reply).await.map_err(|e| {
             if e == "Provider response exceeds limit" {
@@ -46,6 +49,7 @@ async fn stream(mut reply: AiReply, tx: mpsc::Sender<Delta>) -> Result<(), Failu
             }
         })?;
         let v: Value = serde_json::from_slice(&body).map_err(|_| "Invalid provider response")?;
+        send_usage(&v, &mut previous_usage, &tx).await?;
         let message = &v["choices"][0]["message"];
         drawings.append(message)?;
         let text =
@@ -85,6 +89,15 @@ async fn stream(mut reply: AiReply, tx: mpsc::Sender<Delta>) -> Result<(), Failu
                 if v.get("error").is_some() {
                     return Err(Failure::Unavailable);
                 }
+                send_usage(&v, &mut previous_usage, &tx).await?;
+                if codex
+                    && let Some(value) = v.get("tsunagi_activity")
+                    && let Ok(activity) = CodexActivity::deserialize(value)
+                {
+                    tx.send(Delta::Codex(activity))
+                        .await
+                        .map_err(|_| "Response cancelled")?;
+                }
                 let drawing = drawings.drawing();
                 drawings.append(&v["choices"][0]["delta"])?;
                 if !drawing && drawings.drawing() {
@@ -117,6 +130,25 @@ async fn stream(mut reply: AiReply, tx: mpsc::Sender<Delta>) -> Result<(), Failu
         Err(Failure::Unavailable)
     }
 }
+async fn send_usage(
+    v: &Value,
+    previous: &mut (Option<u64>, Option<u64>),
+    tx: &mpsc::Sender<Delta>,
+) -> Result<(), Failure> {
+    let usage = &v["usage"];
+    let counts = (
+        usage["prompt_tokens"].as_u64().or(previous.0),
+        usage["completion_tokens"].as_u64().or(previous.1),
+    );
+    if counts != *previous {
+        *previous = counts;
+        tx.send(Delta::Usage(counts.0, counts.1))
+            .await
+            .map_err(|_| "Response cancelled")?;
+    }
+    Ok(())
+}
+
 pub(super) async fn run(s: &Arc<Service>, p: EndpointId, sub: &Submission) -> Result<bool, String> {
     let id = sub.chat.object()?;
     let (version, mut doc) = match load(s, p, id).await? {
@@ -260,6 +292,7 @@ pub(super) async fn run(s: &Arc<Service>, p: EndpointId, sub: &Submission) -> Re
             if doc["run"]["waiting"] != true {
                 doc["run"]["waiting"] = json!(true);
                 doc["run"]["drawing"] = json!(false);
+                doc["run"]["codexActivity"] = Value::Null;
                 doc["conversation"]["history"]["messages"][&aid]["content"] = json!("");
                 let _ = save(s, p, id, version, Some(&doc)).await;
             }
@@ -286,12 +319,17 @@ pub(super) async fn run(s: &Arc<Service>, p: EndpointId, sub: &Submission) -> Re
         reply["model"] = json!(key);
         reply["modelName"] = json!(name);
         reply["provider"] = json!(choice.provider);
+        let started = Instant::now();
+        let mut stats = TurnStats::default();
+        reply["stats"] = json!(stats);
         doc["route"] =
             json!({"active":key,"selected":key,"network":allowed_network.or(choice.network)});
         doc["conversation"]["models"] = json!([key]);
         doc["run"]["waiting"] = json!(false);
         doc["run"]["drawing"] = json!(false);
+        doc["run"]["codexActivity"] = Value::Null;
         payload["model"] = json!(name);
+        payload["stream_options"] = json!({"include_usage":true});
         if choice.provider == "http" {
             payload["tools"] = json!([tools::draw_tool()]);
         } else if let Some(o) = payload.as_object_mut() {
@@ -331,7 +369,12 @@ pub(super) async fn run(s: &Arc<Service>, p: EndpointId, sub: &Submission) -> Re
             };
             let mut reply = invoke(&payload).await.map_err(|_| Failure::Unavailable)?;
             if tools && matches!(reply.status, 400 | 422) {
-                // Text-only HTTP adapters often reject the tools field at validation.
+                if let Some(fields) = payload.as_object_mut() {
+                    fields.remove("stream_options");
+                }
+                reply = invoke(&payload).await.map_err(|_| Failure::Unavailable)?;
+            }
+            if tools && matches!(reply.status, 400 | 422) {
                 if let Some(fields) = payload.as_object_mut() {
                     fields.remove("tools");
                 }
@@ -348,13 +391,14 @@ pub(super) async fn run(s: &Arc<Service>, p: EndpointId, sub: &Submission) -> Re
                     },
                 );
             }
-            stream(reply, tx).await
+            stream(reply, tx, choice.provider == "codex").await
         };
         tokio::pin!(generate);
         let mut result = None;
         let mut buf = String::new();
         let mut encoded = 0;
         let mut published = 0;
+        let mut usage_dirty = false;
         let mut last = Instant::now();
         let mut progress = Instant::now();
         let mut tick = tokio::time::interval(Duration::from_millis(180));
@@ -367,12 +411,29 @@ pub(super) async fn run(s: &Arc<Service>, p: EndpointId, sub: &Submission) -> Re
                     continue;
                 }
                 delta = rx.recv() => match delta {
+                    Some(Delta::Codex(activity)) => {
+                        let phase = json!(activity);
+                        activity_changed = doc["run"]["codexActivity"] != phase;
+                        doc["run"]["codexActivity"] = phase;
+                        progress = Instant::now();
+                    }
                     Some(Delta::Drawing) => {
                         doc["run"]["drawing"]=json!(true);
                         activity_changed=true;
                         progress=Instant::now();
                     }
+                    Some(Delta::Usage(input, output)) => {
+                        stats.input_tokens = input;
+                        stats.output_tokens = output;
+                        usage_dirty = true;
+                        progress = Instant::now();
+                        // Coalesce usage with text on the next publication tick.
+                    }
                     Some(Delta::Text(text)) => {
+                        if !text.is_empty() {
+                            stats.first_text_ms.get_or_insert_with(|| started.elapsed().as_millis() as u64);
+                            stats.characters += text.chars().count() as u64;
+                        }
                         progress = Instant::now();
                         encoded += json!(text).to_string().len() - 2;
                         if encoded + overhead > tsunagi::config::AI_OBJECT_BYTES {
@@ -380,7 +441,9 @@ pub(super) async fn run(s: &Arc<Service>, p: EndpointId, sub: &Submission) -> Re
                             break;
                         }
                         buf.push_str(&text);
-                        if published > 0 { continue; }
+                        activity_changed = !doc["run"]["codexActivity"].is_null();
+                        doc["run"]["codexActivity"] = Value::Null;
+                        if published > 0 && !activity_changed { continue; }
                     }
                     None => {
                         if result.is_none() { result = Some((&mut generate).await); }
@@ -403,8 +466,11 @@ pub(super) async fn run(s: &Arc<Service>, p: EndpointId, sub: &Submission) -> Re
             }
             if activity_changed
                 || published != buf.len()
+                || (usage_dirty && last.elapsed() >= Duration::from_millis(180))
                 || last.elapsed() >= Duration::from_secs(10)
             {
+                stats.elapsed_ms = started.elapsed().as_millis() as u64;
+                doc["conversation"]["history"]["messages"][&aid]["stats"] = json!(stats);
                 doc["conversation"]["history"]["messages"][&aid]["content"] = json!(&buf);
                 let Ok(v) = save(s, p, id, version, Some(&doc)).await else {
                     return Ok(false);
@@ -412,6 +478,7 @@ pub(super) async fn run(s: &Arc<Service>, p: EndpointId, sub: &Submission) -> Re
                 version = v;
                 last = Instant::now();
                 published = buf.len();
+                usage_dirty = false;
             }
         }
         let failure = result.and_then(Result::err);
@@ -431,6 +498,8 @@ pub(super) async fn run(s: &Arc<Service>, p: EndpointId, sub: &Submission) -> Re
             continue;
         }
         let reply = &mut doc["conversation"]["history"]["messages"][&aid];
+        stats.elapsed_ms = started.elapsed().as_millis() as u64;
+        reply["stats"] = json!(stats);
         reply["content"] = json!(buf);
         reply["done"] = json!(true);
         if let Some(err) = failure
@@ -447,5 +516,37 @@ pub(super) async fn run(s: &Arc<Service>, p: EndpointId, sub: &Submission) -> Re
         }
         doc["run"] = Value::Null;
         return Ok(save(s, p, id, version, Some(&doc)).await.is_ok());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn streamed_activity_is_optional_and_stays_out_of_the_reply_text() {
+        for codex in [true, false] {
+            let (send, body) = mpsc::channel(2);
+            let (tx, mut rx) = mpsc::channel(3);
+            let first = "data: {\"tsunagi_activity\":\"think";
+            let last = "ing\"}\n\ndata: {\"tsunagi_activity\":\"future\"}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n";
+            assert!(send.try_send(Ok(first.into())).is_ok());
+            assert!(send.try_send(Ok(last.into())).is_ok());
+            drop(send);
+            let reply = AiReply {
+                status: 200,
+                content_type: "text/event-stream".into(),
+                body,
+            };
+            assert!(stream(reply, tx, codex).await.is_ok());
+            if codex {
+                assert!(matches!(
+                    rx.recv().await,
+                    Some(Delta::Codex(CodexActivity::Thinking))
+                ));
+            }
+            assert!(matches!(rx.recv().await, Some(Delta::Text(text)) if text == "hi"));
+            assert!(rx.recv().await.is_none());
+        }
     }
 }

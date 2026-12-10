@@ -19,6 +19,7 @@ internal object Native {
     external fun draw(host: MeshSurface, width: Int, height: Int, density: Float, serviceStarted: Boolean, landscape: Boolean): Long
     external fun touch(action: Int, id: Int, x: Float, y: Float)
     external fun input(kind: Int, value: String)
+    external fun editDraft(session: Long, text: String, anchor: Int, caret: Int)
     external fun key(key: Int)
     external fun back(host: MeshSurface)
 }

@@ -19,12 +19,22 @@ const PACKAGES: &str = include_str!(concat!(env!("OUT_DIR"), "/dependencies.txt"
 /// Provider and model routes positively observed for the active profile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AirsStatus {
+    /// There is an owner configuration or a usable shared text route.
+    pub chat_available: bool,
     /// Distinct available endpoint routes.
     pub endpoints: usize,
     /// Available text model routes.
     pub models: usize,
     /// Endpoints operated by paired devices of this profile or this machine.
     pub owned: usize,
+}
+/// Owned endpoints remain configurable when offline. A shared endpoint must offer text.
+pub fn chat_available(view: &tsunagi_ai::Snapshot) -> bool {
+    !view.mine.is_empty()
+        || view
+            .rows
+            .iter()
+            .any(|r| r.online && r.models.iter().any(|m| m.kind == "llm"))
 }
 impl From<&tsunagi_ai::Snapshot> for AirsStatus {
     fn from(view: &tsunagi_ai::Snapshot) -> Self {
@@ -43,6 +53,7 @@ impl From<&tsunagi_ai::Snapshot> for AirsStatus {
             }
         }
         Self {
+            chat_available: chat_available(view),
             endpoints: routes.len(),
             models: routes.values().map(|(_, n)| *n).sum(),
             owned: routes.values().filter(|(o, _)| *o).count(),

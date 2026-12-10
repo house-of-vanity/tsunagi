@@ -1,5 +1,6 @@
-//! Native CLI transports. Only visible assistant text is forwarded to the client.
+//! Native CLI transports for visible replies, usage and public turn activity.
 use crate::codex_cli::{self, CliKind};
+use crate::conversation::CodexActivity;
 use serde_json::{Value, json};
 use std::{
     io::{self, Error},
@@ -74,10 +75,35 @@ impl<'a> Answer<'a> {
         }
     }
     fn tokens(&mut self, input: &Value, output: &Value) {
-        if let (Some(i), Some(o)) = (input.as_u64(), output.as_u64()) {
-            self.usage =
-                json!({"prompt_tokens":i,"completion_tokens":o,"total_tokens":i.saturating_add(o)});
+        if let Some(i) = input.as_u64() {
+            self.usage["prompt_tokens"] = json!(i);
         }
+        if let Some(o) = output.as_u64() {
+            self.usage["completion_tokens"] = json!(o);
+        }
+        if let (Some(i), Some(o)) = (
+            self.usage["prompt_tokens"].as_u64(),
+            self.usage["completion_tokens"].as_u64(),
+        ) {
+            self.usage["total_tokens"] = json!(i.saturating_add(o));
+        }
+    }
+    async fn report_tokens(&mut self, input: &Value, output: &Value) -> io::Result<()> {
+        let previous = self.usage.clone();
+        self.tokens(input, output);
+        if self.streaming && previous != self.usage {
+            self.send(format!("data: {}\n\n", self.chunk(json!({}), Value::Null)))
+                .await?;
+        }
+        Ok(())
+    }
+    async fn activity(&self, phase: CodexActivity) -> io::Result<()> {
+        if self.streaming {
+            let mut chunk = self.chunk(json!({}), Value::Null);
+            chunk["tsunagi_activity"] = json!(phase);
+            self.send(format!("data: {chunk}\n\n")).await?;
+        }
+        Ok(())
     }
 }
 async fn event(reader: &mut (impl AsyncBufRead + Unpin)) -> io::Result<Value> {
@@ -164,6 +190,10 @@ async fn codex(
             continue;
         }
         match ev["method"].as_str() {
+            Some("turn/started") => answer.activity(CodexActivity::Working).await?,
+            Some("item/started") if p["item"]["type"] == "reasoning" => {
+                answer.activity(CodexActivity::Thinking).await?;
+            }
             Some("item/agentMessage/delta") => {
                 let item = p["itemId"]
                     .as_str()
@@ -190,7 +220,9 @@ async fn codex(
             }
             Some("thread/tokenUsage/updated") => {
                 let u = &p["tokenUsage"]["last"];
-                answer.tokens(&u["inputTokens"], &u["outputTokens"]);
+                answer
+                    .report_tokens(&u["inputTokens"], &u["outputTokens"])
+                    .await?;
             }
             Some("turn/completed") => {
                 return if p["turn"]["status"] == "completed" {
@@ -214,6 +246,16 @@ async fn claude(
             continue;
         }
         match ev["type"].as_str() {
+            Some("stream_event")
+                if ev["event"]["type"] == "message_start"
+                    || ev["event"]["type"] == "message_delta" =>
+            {
+                let event = &ev["event"];
+                let u = event.get("usage").unwrap_or(&event["message"]["usage"]);
+                answer
+                    .report_tokens(&u["input_tokens"], &u["output_tokens"])
+                    .await?;
+            }
             Some("stream_event") if ev["event"]["delta"]["type"] == "text_delta" => {
                 if let Some(text) = ev["event"]["delta"]["text"].as_str() {
                     answer.delta(text).await?;
@@ -383,6 +425,27 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(event(&mut requests).await.unwrap()["method"], "turn/start");
+        write(
+            &mut events,
+            json!({"method":"turn/started","params":{"threadId":"unrelated","turn":{}}}),
+        )
+        .await
+        .unwrap();
+        write(
+            &mut events,
+            json!({"method":"turn/started","params":{"threadId":ID,"turn":{}}}),
+        )
+        .await
+        .unwrap();
+        assert!(
+            part(&mut rx)
+                .await
+                .contains("\"tsunagi_activity\":\"working\"")
+        );
+        write(&mut events,json!({"method":"item/started","params":{"threadId":ID,"item":{"id":"r","type":"reasoning","summary":["private"]}}})).await.unwrap();
+        let activity = part(&mut rx).await;
+        assert!(activity.contains("\"tsunagi_activity\":\"thinking\""));
+        assert!(!activity.contains("private"));
         for text in ["hel", "lo"] {
             write(&mut events,json!({"method":"item/agentMessage/delta","params":{"threadId":ID,"itemId":"x","delta":text}})).await.unwrap();
             assert!(

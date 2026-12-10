@@ -24,6 +24,7 @@ pub(crate) enum Request {
     Infer(AiCall),
     InferSession(AiCall, [u8; 16]),
     Edit(Option<NetworkId>, Edit),
+    Fold(crate::conversation::FoldEvent),
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Edit {
@@ -138,6 +139,10 @@ impl AiHost for Host {
         Box::pin(async move {
             let s = self.0.upgrade().ok_or("AI service stopped")?;
             match serde_json::from_str(&request).map_err(|_| "Invalid profile operation")? {
+                Request::Fold(event) => {
+                    crate::conversation::folds::receive(&s, p, event)?;
+                    Ok(provider::one(serde_json::Value::Null))
+                }
                 Request::Infer(call) => {
                     let endpoint = s.registry.lookup(p, &call.endpoint())?;
                     s.serve_observed(p, &endpoint, call, None).await

@@ -181,6 +181,8 @@ pub const AI_OBJECT_BYTES: usize = 512 * 1024;
 pub const AI_OBJECT_COUNT: usize = 4096;
 /// Turns accepted locally while the chat writer is unavailable.
 pub const CHAT_OUTBOX_LIMIT: usize = 128;
+/// Maximum recent code-fold clicks retained in memory for active chat screens.
+pub const CHAT_FOLD_EVENTS: usize = 256;
 /// Maximum UTF-8 bytes in one native composer submission.
 pub const CHAT_INPUT_BYTES: usize = 32 * 1024;
 /// Maximum projected messages per native history page.

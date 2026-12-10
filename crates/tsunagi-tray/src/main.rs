@@ -107,13 +107,13 @@ fn window() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let options = eframe::NativeOptions {
-        // A fixed, small window; the whole layout targets this size.
         viewport: egui::ViewportBuilder::default()
             .with_title("tsunagi")
             .with_app_id(icon::APP_ID)
             .with_icon(icon::window())
-            .with_inner_size([288.0, 500.0])
-            .with_resizable(false),
+            .with_inner_size([350.0, 276.0])
+            .with_min_inner_size([296.0, 144.0])
+            .with_resizable(true),
         ..Default::default()
     };
 

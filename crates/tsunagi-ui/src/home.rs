@@ -140,19 +140,21 @@ pub fn draw_network(
     report: &StatusReport,
     offer_exit: bool,
 ) {
-    ui.add_space(5.0);
+    ui.add_space(2.0);
     ui.push_id(&network.network_id, |ui| {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            let open = state.expanded_networks.contains(&network.network_id);
-            if overview(ui, network, report, state, open, traffic) {
-                state.toggle_network(&network.network_id, !open);
-            }
-            if state.expanded_networks.contains(&network.network_id) {
-                ui.separator();
-                draw_network_details(ui, agent, state, traffic, network, report, offer_exit);
-            }
-        });
+        egui::Frame::group(ui.style())
+            .inner_margin(egui::Margin::symmetric(6, 3))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                let open = state.expanded_networks.contains(&network.network_id);
+                if overview(ui, network, report, state, open, traffic) {
+                    state.toggle_network(&network.network_id, !open);
+                }
+                if state.expanded_networks.contains(&network.network_id) {
+                    ui.separator();
+                    draw_network_details(ui, agent, state, traffic, network, report, offer_exit);
+                }
+            });
     });
 }
 
@@ -478,7 +480,7 @@ fn draw_exit_warning(ui: &mut egui::Ui, warning: &exit::Warning) {
 }
 
 /// The join form: aligned name and secret, a generate button, and Join.
-pub fn draw_join(ui: &mut egui::Ui, agent: &dyn Client, join: &mut JoinForm) {
+pub fn draw_join(ui: &mut egui::Ui, agent: &dyn Client, join: &mut JoinForm) -> bool {
     const INPUT_WIDTH: f32 = 208.0;
     ui.label("Join or create a network");
     egui::Grid::new("join")
@@ -548,5 +550,7 @@ pub fn draw_join(ui: &mut egui::Ui, agent: &dyn Client, join: &mut JoinForm) {
         });
         join.secret.zeroize();
         join.revealed = false;
+        return true;
     }
+    false
 }

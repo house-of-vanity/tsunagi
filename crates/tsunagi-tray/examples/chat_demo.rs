@@ -1,5 +1,5 @@
 //! Open the production chat against an isolated, temporary loopback agent.
-//! Usage: chat_demo <directory with tsng and tsunagi-tray> [codex executable] [claude executable]
+//! Usage: chat_demo <binary directory> [--window | --smoke] [codex executable] [claude executable]
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -43,17 +43,37 @@ fn sample_drawing() -> Value {
     }
     json!({"width":370,"height":135,"alt":"Два дня в Киото","shapes":shapes})
 }
-async fn seed(view: &tsunagi_ai::Snapshot) -> Result<()> {
+async fn demo_provider(socket: &Path) -> Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = format!("http://{}", listener.local_addr()?);
+    let app = axum::Router::new()
+        .route("/v1/models", axum::routing::get(|| async {
+            axum::Json(json!({"data":[{"id":"demo"}]}))
+        }))
+        .route("/v1/chat/completions", axum::routing::post(|| async {
+            axum::Json(json!({"choices":[{"message":{"role":"assistant","content":"**Локальное демо Airs**\n\n1. Сообщение доставлено в чат.\n2. Ответ получен от тестового эндпоинта.\n\n```rust\nlet online = true;\n```"}}]}))
+        }));
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    ai(
+        socket,
+        tsunagi_ai::Command::Save {
+            id: None,
+            name: "Local demo".into(),
+            codex: false,
+            cli: Default::default(),
+            selection: None,
+            address,
+            key: None,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+async fn seed(view: &tsunagi_ai::Snapshot, model: &str, provider: &str) -> Result<()> {
     let http = tsunagi_ai::http_client()?.no_proxy().build()?;
-    let selected = view
-        .mine
-        .iter()
-        .find(|r| r.cli == CliKind::Codex)
-        .or_else(|| view.mine.first());
-    let model = selected
-        .map(|r| format!("{}/{}/auto", r.peer, r.id))
-        .unwrap_or_default();
-    let provider = selected.map_or("", |r| r.cli.binary());
     for (title, count, time) in [("Два дня в Киото", 2, 200), ("Проверка прокрутки", 64, 1)]
     {
         let mut history = json!({"messages":{},"currentId":null});
@@ -99,7 +119,12 @@ async fn main() -> Result<()> {
     let bin = PathBuf::from(
         args.next()
             .ok_or("Pass the directory containing the built binaries")?,
-    );
+    )
+    .canonicalize()?;
+    let args: Vec<_> = args.collect();
+    let window = args.iter().any(|a| a == "--window");
+    let smoke = args.iter().any(|a| a == "--smoke");
+    let commands = args.iter().filter(|a| *a != "--window" && *a != "--smoke");
     let exe = |name: &str| bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     let tray = exe("tsunagi-tray");
     let temp = tempfile::Builder::new()
@@ -146,7 +171,8 @@ async fn main() -> Result<()> {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
-    .await??;
+    .await
+    .map_err(|_| "Temporary agent did not open its control socket")??;
     let first = tsunagi::ipc::profiles(&socket, tsunagi::identity::ProfileAction::List)
         .await?
         .active;
@@ -157,10 +183,13 @@ async fn main() -> Result<()> {
     .await?;
     tsunagi::ipc::profiles(&socket, tsunagi::identity::ProfileAction::Select(first)).await?;
     let mut workers = Vec::new();
-    for (kind, path) in [CliKind::Codex, CliKind::Claude].into_iter().zip(args) {
+    if smoke && commands.clone().next().is_some() {
+        return Err("The smoke check uses the local demo endpoint".into());
+    }
+    for (kind, path) in [CliKind::Codex, CliKind::Claude].into_iter().zip(commands) {
         let command = PathBuf::from(path);
         if !command.is_file() {
-            continue;
+            return Err(format!("Missing {} executable", kind.binary()).into());
         }
         let mut worker = process(&tray)
             .current_dir(root)
@@ -205,11 +234,86 @@ async fn main() -> Result<()> {
         .await?;
         workers.push(worker);
     }
+    if workers.is_empty() {
+        demo_provider(&socket).await?;
+    }
     let view = ai(&socket, tsunagi_ai::Command::Workspace).await?;
-    seed(&view).await?;
+    let http = tsunagi_ai::http_client()?.no_proxy().build()?;
+    let key = view
+        .workspace_key
+        .as_deref()
+        .ok_or("Missing workspace key")?;
+    let api = |body: Value| {
+        http.post(format!("{}/native", view.gateway))
+            .bearer_auth(key)
+            .json(&body)
+    };
+    let (model, provider) = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let catalog: Vec<tsunagi_ai::conversation::Choice> = api(json!({"action":"catalog"}))
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            if let Some((c, name)) = catalog
+                .iter()
+                .filter(|c| c.online)
+                .find_map(|c| c.models.first().map(|name| (c, name)))
+            {
+                return Ok::<_, Box<dyn std::error::Error>>((
+                    format!("{}/{}/{name}", c.peer, c.id),
+                    c.provider.clone(),
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    })
+    .await
+    .map_err(|_| "The configured endpoints did not advertise a text model")??;
+    seed(&view, &model, &provider).await?;
+    if window || smoke {
+        for name in ["Home", "Studio", "Lab"] {
+            tsunagi::ipc::join_network_with_broadcast(
+                &socket,
+                name,
+                &tsunagi::identity::NetworkSecret::generate().encode(),
+                Some(false),
+            )
+            .await?;
+        }
+    }
+    if smoke {
+        let chat = json!({"home":view.device, "id":hex::encode(rand::random::<[u8;16]>())});
+        api(json!({"action":"send","chat":chat,"message":hex::encode(rand::random::<[u8;16]>()),"text":"demo","model":model,"provider":provider})).send().await?.error_for_status()?;
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let page: tsunagi_ai::conversation::Page =
+                    api(json!({"action":"page","chat":chat}))
+                        .send()
+                        .await?
+                        .error_for_status()?
+                        .json()
+                        .await?;
+                if page
+                    .messages
+                    .iter()
+                    .any(|m| m.role == "assistant" && m.content.contains("Локальное демо"))
+                    && !page.busy
+                {
+                    return Ok::<_, Box<dyn std::error::Error>>(());
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .map_err(|_| "The local demo endpoint did not finish its reply")??;
+        agent.kill().await?;
+        return Ok(());
+    }
     let status = process(&tray)
         .current_dir(root)
-        .arg("--chat")
+        .arg(if window { "--window" } else { "--chat" })
         .env("TSUNAGI_CONTROL_SOCKET", &socket)
         .status()
         .await?;

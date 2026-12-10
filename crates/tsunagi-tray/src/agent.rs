@@ -19,6 +19,7 @@ use tsunagi::ipc;
 
 use tsunagi_ui::client::Client;
 pub(crate) use tsunagi_ui::client::{Command, Snapshot, VipSaveResult};
+use tsunagi_ui::notifications::{Notice, Notifications};
 
 impl Client for AgentClient {
     fn ai_peer(&self, ui: &mut egui::Ui, network: &str, peer: &str) {
@@ -35,6 +36,7 @@ impl Client for AgentClient {
 /// Handle the UI holds: send commands, read the latest snapshot.
 #[derive(Clone)]
 pub(crate) struct AgentClient {
+    notices: Arc<Mutex<Notifications>>,
     pub(crate) ai: crate::ai::AiUi,
     tx: mpsc::UnboundedSender<DesktopCommand>,
     shared: Arc<Mutex<Snapshot>>,
@@ -53,6 +55,7 @@ enum DesktopCommand {
 impl AgentClient {
     /// Starts the worker on `runtime`, reporting to `ctx` (for repaints).
     pub(crate) fn spawn(runtime: &tokio::runtime::Handle, ctx: egui::Context) -> Self {
+        let notices = Notifications::default();
         let (tx, rx) = mpsc::unbounded_channel();
         let shared = Arc::new(Mutex::new(Snapshot {
             socket: resolve_socket(),
@@ -63,14 +66,24 @@ impl AgentClient {
             rx,
             Arc::clone(&shared),
             Arc::clone(&pending_copy),
+            notices.channel(),
             ctx,
         ));
         Self {
+            notices: Arc::new(Mutex::new(notices)),
             ai: crate::ai::AiUi::new(runtime),
             tx,
             shared,
             pending_copy,
         }
+    }
+
+    /// Route an action result to the window's notification channel.
+    pub(crate) fn notify(&self, notice: Notice) {
+        let _ = lock(&self.notices).channel().send(notice);
+    }
+    pub(crate) fn show_notices(&self, ctx: &egui::Context) {
+        lock(&self.notices).show(ctx);
     }
 
     /// Takes any secret the worker fetched for the clipboard.
@@ -123,9 +136,10 @@ async fn worker(
     mut rx: mpsc::UnboundedReceiver<DesktopCommand>,
     shared: Arc<Mutex<Snapshot>>,
     pending_copy: Arc<Mutex<Option<String>>>,
+    notices: tokio::sync::broadcast::Sender<Notice>,
     ctx: egui::Context,
 ) {
-    refresh(&shared, &ctx).await;
+    refresh(&shared, &notices, &ctx).await;
     loop {
         let interval = {
             let snapshot = lock(&shared);
@@ -139,23 +153,23 @@ async fn worker(
         };
         tokio::select! {
             _ = tokio::time::sleep(interval) => {
-                refresh(&shared, &ctx).await;
+                refresh(&shared, &notices, &ctx).await;
             }
             command = rx.recv() => {
                 let Some(command) = command else { return };
                 let socket = resolve_socket();
                 match command {
-                    DesktopCommand::Agent(command) => run(&socket, command, &shared, &pending_copy, &ctx).await,
+                    DesktopCommand::Agent(command) => run(&socket, command, &shared, &pending_copy, &notices, &ctx).await,
                     DesktopCommand::Profile(action) => {
                         let result = ipc::profiles(&socket, action).await;
-                        lock(&shared).last_action = result.err().map(|e| Err(e.to_string()));
+                        if let Err(e) = result { let _ = notices.send(Err(e.to_string())); }
                     }
                     DesktopCommand::Group(action)=>{
                         let result=ipc::device_group(&socket,action).await;
-                        lock(&shared).last_action=result.err().map(|e|Err(e.to_string()));
+                        if let Err(e) = result { let _ = notices.send(Err(e.to_string())); }
                     }
                 }
-                refresh(&shared, &ctx).await;
+                refresh(&shared, &notices, &ctx).await;
                 lock(&shared).busy = false;
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
             }
@@ -168,7 +182,11 @@ async fn worker(
 /// The socket is looked for again each time: a window opened before the agent
 /// was started would otherwise keep asking the per-user path for ever, while
 /// the service came up at the system one.
-async fn refresh(shared: &Arc<Mutex<Snapshot>>, ctx: &egui::Context) {
+async fn refresh(
+    shared: &Arc<Mutex<Snapshot>>,
+    notices: &tokio::sync::broadcast::Sender<Notice>,
+    ctx: &egui::Context,
+) {
     let socket = resolve_socket();
     let status = ipc::request_status(&socket)
         .await
@@ -187,6 +205,21 @@ async fn refresh(shared: &Arc<Mutex<Snapshot>>, ctx: &egui::Context) {
     };
     {
         let mut guard = lock(shared);
+        let previous = guard.status.as_ref().and_then(|r| r.as_ref().ok());
+        if let Ok(report) = &status {
+            if !report.cache_healthy && previous.is_none_or(|old| old.cache_healthy) {
+                let _ = notices.send(Err("Device cache unavailable".into()));
+            }
+            if let Some(error) = &report.overlay_config_error
+                && previous.and_then(|old| old.overlay_config_error.as_ref()) != Some(error)
+            {
+                let _ = notices.send(Err(format!("Shared overlay interface: {error}")));
+            }
+        } else if let Err(error) = &status
+            && guard.status.as_ref().and_then(|r| r.as_ref().err()) != Some(error)
+        {
+            let _ = notices.send(Err(error.clone()));
+        }
         guard.status = Some(status.map(Arc::new));
         guard.profiles = profiles;
         guard.group = group;
@@ -203,6 +236,7 @@ async fn run(
     command: Command,
     shared: &Arc<Mutex<Snapshot>>,
     pending_copy: &Arc<Mutex<Option<String>>>,
+    notices: &tokio::sync::broadcast::Sender<Notice>,
     ctx: &egui::Context,
 ) {
     lock(shared).busy = true;
@@ -343,13 +377,8 @@ async fn run(
         }
     };
 
-    {
-        let mut guard = lock(shared);
-        guard.last_action = if matches!(&outcome, Ok(message) if message.is_empty()) {
-            None
-        } else {
-            Some(outcome)
-        };
+    if !matches!(&outcome, Ok(message) if message.is_empty()) {
+        let _ = notices.send(outcome);
     }
     ctx.request_repaint_of(egui::ViewportId::ROOT);
 }

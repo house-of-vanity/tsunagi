@@ -133,6 +133,10 @@ pub fn configure(ctx: &Context) {
 
 impl Phone {
     #[cfg(target_os = "android")]
+    pub(crate) fn active_chat(&mut self) -> Option<&mut tsunagi_ui::chat::Chat> {
+        self.chat.as_mut().filter(|_| self.page == Page::Chat)
+    }
+    #[cfg(target_os = "android")]
     pub(crate) fn needs_chat(&self) -> bool {
         self.page == Page::Chat && self.chat.is_none()
     }
@@ -152,7 +156,7 @@ impl Phone {
     }
     #[cfg(target_os = "android")]
     pub(crate) fn poll_airs(&mut self, gateway: Option<&std::sync::Arc<crate::chat::Gateway>>) {
-        if self.page != Page::About || gateway.is_none() {
+        if !matches!(self.page, Page::Home | Page::About) || gateway.is_none() {
             self.airs_poll = None;
             self.airs_status = None;
             return;
@@ -535,11 +539,15 @@ impl Phone {
                     system = Some(SystemAction::Stop);
                 }
             });
-            if self.page == Page::Home && report.is_some() {
-                if tsunagi_ui::widgets::airs_button(ui).clicked() {
-                    self.page = Page::Chat;
-                }
-                ui.add_space(4.);
+            if self.page == Page::Home
+                && report.is_some()
+                && tsunagi_ui::widgets::airs_launcher(ui, match self.airs_status {
+                    Some(status) if status.chat_available => None,
+                    Some(_) => Some("No AI endpoints. Configure one on a paired device or join a network that shares one."),
+                    None => Some("Checking AI endpoints…"),
+                }).clicked()
+            {
+                self.page = Page::Chat;
             }
             if let Some(error) = &self.error {
                 ui.colored_label(BAD, error);

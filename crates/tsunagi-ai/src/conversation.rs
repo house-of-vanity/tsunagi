@@ -14,7 +14,9 @@ use tsunagi::{
     config::CHAT_PAGE_SIZE,
     iroh_types::EndpointId,
 };
+pub(crate) mod folds;
 mod outbox;
+pub use folds::{Fold, FoldEvent};
 #[cfg(test)]
 mod tests;
 mod tools;
@@ -60,6 +62,13 @@ pub enum Request {
     Watch {
         since: [u64; 2],
     },
+    WatchScreen {
+        since: [u64; 2],
+        after: Option<u64>,
+    },
+    SetFold {
+        fold: Fold,
+    },
     Page {
         chat: ChatRef,
         end: Option<usize>,
@@ -103,7 +112,31 @@ pub struct Message {
     pub pending: bool,
     #[serde(default)]
     pub notice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<TurnStats>,
 }
+
+/// Measurements for one provider attempt. Token counts are supplied by the backend.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[allow(missing_docs)]
+pub struct TurnStats {
+    pub elapsed_ms: u64,
+    pub first_text_ms: Option<u64>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub characters: u64,
+}
+/// Public activity reported by the Codex worker for the current turn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodexActivity {
+    /// The provider has accepted the turn.
+    Working,
+    /// The provider has started a reasoning item.
+    Thinking,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[allow(missing_docs)]
 pub struct Page {
@@ -114,6 +147,8 @@ pub struct Page {
     pub busy: bool,
     #[serde(default)]
     pub drawing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_activity: Option<CodexActivity>,
     #[serde(default)]
     pub waiting: bool,
     pub token: Option<String>,
@@ -173,6 +208,7 @@ pub fn next_model<'a>(
 }
 type Cached = BTreeMap<ObjectId, (u64, Option<Summary>)>;
 pub(crate) struct Runtime {
+    folds: watch::Sender<folds::Journal>,
     wake: Arc<tokio::sync::Notify>,
     changes: watch::Sender<[u64; 2]>,
     summaries: Mutex<(Option<EndpointId>, Cached)>,
@@ -182,6 +218,7 @@ pub(crate) struct Runtime {
 impl Runtime {
     pub(crate) fn new() -> Self {
         Self {
+            folds: watch::channel(folds::Journal::default()).0,
             wake: Default::default(),
             changes: watch::channel(rand::random()).0,
             summaries: Default::default(),
@@ -283,6 +320,7 @@ fn project(
                 provider: text("provider"),
                 error: m["error"]["content"].as_str().map(str::to_owned),
                 notice: m["routeNotice"].as_str().map(str::to_owned),
+                stats: TurnStats::deserialize(&m["stats"]).ok(),
                 pending: false,
             }
         })
@@ -302,6 +340,7 @@ fn project(
         busy: doc["run"].is_object(),
         waiting: doc["run"]["waiting"].as_bool().unwrap_or(false),
         drawing: doc["run"]["drawing"].as_bool().unwrap_or(false),
+        codex_activity: CodexActivity::deserialize(&doc["run"]["codexActivity"]).ok(),
         token: doc["run"]["token"].as_str().map(str::to_owned),
         model: doc["route"]["selected"]
             .as_str()
@@ -456,6 +495,11 @@ pub(super) async fn handle(s: &Arc<Service>, p: EndpointId, cmd: Request) -> Res
         network: None,
     };
     match cmd {
+        Request::WatchScreen { since, after } => folds::watch(s, p, since, after).await,
+        Request::SetFold { fold } => {
+            folds::publish(s, p, fold).await?;
+            Ok(Value::Null)
+        }
         Request::Watch { since } => {
             let mut rx = s.conversations.changes.subscribe();
             if *rx.borrow_and_update() == since {
@@ -500,6 +544,7 @@ pub(super) async fn handle(s: &Arc<Service>, p: EndpointId, cmd: Request) -> Res
                     error,
                     pending: true,
                     notice: None,
+                    stats: None,
                 })
                 .collect();
             Ok(json!(project(&doc, version, end, pending)?))

@@ -119,13 +119,28 @@ impl AiUi {
         });
     }
     pub(crate) fn peer(&self, ui: &mut egui::Ui, id: &str, peer: &str) {
+        let mut nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
+        let state = nets.entry(id.into()).or_default();
+        self.refresh_catalog(ui.ctx(), id, state);
+        let available = state.error.is_none()
+            && state.view.as_ref().is_some_and(|v| {
+                v.rows.iter().any(|r| r.peer == peer && r.online)
+                    || v.mine.iter().any(|r| r.peer == peer)
+            });
+        let reason = state.error.as_deref().unwrap_or(if state.view.is_none() {
+            "Checking endpoints…"
+        } else {
+            "This device has no available AI endpoints on this network"
+        });
         if ui
-            .small_button("AI")
+            .add_enabled(
+                available,
+                egui::Button::new(egui_phosphor::regular::CPU).small(),
+            )
+            .on_disabled_hover_text(reason)
             .on_hover_text("AI endpoints from this peer")
             .clicked()
         {
-            let mut nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
-            let state = nets.entry(id.into()).or_default();
             state.open = true;
             state.manage = false;
             state.filter = Some(peer.into());
@@ -151,13 +166,46 @@ impl AiUi {
         }
         state.view.as_deref().map(Into::into)
     }
-    pub(crate) fn profile_card(&self, ui: &mut egui::Ui, id: &str) {
+    pub(crate) fn access(&self, profile: Option<&str>) -> Result<(), String> {
+        let profile = profile.ok_or("Connect to the agent to use Airs")?;
+        let nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
+        let state = nets
+            .get(&format!("profile.{profile}"))
+            .ok_or("Checking AI endpoints…")?;
+        if let Some(e) = &state.error {
+            return Err(e.clone());
+        }
+        let view = state.view.as_ref().ok_or("Checking AI endpoints…")?;
+        if !tsunagi_ui::about::chat_available(view) {
+            return Err(
+                "No AI endpoints. Use + to configure one or join a network that shares one.".into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn manage(&self, id: &str) {
         let mut nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
         let state = nets.entry(id.into()).or_default();
-        if ui
-            .link("AI endpoints")
-            .on_hover_text("Manage this profile’s providers and network sharing")
-            .clicked()
+        state.manage = true;
+        state.open = true;
+        state.filter = None;
+    }
+    pub(crate) fn profile_card(&self, ui: &mut egui::Ui, id: &str, access: &Result<(), String>) {
+        let mut nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
+        let state = nets.entry(id.into()).or_default();
+        let r = ui.add_enabled(
+            access.is_ok(),
+            egui::Button::new(egui_phosphor::regular::CPU).small(),
+        );
+        if tsunagi_ui::widgets::hint(
+            r,
+            access
+                .as_ref()
+                .err()
+                .map_or("AI endpoints and network sharing", String::as_str),
+        )
+        .clicked()
         {
             state.manage = true;
             state.open = true;

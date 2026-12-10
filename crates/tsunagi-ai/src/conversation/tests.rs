@@ -17,6 +17,13 @@ fn pages_follow_the_active_branch_and_preserve_earlier_provider_labels() {
     assert_eq!(older.messages.last().unwrap().content, "30");
     doc["run"] = json!({"token":"54","drawing":true});
     assert!(project(&doc, 4, None, vec![]).unwrap().drawing);
+    doc["run"]["codexActivity"] = json!("thinking");
+    assert_eq!(
+        project(&doc, 4, None, vec![]).unwrap().codex_activity,
+        Some(CodexActivity::Thinking)
+    );
+    doc["run"]["codexActivity"] = json!("unknown");
+    assert_eq!(project(&doc, 4, None, vec![]).unwrap().codex_activity, None);
     doc["conversation"]["history"]["messages"]["54"]["parentId"] = json!("54");
     assert!(project(&doc, 3, None, vec![]).is_err());
 }
@@ -34,6 +41,7 @@ fn queued_messages_share_the_same_page_limit_as_committed_messages() {
                 model: String::new(),
                 pending: true,
                 notice: None,
+                stats: None,
                 error: None,
             })
             .collect()

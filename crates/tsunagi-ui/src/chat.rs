@@ -5,10 +5,13 @@ use egui_phosphor::regular as icon;
 use std::collections::BTreeMap;
 use tsunagi::identity::ProfileInfo;
 use tsunagi::iroh_types::EndpointId;
-use tsunagi_ai::conversation::{ChatRef, Choice, Page, Request, Submission, Summary};
+use tsunagi_ai::conversation::{
+    ChatRef, Choice, Fold, FoldEvent, Page, Request, Submission, Summary,
+};
 mod client;
 mod drawing;
 mod highlight;
+mod markdown;
 pub use icons::show as provider_icon;
 mod icons;
 #[cfg(test)]
@@ -17,6 +20,7 @@ mod view;
 
 #[derive(Default)]
 struct State {
+    notices: crate::notifications::Notifications,
     profile: Option<EndpointId>,
     device: Option<EndpointId>,
     name: String,
@@ -31,6 +35,8 @@ struct State {
     blocks: Vec<Vec<drawing::Block>>,
     end: Option<usize>,
     loading_page: bool,
+    refresh_pending: bool,
+    folds: Folds,
     // Preserve unsent text when browsing conversations.
     drafts: BTreeMap<Option<ChatRef>, String>,
     flight: Option<Submission>,
@@ -45,6 +51,92 @@ struct State {
     error: Option<String>,
     anchor: Option<(String, egui::Align)>,
     focus: bool,
+}
+impl State {
+    fn report(&mut self, error: String) {
+        if self.error.as_ref() != Some(&error) {
+            let _ = self.notices.channel().send(Err(error.clone()));
+        }
+        self.error = Some(error);
+    }
+}
+#[derive(Default)]
+struct Folds {
+    view: u64,
+    history_end: Option<usize>,
+    first_active: Option<(String, usize)>,
+    states: BTreeMap<(String, usize), bool>,
+    // Paired screens may receive a click before the corresponding message page.
+    deferred: std::collections::VecDeque<((String, usize), bool)>,
+    default_open: bool,
+    last_order: Option<(u64, EndpointId)>,
+}
+
+impl Folds {
+    fn open_view(&mut self) {
+        *self = Self {
+            view: self.view.wrapping_add(1),
+            default_open: self.default_open,
+            ..Default::default()
+        };
+    }
+
+    fn observe(&mut self, page: &Page, blocks: &[Vec<drawing::Block>]) {
+        let first = self.history_end.is_none();
+        let end = *self.history_end.get_or_insert_with(|| {
+            page.total
+                .saturating_sub(page.messages.iter().filter(|m| m.pending).count())
+        });
+        for (i, (msg, parts)) in page.messages.iter().zip(blocks).enumerate() {
+            if first && page.token.as_deref() == Some(&msg.id) {
+                self.first_active = Some((
+                    msg.id.clone(),
+                    parts
+                        .iter()
+                        .rposition(|b| matches!(b, drawing::Block::Code { .. }))
+                        .map_or(0, |n| n + 1),
+                ));
+            }
+            for (index, _) in parts
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| matches!(b, drawing::Block::Code { .. }))
+            {
+                let live = page.start + i >= end
+                    || self
+                        .first_active
+                        .as_ref()
+                        .is_some_and(|(id, count)| id == &msg.id && index >= *count);
+                self.states
+                    .entry((msg.id.clone(), index))
+                    .or_insert(live && self.default_open);
+            }
+        }
+        self.deferred.retain(|(key, open)| {
+            if let Some(state) = self.states.get_mut(key) {
+                *state = *open;
+                false
+            } else {
+                true
+            }
+        });
+    }
+    fn received(&mut self, event: FoldEvent) {
+        if self.last_order.is_none_or(|old| event.order >= old) {
+            self.default_open = event.fold.open;
+            self.last_order = Some(event.order);
+        }
+        let key = (event.fold.message, event.fold.block as usize);
+        if let Some(state) = self.states.get_mut(&key) {
+            *state = event.fold.open;
+        } else {
+            self.deferred.retain(|(k, _)| *k != key);
+            if self.deferred.len() == tsunagi::config::CHAT_FOLD_EVENTS {
+                self.deferred.pop_front();
+            }
+            self.deferred.push_back((key, event.fold.open));
+        }
+    }
 }
 /// Native chat state shared by desktop and mobile viewports.
 pub struct Chat {
@@ -90,6 +182,53 @@ fn merge_page(previous: &Page, mut next: Page) -> Page {
     next
 }
 impl Chat {
+    fn draft_widget(&self) -> egui::Id {
+        egui::Id::new((
+            "chat-draft",
+            self.s.profile,
+            self.s.active.as_ref().map(|c| (c.home, &c.id)),
+        ))
+    }
+
+    /// Text and selection of the focused composer, in Unicode character offsets.
+    pub fn focused_draft(&self, ctx: &egui::Context) -> Option<(egui::Id, &str, [usize; 2])> {
+        let id = self.draft_widget();
+        if !ctx.memory(|m| m.has_focus(id)) {
+            return None;
+        }
+        let range = egui::TextEdit::load_state(ctx, id)?.cursor.char_range()?;
+        let text = self.s.drafts.get(&self.s.active).map_or("", String::as_str);
+        Some((id, text, [range.secondary.index, range.primary.index]))
+    }
+
+    /// Apply one native keyboard batch only while its original draft still has focus.
+    pub fn edit_draft(
+        &mut self,
+        ctx: &egui::Context,
+        id: egui::Id,
+        text: String,
+        selection: [usize; 2],
+    ) -> bool {
+        if id != self.draft_widget() || !ctx.memory(|m| m.has_focus(id)) {
+            return false;
+        }
+        let count = text.chars().count();
+        if count > tsunagi::config::CHAT_INPUT_BYTES || selection.iter().any(|&i| i > count) {
+            return false;
+        }
+        let Some(mut state) = egui::TextEdit::load_state(ctx, id) else {
+            return false;
+        };
+        use egui::text::{CCursor, CCursorRange};
+        state.cursor.set_char_range(Some(CCursorRange::two(
+            CCursor::new(selection[0]),
+            CCursor::new(selection[1]),
+        )));
+        state.store(ctx, id);
+        self.s.drafts.insert(self.s.active.clone(), text);
+        true
+    }
+
     fn reset_profile(&mut self, profile: EndpointId, name: String) {
         let mut saved = std::mem::take(&mut self.s.saved_drafts);
         if let Some(old) = self.s.profile {
@@ -116,7 +255,7 @@ impl Chat {
             self.reset_profile(target.id, target.name.clone());
             self.s.switching = true;
         } else {
-            self.s.error = Some("Не удалось переключить профиль.".into());
+            self.s.report("Не удалось переключить профиль.".into());
         }
     }
     /// Attach the shared screen to the local platform's agent.
@@ -137,7 +276,8 @@ impl Chat {
         {
             true
         } else {
-            self.s.error = Some("Агент пока не готов. Повторите попытку.".into());
+            self.s
+                .report("Агент пока не готов. Повторите попытку.".into());
             false
         }
     }
@@ -150,6 +290,8 @@ impl Chat {
         }
     }
     fn open(&mut self, chat: Option<ChatRef>) {
+        self.s.folds.open_view();
+        self.s.refresh_pending = false;
         self.s.active = chat;
         self.s.end = None;
         self.s.page = Page::default();
@@ -181,10 +323,17 @@ impl Chat {
                 continue;
             }
             match update {
+                Update::Folds(events) => {
+                    for event in events {
+                        if self.s.active.as_ref() == Some(&event.fold.chat) {
+                            self.s.folds.received(event);
+                        }
+                    }
+                }
                 Update::Switched(result) => {
                     self.s.switching = false;
                     if let Err(message) = result {
-                        self.s.error = Some(message);
+                        self.s.report(message);
                     }
                 }
                 Update::Profiles(entries) => {
@@ -198,19 +347,19 @@ impl Chat {
                     self.s.device = Some(device);
                     self.s.connected = true;
                     self.s.name = name;
-                    self.s.error = None;
                 }
                 Update::Offline(e) => {
                     self.s.connected = false;
-                    self.s.error = Some(e);
+                    self.s.report(e);
                     self.s.flight = None;
                     self.s.loading_page = false;
                 }
                 Update::Error(e) => {
-                    self.s.error = Some(e);
+                    self.s.report(e);
                     self.s.loading_page = false;
                 }
                 Update::Inbox(rows) => {
+                    self.s.error = None;
                     let current = rows
                         .iter()
                         .find(|r| Some(&r.chat) == self.s.active.as_ref());
@@ -230,7 +379,11 @@ impl Chat {
                         let chat = self.s.rows.first().map(|r| r.chat.clone());
                         self.open(chat);
                     } else if refresh {
-                        self.fetch(self.s.end);
+                        if self.s.loading_page {
+                            self.s.refresh_pending = true;
+                        } else {
+                            self.fetch(self.s.end);
+                        }
                     }
                 }
                 Update::Catalog(rows) => {
@@ -258,22 +411,58 @@ impl Chat {
                     {
                         self.s.route.clone_from(&page.model);
                     }
+                    let mut old: BTreeMap<_, _> = self
+                        .s
+                        .page
+                        .messages
+                        .iter()
+                        .zip(std::mem::take(&mut self.s.blocks))
+                        .map(|(m, b)| (m.id.as_str(), (m, b)))
+                        .collect();
                     self.s.blocks = page
                         .messages
                         .iter()
                         .map(|m| {
                             let active = page.token.as_deref() == Some(&m.id);
+                            if let Some((previous, blocks)) = old.remove(m.id.as_str())
+                                && previous.content == m.content
+                                && previous.provider == m.provider
+                                && active == (self.s.page.token.as_deref() == Some(&m.id))
+                                && (!active
+                                    || (page.drawing == self.s.page.drawing
+                                        && page.waiting == self.s.page.waiting
+                                        && page.codex_activity == self.s.page.codex_activity))
+                            {
+                                return blocks;
+                            }
                             let mut blocks = drawing::blocks(&m.content, active);
                             if active
                                 && page.drawing
                                 && !matches!(blocks.last(), Some(drawing::Block::Figure(_)))
                             {
                                 blocks.push(drawing::Block::Pending("Рисую…"));
+                            } else if active
+                                && m.provider == "codex"
+                                && !page.waiting
+                                && !matches!(blocks.last(), Some(drawing::Block::Pending(_)))
+                            {
+                                use tsunagi_ai::conversation::CodexActivity;
+                                let status = match page.codex_activity {
+                                    Some(CodexActivity::Thinking) => "Codex обдумывает ответ…",
+                                    Some(CodexActivity::Working) => "Codex принял запрос…",
+                                    None if m.content.is_empty() => "Ожидаю ответа от Codex…",
+                                    None => "Codex отвечает…",
+                                };
+                                blocks.push(drawing::Block::Pending(status));
                             }
                             blocks
                         })
                         .collect();
+                    self.s.folds.observe(&page, &self.s.blocks);
                     self.s.page = page;
+                    if std::mem::take(&mut self.s.refresh_pending) {
+                        self.fetch(self.s.end);
+                    }
                 }
                 Update::Page(..) => {}
                 Update::Sent(mid, result) => {
@@ -289,7 +478,7 @@ impl Chat {
                                     self.fetch(None);
                                 }
                             }
-                            Err(e) => self.s.error = Some(e),
+                            Err(e) => self.s.report(e),
                         }
                     }
                 }

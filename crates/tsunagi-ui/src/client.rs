@@ -118,8 +118,6 @@ pub struct Snapshot {
     /// The last status, or the reason it could not be read (agent down, no
     /// permission on the socket, …).
     pub status: Option<Result<std::sync::Arc<StatusReport>, String>>,
-    /// The outcome of the most recent command, for a transient banner.
-    pub last_action: Option<Result<String, String>>,
     /// Whether a command is currently being executed.
     pub busy: bool,
     /// Bumped each time `status` is refreshed, so the UI can tell new data from

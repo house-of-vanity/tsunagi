@@ -145,7 +145,7 @@ async fn fixture_reply(
                 return;
             }
         }
-        let end = json!({"choices":[{"index":0,"delta":{},"finish_reason":reason}]});
+        let end = json!({"choices":[{"index":0,"delta":{},"finish_reason":reason}],"usage":{"prompt_tokens":12,"completion_tokens":3}});
         let _ = tx
             .send(Ok(format!("data: {end}\n\ndata: [DONE]\n\n")))
             .await;
@@ -767,7 +767,10 @@ async fn paired_owner_can_manage_and_query_an_unpublished_service() {
     let page = json!({"action":"page","chat":chat});
     wait_until("signed partial reply reaches paired client", || async {
         let data: Value = other(page.clone()).send().await.ok()?.json().await.ok()?;
-        (data["messages"][1]["content"] == "private " && data["busy"] == true).then_some(())
+        (data["messages"][1]["content"] == "private "
+            && data["busy"] == true
+            && data["messages"][1]["stats"]["first_text_ms"].is_u64())
+        .then_some(())
     })
     .await;
     http.post(format!(
@@ -780,10 +783,39 @@ async fn paired_owner_can_manage_and_query_an_unpublished_service() {
     let version = wait_until("paired client sees finished reply", || async {
         let data: Value = other(page.clone()).send().await.ok()?.json().await.ok()?;
         (data["messages"][1]["content"] == "private answer" && data["busy"] == false)
-            .then(|| data["version"].as_u64())
-            .flatten()
+            .then_some(())
+            .filter(|_| {
+                data["messages"][1]["stats"]["input_tokens"] == 12
+                    && data["messages"][1]["stats"]["output_tokens"] == 3
+            })
+            .and_then(|_| data["version"].as_u64())
     })
     .await;
+    let watch = json!({"action":"watch_screen","since":[0,0],"after":null});
+    let initial: Value = other(watch.clone())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let fold =
+        json!({"chat":chat,"message":"04040404040404040404040404040404","block":1,"open":true});
+    request(json!({"action":"set_fold","fold":fold}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let mut next = watch.clone();
+    next["after"] = initial[1].clone();
+    let live: Value = other(next).send().await.unwrap().json().await.unwrap();
+    assert_eq!(live[2][0]["fold"], fold);
+    let fresh: Value = other(watch).send().await.unwrap().json().await.unwrap();
+    assert_eq!(fresh[2], json!([]));
+    // The following conditional delete also checks that the click did not write the chat.
     other(json!({"action":"delete","chat":chat,"expected":version}))
         .send()
         .await

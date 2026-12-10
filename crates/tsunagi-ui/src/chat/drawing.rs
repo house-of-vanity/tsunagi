@@ -30,7 +30,7 @@ struct Primitive {
 }
 pub(super) enum Block {
     Pending(&'static str),
-    Text(String),
+    Text(super::markdown::Body),
     Code { language: String, source: String },
     Figure(Drawing),
 }
@@ -71,8 +71,7 @@ impl Drawing {
     }
     fn show(&self, ui: &mut egui::Ui) {
         let scale = (ui.available_width() / self.width)
-            .min(300. / self.height)
-            .min(1.5);
+            .min((ui.ctx().screen_rect().height() * 0.75).max(160.) / self.height);
         let (r, response) = ui.allocate_exact_size(
             egui::vec2(self.width, self.height) * scale,
             egui::Sense::hover(),
@@ -182,7 +181,7 @@ pub(super) fn blocks(text: &str, streaming: bool) -> Vec<Block> {
             {
                 let before = text[start..offset].trim_matches('\n');
                 if !before.trim().is_empty() {
-                    out.push(Block::Text(before.to_owned()));
+                    out.push(Block::Text(super::markdown::parse(before)));
                 }
                 open = Some((marker, count, info));
                 start = next;
@@ -204,11 +203,14 @@ pub(super) fn blocks(text: &str, streaming: bool) -> Vec<Block> {
             completed(&mut out, language, &text[start..]);
         }
     } else if !text[start..].trim().is_empty() {
-        out.push(Block::Text(text[start..].trim_matches('\n').to_owned()));
+        out.push(Block::Text(super::markdown::parse(
+            text[start..].trim_matches('\n'),
+        )));
     }
     out
 }
-pub(super) fn show(ui: &mut egui::Ui, block: &Block, id: (&str, usize)) {
+pub(super) fn show(ui: &mut egui::Ui, block: &Block, key: egui::Id, open: bool) -> Option<bool> {
+    let mut changed = None;
     match block {
         Block::Pending(label) => {
             ui.horizontal(|ui| {
@@ -218,7 +220,7 @@ pub(super) fn show(ui: &mut egui::Ui, block: &Block, id: (&str, usize)) {
         }
         Block::Figure(d) => d.show(ui),
         Block::Text(text) => {
-            ui.add(egui::Label::new(text).wrap().selectable(true));
+            text.show(ui);
         }
         Block::Code { language, source } => {
             let title = match language.as_str() {
@@ -226,33 +228,62 @@ pub(super) fn show(ui: &mut egui::Ui, block: &Block, id: (&str, usize)) {
                 "tsunagi-draw" => "Исходник рисунка".into(),
                 name => format!("Код · {name}"),
             };
-            let key = egui::Id::new(("chat-code", id));
             ui.vertical(|ui| {
                 ui.style_mut().animation_time = 0.11;
                 let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
                     ui.ctx(),
                     key,
-                    false,
+                    open,
                 );
+                state.set_open(open);
                 ui.horizontal(|ui| {
-                    let glyph = if state.is_open() {
-                        egui_phosphor::regular::CARET_DOWN
-                    } else {
-                        egui_phosphor::regular::CARET_RIGHT
-                    };
                     let width = (ui.available_width() - 26. - ui.spacing().item_spacing.x).max(10.);
-                    let toggle = egui::Button::new(format!("{glyph}  {title}"))
-                        .frame(false)
-                        .truncate();
-                    if ui.add_sized([width, 22.], toggle).clicked() {
+                    let (rect, r) =
+                        ui.allocate_exact_size(egui::vec2(width, 28.), egui::Sense::click());
+                    r.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &title)
+                    });
+                    if r.clicked() {
                         state.toggle(ui);
+                        changed = Some(state.is_open());
                     }
+                    let v = ui.style().interact(&r);
+                    ui.painter().rect(
+                        rect,
+                        4.,
+                        v.weak_bg_fill,
+                        v.bg_stroke,
+                        egui::StrokeKind::Inside,
+                    );
+                    let openness = state.openness(ui.ctx());
+                    let inset = openness * 8.;
+                    let center = rect.left_center() + egui::vec2(12. + inset, 0.);
+                    let rotation =
+                        egui::emath::Rot2::from_angle(openness * std::f32::consts::FRAC_PI_2);
+                    let points = [
+                        egui::vec2(-2., -4.),
+                        egui::vec2(2., 0.),
+                        egui::vec2(-2., 4.),
+                    ]
+                    .map(|p| center + rotation * p);
+                    ui.painter()
+                        .add(egui::Shape::line(points.to_vec(), v.fg_stroke));
+                    ui.painter()
+                        .with_clip_rect(rect.intersect(ui.clip_rect()))
+                        .text(
+                            rect.left_center() + egui::vec2(24. + inset, 0.),
+                            egui::Align2::LEFT_CENTER,
+                            &title,
+                            egui::TextStyle::Button.resolve(ui.style()),
+                            v.text_color(),
+                        );
                     copy_code(ui, key.with("copy"), source);
                 });
                 state.show_body_unindented(ui, |ui| super::highlight::show(ui, language, source));
             });
         }
     }
+    changed
 }
 fn copy_code(ui: &mut egui::Ui, id: egui::Id, source: &str) {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(24., 22.), egui::Sense::click());
@@ -331,7 +362,8 @@ mod tests {
                                 language: "custom".into(),
                                 source: code.into(),
                             },
-                            ("first", 0),
+                            egui::Id::new(("first", 0)),
+                            false,
                         );
                     });
                 },
@@ -379,11 +411,9 @@ mod tests {
         let reply = "Готовлю пример.\n~~~~rust\nlet token = \"~~~\";\n~~~~\nГотово.";
         for end in reply.char_indices().map(|(i, _)| i) {
             let prefix = &reply[..end];
-            assert!(
-                !blocks(prefix, true)
-                    .iter()
-                    .any(|b| matches!(b, Block::Text(t) if t.contains('~')||t.contains("token")))
-            );
+            assert!(!blocks(prefix, true).iter().any(
+                |b| matches!(b, Block::Text(t) if t.text.contains('~')||t.text.contains("token"))
+            ));
         }
         assert!(
             matches!(blocks(reply,false).as_slice(), [Block::Text(_),Block::Code {language,source},Block::Text(_)] if language=="rust" && source.contains("token"))

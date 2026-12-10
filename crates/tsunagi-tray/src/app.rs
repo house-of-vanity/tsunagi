@@ -308,6 +308,94 @@ mod tests {
     }
 
     #[test]
+    fn network_window_fits_small_rosters_and_scrolls_on_small_displays() {
+        let height = |n| super::ui::home_height(n, 100., 40., Some(900.));
+        assert_eq!([height(1), height(3), height(10)], [144., 220., 500.]);
+        assert_eq!(height(2000), height(12));
+        assert_eq!(super::ui::home_height(10, 100., 40., Some(350.)), 270.);
+    }
+
+    #[test]
+    fn compact_home_lists_networks_and_opens_join_only_from_the_header() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for rows in [1, 3, 10] {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(app_fonts());
+            let agent = AgentClient::spawn(runtime.handle(), ctx.clone());
+            let snapshot = crate::agent::Snapshot {
+                status: Some(Ok(Arc::new(tsunagi::ipc::StatusReport {
+                    networks: (0..rows)
+                        .map(|i| tsunagi::ipc::NetworkReport {
+                            network_id: format!("id{i}"),
+                            name: format!("Net {i}"),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                }))),
+                ..Default::default()
+            };
+            let mut state = UiState::default();
+            let mut frame = |height, events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(310., height),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| ui::draw(ctx, &agent, &mut state, &snapshot, &Traffic::default()),
+                )
+            };
+            let label = |out: &egui::FullOutput, value: &str| {
+                out.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == value => {
+                        Some(t.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+            };
+            let first = frame(300., vec![]);
+            let h = first.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .find_map(|v| match v {
+                    egui::ViewportCommand::InnerSize(s) => Some(s.y),
+                    _ => None,
+                })
+                .unwrap();
+            let out = frame(h, vec![]);
+            for i in 0..rows {
+                let rect = label(&out, &format!("Net {i}")).unwrap();
+                assert!(rect.left() >= 0. && rect.right() <= 310. && rect.bottom() <= h);
+            }
+            assert!(label(&out, "secret").is_none());
+            let pos = label(&out, egui_phosphor::regular::PLUS).unwrap().center();
+            for pressed in [true, false] {
+                frame(
+                    h,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+            let popup = frame(h, vec![]);
+            assert!(label(&popup, "Join or create a network").is_some());
+        }
+    }
+
+    #[test]
     fn device_frames_are_scheduled_independently_of_the_main_window() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()

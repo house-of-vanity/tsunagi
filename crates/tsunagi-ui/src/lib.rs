@@ -8,6 +8,7 @@ pub mod format;
 pub mod home;
 pub mod listeners;
 pub mod monitor;
+pub mod notifications;
 pub mod pairing;
 #[cfg(test)]
 mod presentation_tests;

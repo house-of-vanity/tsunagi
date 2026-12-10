@@ -21,6 +21,10 @@ class MeshSurface(private val activity: MainActivity) : GLSurfaceView(activity),
     private val imm = activity.getSystemService(InputMethodManager::class.java)
     @Volatile private var paused = false
     private var imeMode = 0
+    private var draftSession = 0L
+    private var draft = DraftText("", 0, 0)
+    private var draftLimit = 0
+    private var draftInput: DraftInput? = null
     private var widthPx = 0
     private var heightPx = 0
     private val repaint = Runnable { requestRender() }
@@ -102,7 +106,19 @@ class MeshSurface(private val activity: MainActivity) : GLSurfaceView(activity),
         val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
         if (text != null && text.length <= 2048) input(4, text.toString())
     } }
+    fun draftKeyboard(session: Long, text: String, anchor: Int, caret: Int, limit: Int) { post {
+        draftSession = session
+        draft = DraftText(text, anchor, caret)
+        draftLimit = limit
+        restartKeyboard(3)
+    } }
     fun keyboard(mode: Int) { post {
+        draft = DraftText("", 0, 0)
+        restartKeyboard(mode)
+    } }
+    private fun restartKeyboard(mode: Int) {
+        draftInput?.closeConnection()
+        draftInput = null
         imeMode = mode
         if (mode == 0) {
             imm.hideSoftInputFromWindow(windowToken, 0)
@@ -113,7 +129,7 @@ class MeshSurface(private val activity: MainActivity) : GLSurfaceView(activity),
             imm.restartInput(this)
             imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
         }
-    } }
+    }
     fun input(kind: Int, value: String) {
         queueEvent { Native.input(kind, value) }
         requestRender()
@@ -122,6 +138,15 @@ class MeshSurface(private val activity: MainActivity) : GLSurfaceView(activity),
     override fun onCheckIsTextEditor(): Boolean = imeMode != 0
     override fun onCreateInputConnection(info: EditorInfo): InputConnection? {
         if (imeMode == 0) return null
+        if (imeMode == 3) {
+            val session = draftSession
+            draftInput?.closeConnection()
+            return DraftInput(this, info, draft, draftLimit, { edit ->
+                draft = edit
+                queueEvent { Native.editDraft(session, edit.text, edit.anchor, edit.caret) }
+                requestRender()
+            }, { key(KeyEvent.KEYCODE_ENTER) }).also { draftInput = it }
+        }
         info.inputType = InputType.TYPE_CLASS_TEXT or (if (imeMode == 2) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
         info.imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         return object : BaseInputConnection(this, false) {

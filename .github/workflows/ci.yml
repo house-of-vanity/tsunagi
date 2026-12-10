@@ -38,7 +38,7 @@ jobs:
       - name: Check Arch package contents and dependencies
         run: |
           docker run --rm -v "$PWD:/src:ro" -w /src archlinux:base-devel \
-            bash -c 'pacman -Syu --noconfirm --needed libarchive zstd xz binutils && bash dist/arch/test-pkg.sh'
+            bash -c 'pacman -Syu --noconfirm --needed libarchive zstd xz binutils && bash dist/arch/test-pkg.sh && bash dist/test-release-packages.sh'
 
   test:
     name: test (${{ matrix.os }})
