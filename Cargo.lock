@@ -6390,14 +6390,16 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "tsunagi"
-version = "1.0.21"
+version = "1.0.22"
 dependencies = [
  "anstream",
  "anstyle",
  "clap",
+ "hex",
  "iroh",
  "netwatch",
  "nix 0.31.3",
+ "serde",
  "serde_json",
  "simple-dns",
  "tempfile",
@@ -6412,6 +6414,7 @@ dependencies = [
  "tsunagi-wireguard",
  "windows-service",
  "winresource",
+ "zeroize",
 ]
 
 [[package]]
@@ -6420,6 +6423,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "bytes",
+ "directories",
  "futures-util",
  "hex",
  "rand 0.10.3",
@@ -6440,7 +6444,7 @@ dependencies = [
 
 [[package]]
 name = "tsunagi-android"
-version = "1.0.21"
+version = "1.0.22"
 dependencies = [
  "bytes",
  "egui",
@@ -6465,7 +6469,7 @@ dependencies = [
 
 [[package]]
 name = "tsunagi-awg"
-version = "1.0.21"
+version = "1.0.22"
 dependencies = [
  "bytes",
  "iroh",
@@ -6480,7 +6484,7 @@ dependencies = [
 
 [[package]]
 name = "tsunagi-core"
-version = "1.0.21"
+version = "1.0.22"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -6528,7 +6532,7 @@ dependencies = [
 
 [[package]]
 name = "tsunagi-runtime"
-version = "1.0.21"
+version = "1.0.22"
 dependencies = [
  "data-encoding",
  "hex",
@@ -6583,7 +6587,7 @@ dependencies = [
 
 [[package]]
 name = "tsunagi-tcp-tls"
-version = "1.0.21"
+version = "1.0.22"
 dependencies = [
  "bytes",
  "caps",
@@ -6605,7 +6609,7 @@ dependencies = [
 
 [[package]]
 name = "tsunagi-tray"
-version = "1.0.21"
+version = "1.0.22"
 dependencies = [
  "axum",
  "directories",
@@ -6633,7 +6637,7 @@ dependencies = [
 
 [[package]]
 name = "tsunagi-ui"
-version = "1.0.21"
+version = "1.0.22"
 dependencies = [
  "egui",
  "egui-phosphor",
@@ -6676,7 +6680,7 @@ dependencies = [
 
 [[package]]
 name = "tsunagi-wg-quic"
-version = "1.0.21"
+version = "1.0.22"
 dependencies = [
  "boringtun",
  "bytes",
@@ -6706,7 +6710,7 @@ dependencies = [
 
 [[package]]
 name = "tsunagi-wireguard"
-version = "1.0.21"
+version = "1.0.22"
 dependencies = [
  "boringtun",
  "bytes",

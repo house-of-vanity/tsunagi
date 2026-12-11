@@ -99,6 +99,16 @@ impl tsunagi_ui::chat::Host for PhoneHost {
             .await?;
         Ok((profiles, workspace))
     }
+    async fn rename(&self, id: EndpointId, name: String) -> Result<(), String> {
+        self.0
+            .upgrade()
+            .ok_or("Android agent stopped")?
+            .agent
+            .change_profile(ProfileAction::Rename(id, name))
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
     async fn switch(&self, id: EndpointId) -> Result<(), String> {
         self.0
             .upgrade()

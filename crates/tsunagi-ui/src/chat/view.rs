@@ -104,7 +104,7 @@ pub(super) fn bubble_fill(visuals: &egui::Visuals, user: bool) -> egui::Color32 
 impl Chat {
     pub(super) fn draw(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("conversation-header")
-            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 6)))
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 2)))
             .show(ctx, |ui| self.tabs(ui));
         self.s.notices.show(ctx);
         egui::TopBottomPanel::bottom("composer")
@@ -160,8 +160,31 @@ impl Chat {
             }
         }
     }
+    pub(super) fn close_tab(&mut self, chat: &ChatRef) {
+        self.s.closed_tabs.insert(chat.clone());
+        if self.s.active.as_ref() == Some(chat) {
+            let index = self
+                .s
+                .rows
+                .iter()
+                .position(|r| r.chat == *chat)
+                .unwrap_or_default();
+            let next = self
+                .s
+                .rows
+                .iter()
+                .skip(index + 1)
+                .chain(self.s.rows[..index].iter().rev())
+                .find(|r| !self.s.closed_tabs.contains(&r.chat))
+                .map(|r| r.chat.clone());
+            self.open(next);
+        }
+    }
     fn tabs(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().interact_size.y = 32.;
+        ui.spacing_mut().interact_size.y = 28.;
+        ui.spacing_mut().button_padding = egui::vec2(6., 2.);
+        ui.spacing_mut().item_spacing.x = 3.;
+        let mut close = None;
         let mut select = None;
         let mut new_chat = false;
         ui.horizontal(|ui| {
@@ -225,8 +248,11 @@ impl Chat {
                 })
                 .response
                 .on_hover_text("Search all chats");
-                new_chat = icon_button(ui, icon::PLUS, "New chat").clicked();
-                let size = egui::vec2(ui.available_width(), 32.);
+                new_chat = ui
+                    .add_sized([28., 28.], egui::Button::new(icon::PLUS).frame(false))
+                    .on_hover_text("New chat")
+                    .clicked();
+                let size = egui::vec2(ui.available_width(), 28.);
                 if (self.s.tab_width - size.x).abs() > 1. {
                     self.s.reveal_tab = true;
                     self.s.tab_width = size.x;
@@ -235,7 +261,7 @@ impl Chat {
                     egui::ScrollArea::horizontal()
                         .id_salt(("chat-tabs", self.s.profile))
                         .animated(false)
-                        .max_height(32.)
+                        .max_height(28.)
                         .auto_shrink([false, false])
                         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                         .show(ui, |ui| {
@@ -243,23 +269,34 @@ impl Chat {
                                 let reveal = std::mem::take(&mut self.s.reveal_tab);
                                 if self.s.active.is_none() {
                                     let response = ui.add_sized(
-                                        [100., 32.],
+                                        [100., 28.],
                                         egui::Button::new("New chat").selected(true),
                                     );
                                     if reveal {
                                         response.scroll_to_me(Some(Align::Center));
                                     }
                                 }
-                                for row in &self.s.rows {
+                                let count = self
+                                    .s
+                                    .rows
+                                    .iter()
+                                    .filter(|r| !self.s.closed_tabs.contains(&r.chat))
+                                    .count()
+                                    .max(1);
+                                let width =
+                                    ((size.x - 3. * count as f32) / count as f32).clamp(96., 210.);
+                                for row in self
+                                    .s
+                                    .rows
+                                    .iter()
+                                    .filter(|r| !self.s.closed_tabs.contains(&r.chat))
+                                {
                                     let active = Some(&row.chat) == self.s.active.as_ref();
-                                    let response = ui
-                                        .add_sized(
-                                            [150., 32.],
-                                            egui::Button::new(&row.title)
-                                                .truncate()
-                                                .selected(active),
-                                        )
-                                        .on_hover_text(&row.title);
+                                    let (response, closed) =
+                                        browser_tab(ui, &row.title, active, width);
+                                    if closed {
+                                        close = Some(row.chat.clone());
+                                    }
                                     if reveal && active {
                                         response.scroll_to_me(Some(Align::Center));
                                     }
@@ -272,7 +309,9 @@ impl Chat {
                 });
             });
         });
-        if new_chat {
+        if let Some(chat) = close {
+            self.close_tab(&chat);
+        } else if new_chat {
             self.open(None);
         } else if let Some(chat) = select {
             self.open(Some(chat));
@@ -367,19 +406,39 @@ impl Chat {
             icon::USER_CIRCLE.to_string()
         };
         let mut selected = None;
+        let mut rename = None;
         ui.menu_button(label, |ui| {
+            ui.set_min_width(210.);
             for entry in &self.s.profiles {
-                if ui
-                    .selectable_label(Some(entry.id) == self.s.profile, &entry.name)
-                    .clicked()
-                {
-                    selected = Some(entry.clone());
-                    ui.close_menu();
-                }
+                crate::widgets::menu_row(ui, |ui| {
+                    let (editing, action) = self.s.rename_profile.row(ui, entry);
+                    if action.is_some() {
+                        rename = action;
+                    }
+                    if !editing {
+                        crate::widgets::row_start(ui, |ui| {
+                            if ui
+                                .selectable_label(Some(entry.id) == self.s.profile, &entry.name)
+                                .clicked()
+                            {
+                                selected = Some(entry.clone());
+                                ui.close_menu();
+                            }
+                        });
+                    }
+                });
             }
         })
         .response
         .on_hover_text("Switch active profile");
+        if let Some(action) = rename {
+            if self.s.flight.is_none() && self.client.switch.try_send(action).is_ok() {
+                self.s.switching = true;
+            } else {
+                self.s
+                    .report("Wait for the current request before renaming a profile.".into());
+            }
+        }
         if let Some(profile) = selected {
             self.switch_profile(&profile);
         }
@@ -862,4 +921,74 @@ impl Chat {
             self.request(Request::Dismiss { message });
         }
     }
+}
+
+fn browser_tab(ui: &mut egui::Ui, title: &str, active: bool, width: f32) -> (egui::Response, bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 28.), egui::Sense::hover());
+    let close_rect = egui::Rect::from_min_max(egui::pos2(rect.right() - 26., rect.top()), rect.max);
+    let body = egui::Rect::from_min_max(rect.min, egui::pos2(close_rect.left(), rect.bottom()));
+    let response = ui.interact(
+        body,
+        ui.id().with(("tab", title, rect.min.x.to_bits())),
+        egui::Sense::click(),
+    );
+    let close = ui.interact(close_rect, response.id.with("close"), egui::Sense::click());
+    let fill = if active {
+        ui.visuals().widgets.open.bg_fill
+    } else if response.hovered() {
+        ui.visuals().widgets.hovered.weak_bg_fill
+    } else {
+        ui.visuals().faint_bg_color
+    };
+    ui.painter().rect_filled(
+        rect,
+        egui::CornerRadius {
+            nw: 8,
+            ne: 8,
+            sw: 0,
+            se: 0,
+        },
+        fill,
+    );
+    if active {
+        ui.painter().hline(
+            rect.x_range().shrink(8.),
+            rect.bottom() - 1.,
+            egui::Stroke::new(2_f32, ui.visuals().hyperlink_color),
+        );
+    }
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        title.to_owned(),
+        egui::FontId::proportional(13.),
+        ui.visuals().text_color(),
+    );
+    job.wrap.max_width = (body.width() - 12.).max(1.);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = ui.fonts(|f| f.layout_job(job));
+    ui.painter().galley(
+        egui::pos2(body.left() + 9., body.center().y - galley.size().y / 2.),
+        galley,
+        ui.visuals().text_color(),
+    );
+    if close.hovered() {
+        ui.painter().rect_filled(
+            close_rect.shrink(4.),
+            4.,
+            ui.visuals().widgets.hovered.bg_fill,
+        );
+    }
+    ui.painter().text(
+        close_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        icon::X,
+        egui::FontId::proportional(13.),
+        ui.visuals().text_color(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, title)
+    });
+    let closed = close.clicked() || response.clicked_by(egui::PointerButton::Middle);
+    close.on_hover_text("Close tab (keeps chat in history)");
+    (response.on_hover_text(title), closed)
 }

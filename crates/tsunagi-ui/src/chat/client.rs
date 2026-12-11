@@ -130,7 +130,7 @@ impl Sink {
 pub(super) struct Client {
     pub tx: mpsc::Sender<(EndpointId, Request)>,
     pub rx: mpsc::Receiver<Update>,
-    pub switch: mpsc::Sender<EndpointId>,
+    pub switch: mpsc::Sender<tsunagi::identity::ProfileAction>,
 }
 impl Client {
     pub fn spawn(
@@ -158,7 +158,11 @@ impl Client {
                     biased;
                     next = switches.recv() => {
                         let Some(id) = next else {break};
-                        let result = host.switch(id).await;
+                        let result = match id {
+                            tsunagi::identity::ProfileAction::Select(id)=>host.switch(id).await,
+                            tsunagi::identity::ProfileAction::Rename(id,name)=>host.rename(id,name).await,
+                            _=>Err("Unsupported profile action".into()),
+                        };
                         sink.put(Update::Switched(result)).await;
                     }
                     result = session => {

@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+directories = "6.0"
 rustls = { version = "0.23", default-features = false, features = ["ring","std"] }
 rustls-platform-verifier = "0.7"
 tsunagi-core = { path = "../tsunagi-core" }

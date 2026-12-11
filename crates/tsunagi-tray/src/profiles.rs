@@ -16,6 +16,7 @@ struct Menu {
     focus_name: bool,
     deleting: Option<EndpointId>,
     devices: GroupMenu,
+    rename: tsunagi_ui::profiles::Rename,
 }
 
 impl Menu {
@@ -104,6 +105,10 @@ impl Menu {
                 hint(ui.add(egui::Label::new(&profile.name).truncate()), &detail);
             });
         } else {
+            let (editing, renamed) = self.rename.row(ui, profile);
+            if editing {
+                return renamed;
+            }
             if profiles.entries.len() > 1
                 && menu_icon(ui, icon::TRASH, "Delete profile from paired devices").clicked()
             {

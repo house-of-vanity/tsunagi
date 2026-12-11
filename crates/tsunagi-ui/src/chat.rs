@@ -46,8 +46,10 @@ struct State {
     search: String,
     reveal_tab: bool,
     tab_width: f32,
+    closed_tabs: std::collections::BTreeSet<ChatRef>,
     first: bool,
     rename: Option<String>,
+    rename_profile: crate::profiles::Rename,
     delete: bool,
     error: Option<String>,
     anchor: Option<(String, egui::Align)>,
@@ -251,7 +253,12 @@ impl Chat {
         if self.s.switching || self.s.flight.is_some() || self.s.profile == Some(target.id) {
             return;
         }
-        if self.client.switch.try_send(target.id).is_ok() {
+        if self
+            .client
+            .switch
+            .try_send(tsunagi::identity::ProfileAction::Select(target.id))
+            .is_ok()
+        {
             self.reset_profile(target.id, target.name.clone());
             self.s.switching = true;
         } else {
@@ -291,6 +298,9 @@ impl Chat {
     fn open(&mut self, chat: Option<ChatRef>) {
         self.s.folds.open_view();
         self.s.refresh_pending = false;
+        if let Some(chat) = &chat {
+            self.s.closed_tabs.remove(chat);
+        }
         self.s.active = chat;
         self.s.reveal_tab = true;
         self.s.end = None;
@@ -577,6 +587,14 @@ pub trait Host: Send + Sync + 'static {
     ) -> impl std::future::Future<
         Output = Result<(tsunagi::identity::Profiles, tsunagi_ai::Snapshot), String>,
     > + Send;
+    /// Rename this device's label for an existing profile.
+    fn rename(
+        &self,
+        _id: EndpointId,
+        _name: String,
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send {
+        async { Err("Profile renaming is unavailable on this host".into()) }
+    }
     /// Change the active agent profile.
     fn switch(
         &self,

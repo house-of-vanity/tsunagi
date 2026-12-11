@@ -181,6 +181,19 @@ async fn identical_model_names_route_to_the_selected_owner_and_one_owner_can_lea
         (view.rows.len() == 2).then_some(view)
     })
     .await;
+    for row in &view.rows {
+        sa.command(
+            net,
+            Command::Api {
+                peer: row.peer.clone(),
+                endpoint: row.id.clone(),
+                enabled: true,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let view = sa.command(net, Command::List).await.unwrap();
     let http = tsunagi_ai::http_client()
         .unwrap()
         .no_proxy()
@@ -316,7 +329,18 @@ async fn a_private_provider_stays_private_and_a_published_provider_streams() {
             .next()
     })
     .await;
-    let url = row.url.clone();
+    let enabled = sa
+        .command(
+            n,
+            Command::Api {
+                peer: row.peer.clone(),
+                endpoint: row.id.clone(),
+                enabled: true,
+            },
+        )
+        .await
+        .unwrap();
+    let url = enabled.rows[0].url.clone();
     let workspace = sa.scoped_command(None, Command::Workspace).await.unwrap();
     let key = workspace.workspace_key.as_ref().unwrap();
     assert!(workspace.mine.is_empty());
@@ -375,12 +399,13 @@ async fn a_private_provider_stays_private_and_a_published_provider_streams() {
     sb.command(n, Command::Publish { id, enabled: false })
         .await
         .unwrap();
-    wait_until("withdrawn from profile picker", || async {
+    wait_until("withdrawn provider is no longer available", || async {
         sa.scoped_command(None, Command::List)
             .await
             .ok()?
             .rows
-            .is_empty()
+            .iter()
+            .all(|r| !r.online)
             .then_some(())
     })
     .await;

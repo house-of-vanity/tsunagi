@@ -1,10 +1,12 @@
 //! Local providers and the HTTP gateway for authenticated mesh inference.
 mod availability;
 pub mod broker;
+pub mod cli_discovery;
 mod codex;
 pub mod codex_cli;
 pub mod conversation;
 mod gateway;
+mod local_api;
 mod native;
 mod owner;
 mod provider;

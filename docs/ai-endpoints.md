@@ -1,18 +1,71 @@
 # AI endpoints and conversations
 
-Open **AI endpoints** on the active profile in the tray. Under **My endpoints**, choose **Add endpoint**, a serving device, a display name and an adapter. An HTTP endpoint takes a base URL and optional provider key. **Codex CLI** and **Claude Code** discover installed executables and check the login of the OS user running the tray on the selected device. On a remote device use **Find installed CLI** to select an installation. The serving agent must be reachable for changes, and its desktop tray handles CLI discovery and launch.
+Open **AI endpoints** on the active profile in the tray. Under **My endpoints**, choose **Add endpoint**, a serving device, a display name and an adapter. An HTTP endpoint takes a base URL and optional provider key. **Codex CLI** and **Claude Code** discover installed executables and check the login of the OS user running the tray on the selected device. On a remote device use **Find installed CLI** to select an installation. The serving agent must be reachable for changes, and its desktop tray or `tsng ai workers` handles CLI discovery and launch.
 
 An endpoint is immediately available to paired devices using this profile. Use **Network sharing** to publish it to other identities on selected networks. To see the endpoints a peer shares, open the network’s **Devices** list and choose **AI** beside the peer. **Refresh models** reads the provider catalog. **Test** measures time to first text and generation speed from the consuming device.
 
-The network API URL ends in `/v1`. Append `/models` or `/chat/completions`. Its model IDs identify the serving device, endpoint and upstream model. This listener binds to loopback by default. Changing `--ai-bind` makes published endpoints available on the selected interface. The private profile API has a separate loopback listener and a profile-scoped bearer credential issued by local management IPC.
+## Local OpenAI API
+
+Select any owned or shared endpoint and check **Activate API**. This starts an OpenAI-compatible listener **on the device where you checked the box**, including when the provider runs remotely. Creating a provider, pairing devices, or sharing it with a network does not open this listener. Unchecking the last active endpoint closes the listener. Opt-ins are saved locally per profile; they are never replicated to other devices.
+
+The card shows a copyable base URL such as `http://127.0.0.1:49152/api/llama-server-a18e45f03c92/v1`. Append `/models` or `/chat/completions`; streaming responses are forwarded. A provider URL accepts the provider's original model names. **Combined API** points to `http://127.0.0.1:49152/api/v1`; its model list uses `provider-alias/model-name`, so several providers can expose identically named models through one interface.
+
+The alias is assigned once and survives renames, upstream URL changes, disabling/re-enabling and restarts. The automatically selected port is saved too. Deleting and recreating an endpoint creates a new identity and URL. An occupied saved port produces an error instead of silently moving a daemon's URL. Use `tsng up --ai-bind 127.0.0.1:8081` to choose a fixed port. Binding to a non-loopback interface explicitly exposes the activated endpoints there; this client API is keyless. Existing network-scoped URLs remain usable only for endpoints explicitly activated on that consuming device.
+
+Only the active profile's opt-ins apply. Switching profiles immediately denies old routes; the listener reconciles within one second. A route checks current ownership or network sharing on every request. Losing access never turns a saved alias into permanent authorization. The private bearer-authenticated loopback transport used by native Airs is separate from this opt-in client listener.
+
+## Console administration
+
+All commands address the running agent, with the same active profile and state as the UI. Use `--state-dir` or `--control-socket` to select a custom agent, and `--json` for scripts. Profiles, devices, endpoints and networks accept exact names, full ids or unique id prefixes. Ambiguous selections fail without changing anything; `--device` narrows duplicate endpoint names.
+
+```sh
+# A tokenless llama.cpp server, reachable from this agent's machine:
+tsng ai add Local --url http://127.0.0.1:8080/v1
+tsng ai models Local --refresh
+tsng ai api enable Local
+tsng ai show Local                # copy its stable API URL
+# Independent of the local API: publish to authenticated members of a mesh.
+tsng ai share Local --network lab
+tsng ai unshare Local --network lab
+tsng ai api disable Local
+
+# Credentials, when the upstream requires them:
+tsng ai add Hosted --url https://provider.example/v1 --key-file /private/provider-key
+# --key-env VARIABLE reads a key from the environment; edit --clear-key removes it.
+tsng ai edit Local --name Llama
+tsng ai remove Llama
+
+# Providers belong to the currently selected profile.
+tsng profile
+tsng profile create Work
+tsng profile select Work
+tsng profile rename Work Research
+
+# CLI providers run under the OS user who owns their installed CLI login.
+tsng ai add Claude --provider claude
+tsng ai add Codex --provider codex --executable /usr/local/bin/codex
+tsng ai workers                   # foreground; suitable for an OS user service
+# On a paired serving device with its tray or workers running:
+tsng ai scan --provider claude --device server
+tsng ai add Claude --provider claude --device server
+tsng ai check Claude --device server
+```
+
+The console provides administration and model discovery, not a chat interface. Run `tsng ai workers` persistently as the intended OS user for CLI discovery and automatic worker recovery after restarts; HTTP endpoints do not need it. Installing a CLI and logging into it remain local OS-user operations.
+
+To join a synchronization group, first connect both agents to the same Tsunagi network (or use previously known devices). On one machine run `tsng group code`. On the other run `tsng group join CODE` or `tsng group join --code-file /private/pairing-code`. Inspect `tsng group`: it lists the incoming invitation, its nonce and the devices being trusted. Then run `tsng group accept DEVICE`. Codes expire after five minutes and ordinary status/JSON never prints them. Alternatively, `tsng group invite DEVICE` sends an invitation to a listed candidate. Use `--nonce` when a device has more than one invitation.
+
+`tsng group dismiss DEVICE` declines/cancels an invitation; `tsng group cancel-code` cancels a code. `tsng group leave` exits the group, `tsng group unlink DEVICE` ends synchronization with one member, and `tsng group revoke DEVICE --network lab` also replaces the specified network's credentials. These commands use the authenticated group protocol and signed state; no direct database editing is needed.
 
 On Android, the home screen has a profile selector and **AI settings**. The same catalog and forms manage HTTP, Codex CLI and Claude Code endpoints on desktop and Android. HTTP endpoints can run on this phone or a paired serving device; CLI providers run on a paired desktop and can be discovered, selected, checked and configured from the phone. Leave **API key** blank for a server without authentication, such as a local llama.cpp instance. Use the server address reachable from the serving device; `127.0.0.1` means that device itself. Refresh models, test a model, and choose network sharing from the endpoint card. Installing a CLI and signing in happen on its serving desktop. Endpoint cards show provider type, availability, host, model count and network sharing; icon actions have mouse and long-press descriptions.
+
+Profile menus offer an inline pencil beside each name. Enter saves and Escape cancels. Renaming changes the local display label while preserving the profile id, keys, chats, endpoints and API routes; it does not switch profiles. Paired devices retain their own existing labels.
 
 ## Airs
 
 Airs is the assistant built on the Tsunagi mesh. Its identity stays the same across profiles, devices and providers. The active profile supplies its own history and preferences.
 
-Choose **Airs** in the tray to open the egui conversation window. Chats are tabs across the top, leaving the full window width for messages. Scroll the tab row or use Search to find a chat; + starts a new one. Tabs stay in place as replies arrive. Choose a model in the input toolbar; the serving device appears alongside it when space permits, with full endpoint details on hover. The multiline input uses the full row beside a 48-point Send button, which becomes Stop during an active response with an empty draft. Long drafts scroll within the input. Press Enter to send, or Shift+Enter for another line. Changing provider continues the same conversation with its existing text and drawings. The profile button opens the agent’s profile switcher in place. Switching rebuilds the chat list and provider menu for the selected profile.
+Choose **Airs** in the tray to open the egui conversation window. Chats are tabs across the top, leaving the full window width for messages. Scroll the tab row or use Search to find a chat; + starts a new one. Tabs stay in place as replies arrive, shrink to share the row and have rounded top corners. Click × or middle-click to close a tab without deleting its conversation or unsent draft; Search reopens it. Choose a model in the input toolbar; the serving device appears alongside it when space permits, with full endpoint details on hover. The multiline input uses the full row beside a 48-point Send button, which becomes Stop during an active response with an empty draft. Long drafts scroll within the input. Press Enter to send, or Shift+Enter for another line. Changing provider continues the same conversation with its existing text and drawings. The profile button opens the agent’s profile switcher in place. Switching rebuilds the chat list and provider menu for the selected profile.
 
 Interface labels, errors and generated activity notices are English on every platform. Conversation text, user titles and model names keep their original language. Both clients bundle the same font fallbacks for extended Latin (including Vietnamese), Greek, Cyrillic, Japanese, Chinese, Korean, Armenian and Georgian in messages, code, drawings and titles. No system font installation or network download is needed. See the [font sources and limitations](../crates/tsunagi-ui/fonts/README.md); this is not full Unicode shaping or right-to-left support.
 

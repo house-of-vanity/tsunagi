@@ -37,6 +37,7 @@ pub(crate) struct Settings {
     error: Option<String>,
     pub(crate) catalog: tsunagi_ui::ai::Catalog,
     new_profile: String,
+    rename_profile: tsunagi_ui::profiles::Rename,
     saving: bool,
     scanning: bool,
     checking: Option<String>,
@@ -170,17 +171,28 @@ impl Settings {
                     ui.strong("Active profile");
                     if let Some(snapshot) = &self.snapshot {
                         for profile in &snapshot.profiles.entries {
-                            if ui
-                                .selectable_label(
-                                    profile.id == snapshot.profiles.active,
-                                    &profile.name,
-                                )
-                                .clicked()
-                            {
-                                self.action =
-                                    Some(Action::Profile(ProfileAction::Select(profile.id)));
-                                ui.close_menu();
-                            }
+                            tsunagi_ui::widgets::menu_row(ui, |ui| {
+                                let (editing, action) = self.rename_profile.row(ui, profile);
+                                if let Some(action) = action {
+                                    self.action = Some(Action::Profile(action));
+                                }
+                                if !editing {
+                                    tsunagi_ui::widgets::row_start(ui, |ui| {
+                                        if ui
+                                            .selectable_label(
+                                                profile.id == snapshot.profiles.active,
+                                                &profile.name,
+                                            )
+                                            .clicked()
+                                        {
+                                            self.action = Some(Action::Profile(
+                                                ProfileAction::Select(profile.id),
+                                            ));
+                                            ui.close_menu();
+                                        }
+                                    });
+                                }
+                            });
                         }
                     }
                     ui.separator();

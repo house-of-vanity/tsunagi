@@ -8,6 +8,61 @@ use tsunagi::{
 };
 
 #[tokio::test]
+async fn renaming_a_profile_preserves_identity_networks_and_survives_restart() {
+    let d = SharedMemoryDiscovery::new();
+    let a = TestAgent::spawn(&d).await.unwrap();
+    let initial = a.agent.profiles().await.unwrap();
+    let device = a.agent.endpoint_id();
+    let (name, secret) = network("rename-profile");
+    let net = a.agent.join_network(&name, &secret).await.unwrap();
+    let renamed = a
+        .agent
+        .change_profile(ProfileAction::Rename(initial.active, "日本語 Work".into()))
+        .await
+        .unwrap();
+    assert_eq!(renamed.active, initial.active);
+    assert_eq!(renamed.entries[0].name, "日本語 Work");
+    assert_eq!(a.agent.endpoint_id(), device);
+    assert_eq!(a.agent.status().await.unwrap().networks[0].network_id, net);
+    for bad in [
+        "".to_owned(),
+        " ".into(),
+        "bad\nname".into(),
+        "a".repeat(97),
+    ] {
+        assert!(
+            a.agent
+                .change_profile(ProfileAction::Rename(initial.active, bad))
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        a.agent
+            .change_profile(ProfileAction::Rename(device, "Missing".into()))
+            .await
+            .is_err()
+    );
+    assert_eq!(a.agent.profiles().await.unwrap(), renamed);
+    let other = a
+        .agent
+        .change_profile(ProfileAction::Create("Other".into()))
+        .await
+        .unwrap();
+    assert!(
+        a.agent
+            .change_profile(ProfileAction::Rename(initial.active, "other".into()))
+            .await
+            .is_err()
+    );
+    assert_eq!(a.agent.profiles().await.unwrap(), other);
+    let dir = a.stop().await;
+    let a = Agent::spawn(config_with(dir.path(), &d)).await.unwrap();
+    assert_eq!(a.profiles().await.unwrap(), other);
+    a.shutdown().await;
+}
+
+#[tokio::test]
 async fn authenticated_peers_observe_the_selected_profile_after_switching() {
     let d = SharedMemoryDiscovery::new();
     let a = TestAgent::spawn(&d).await.unwrap();

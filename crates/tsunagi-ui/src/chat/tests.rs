@@ -75,7 +75,7 @@ fn chat_tabs_use_one_top_row_and_reveal_the_selected_chat_without_losing_drafts(
                 })
                 .unwrap();
             assert!(
-                rect.top() < 45. && rect.bottom() < 60.,
+                rect.top() < 12. && rect.bottom() < 34.,
                 "tab is not at the top: {rect:?}"
             );
             assert!(
@@ -87,6 +87,12 @@ fn chat_tabs_use_one_top_row_and_reveal_the_selected_chat_without_losing_drafts(
                 "sidebar still consumes history width"
             );
         }
+        chat.close_tab(&first);
+        assert!(chat.s.closed_tabs.contains(&first));
+        assert!(chat.s.active.as_ref() != Some(&first));
+        assert_eq!(chat.s.rows.len(), 20);
+        chat.open(Some(first.clone()));
+        assert!(!chat.s.closed_tabs.contains(&first));
         assert_eq!(chat.s.drafts[&Some(first)], "Unsent 日本語");
         while let Ok((_, request)) = requests.try_recv() {
             assert!(matches!(request, Request::Page { .. }));
@@ -752,7 +758,10 @@ fn profile_selection_hides_the_old_session_and_ignores_queued_updates() {
     chat.s.drafts.insert(None, "Private draft".into());
     chat.s.route = "old-provider".into();
     chat.switch_profile(&second);
-    assert_eq!(switching.try_recv().unwrap(), second.id);
+    assert_eq!(
+        switching.try_recv().unwrap(),
+        tsunagi::identity::ProfileAction::Select(second.id)
+    );
     assert!(chat.s.route.is_empty() && chat.s.drafts.is_empty());
     assert!(
         updates

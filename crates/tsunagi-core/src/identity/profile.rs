@@ -31,12 +31,33 @@ pub enum ProfileAction {
     Create(String),
     /// Delete this signing profile throughout the paired device group.
     Delete(EndpointId),
+    /// Change this device's display label without replacing the signing identity.
+    Rename(EndpointId, String),
 }
 
 impl Profiles {
     pub(crate) fn needs_switch(&self, action: &ProfileAction) -> crate::Result<bool> {
         let reason = match action {
             ProfileAction::List => return Ok(false),
+            ProfileAction::Rename(id, _) if !self.entries.iter().any(|e| e.id == *id) => {
+                "Unknown profile"
+            }
+            ProfileAction::Rename(_, name)
+                if name.trim().is_empty()
+                    || name.len() > 96
+                    || name.chars().any(char::is_control) =>
+            {
+                "Choose a profile name of 1–96 bytes without control characters"
+            }
+            ProfileAction::Rename(id, name)
+                if self
+                    .entries
+                    .iter()
+                    .any(|e| e.id != *id && e.name.eq_ignore_ascii_case(name.trim())) =>
+            {
+                "A profile with that name already exists"
+            }
+            ProfileAction::Rename(..) => return Ok(false),
             ProfileAction::Select(id) if self.entries.iter().any(|e| e.id == *id) => {
                 return Ok(self.active != *id);
             }

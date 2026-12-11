@@ -16,6 +16,15 @@ impl tsunagi_ui::chat::Host for Desktop {
         .await?;
         Ok((profiles, view))
     }
+    async fn rename(&self, id: EndpointId, name: String) -> Result<(), String> {
+        tsunagi::ipc::profiles(
+            &crate::agent::resolve_socket(),
+            ProfileAction::Rename(id, name),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
     async fn switch(&self, id: EndpointId) -> Result<(), String> {
         tsunagi::ipc::profiles(&crate::agent::resolve_socket(), ProfileAction::Select(id))
             .await

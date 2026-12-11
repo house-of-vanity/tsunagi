@@ -77,6 +77,7 @@ fn endpoint(peer: &str, id: &str) -> EndpointRow {
         publications: vec![],
         address: None,
         codex_status: None,
+        api_url: None,
         url: format!("http://127.0.0.1/n/{peer}/{id}/v1"),
         models: vec![Model {
             id: "demo-chat".into(),
@@ -88,10 +89,13 @@ fn endpoint(peer: &str, id: &str) -> EndpointRow {
 
 #[test]
 fn opening_a_peer_shows_its_models_and_never_opens_the_provider_editor() {
-    for width in [380., 760.] {
+    for (width, activated) in [(380., false), (760., false), (380., true), (760., true)] {
         let ctx = egui::Context::default();
         let a = endpoint("Laptop", "a");
-        let b = endpoint("Server", "b");
+        let mut b = endpoint("Server", "b");
+        if activated {
+            b.api_url = Some("http://127.0.0.1:8123/api/server-b/v1".into());
+        }
         let mut state = Network {
             view: Some(Arc::new(Snapshot {
                 profile: Default::default(),
@@ -103,6 +107,8 @@ fn opening_a_peer_shows_its_models_and_never_opens_the_provider_editor() {
                 rows: vec![a, b],
                 mine: vec![],
                 gateway: String::new(),
+                local_api: None,
+                api_error: None,
             })),
             filter: Some("Server".into()),
             ..Default::default()
@@ -129,13 +135,14 @@ fn opening_a_peer_shows_its_models_and_never_opens_the_provider_editor() {
                 _ => None,
             })
             .collect();
-        for expected in ["demo-chat", icon::PLAY, icon::COPY] {
+        for expected in ["demo-chat", icon::PLAY, "Activate API"] {
             assert!(text.contains(&expected), "{width}: {text:?}");
         }
         assert_eq!(
             state.selected.as_deref(),
             Some("http://127.0.0.1/n/Server/b/v1")
         );
+        assert_eq!(text.contains(&icon::COPY), activated);
         assert!(!text.contains(&"API key"));
     }
 }

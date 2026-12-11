@@ -14,6 +14,9 @@ use std::time::Duration;
 #[cfg(windows)]
 mod winservice;
 
+mod admin_cli;
+mod ai_cli;
+mod ai_workers;
 mod vip_cli;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use tsunagi::agent::Event;
@@ -48,7 +51,17 @@ struct Cli {
 enum Command {
     /// Internal provider worker started as the endpoint's owning user.
     #[command(hide = true)]
-    AiWorker { command: PathBuf },
+    AiWorker {
+        command: PathBuf,
+        #[arg(long, value_enum, default_value = "codex")]
+        provider: ai_cli::Provider,
+    },
+    /// Manage device synchronization and pairing without a GUI.
+    Group(admin_cli::GroupArgs),
+    /// Manage and switch profiles on the running agent.
+    Profile(admin_cli::ProfileArgs),
+    /// Manage AI providers, network sharing and local OpenAI API routes (no chat).
+    Ai(ai_cli::AiArgs),
     /// Manage named shared TCP/UDP virtual services.
     Vip(vip_cli::VipArgs),
     /// Shows this device's identity, and changes it.
@@ -438,7 +451,7 @@ impl From<Reach> for TransportPolicy {
 
 #[derive(Debug, Args)]
 struct UpArgs {
-    /// Bind the OpenAI-compatible client gateway to this address and port (0 selects a free port).
+    /// Local OpenAI API bind address. Opens only after endpoint activation; 0 selects and saves a free port.
     #[arg(long, default_value = "127.0.0.1:0")]
     ai_bind: std::net::SocketAddr,
     #[command(flatten)]
@@ -925,9 +938,12 @@ fn run_service(args: UpArgs) -> std::process::ExitCode {
 async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
     match command {
         Command::Id(args) => id(args).await,
-        Command::AiWorker { command } => {
-            tsunagi_ai::codex_worker(command).await.map_err(Into::into)
-        }
+        Command::AiWorker { command, provider } => tsunagi_ai::cli_worker(command, provider.cli()?)
+            .await
+            .map_err(Into::into),
+        Command::Group(args) => admin_cli::group(args).await,
+        Command::Profile(args) => admin_cli::profile(args).await,
+        Command::Ai(args) => ai_cli::run(args).await,
         Command::Up(args) => up(*args).await,
         Command::Status(args) => status(args).await,
         Command::Protocols(args) => protocols_command(args).await,

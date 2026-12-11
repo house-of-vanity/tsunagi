@@ -343,7 +343,7 @@ impl Agent {
             }
             let current = agent.profiles().await?;
             if !current.needs_switch(&action)? {
-                if matches!(action, ProfileAction::Delete(_)) {
+                if matches!(action, ProfileAction::Delete(_) | ProfileAction::Rename(..)) {
                     return agent.inner.storage.select_profile(action).await;
                 }
                 agent.resume_networks_locked().await?;

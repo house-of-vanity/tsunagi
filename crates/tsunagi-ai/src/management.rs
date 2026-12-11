@@ -37,6 +37,12 @@ pub enum Command {
         enabled: bool,
     },
     Workspace,
+    /// Enable or disable this device's local OpenAI route for a visible endpoint.
+    Api {
+        peer: String,
+        endpoint: String,
+        enabled: bool,
+    },
     CodexStatus {
         id: String,
     },
@@ -122,6 +128,8 @@ pub struct EndpointRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_status: Option<crate::codex_cli::CliStatus>,
     pub url: String,
+    #[serde(default)]
+    pub api_url: Option<String>,
     pub models: Vec<Model>,
 }
 impl EndpointRow {
@@ -153,6 +161,10 @@ pub struct Snapshot {
     pub mine: Vec<EndpointRow>,
     pub rows: Vec<EndpointRow>,
     pub gateway: String,
+    #[serde(default)]
+    pub local_api: Option<String>,
+    #[serde(default)]
+    pub api_error: Option<String>,
 }
 
 #[derive(Copy, Clone)]
@@ -171,7 +183,7 @@ pub struct Service {
     owner_address: SocketAddr,
     pub(crate) edits: tokio::sync::Mutex<Option<EndpointId>>,
     pub(crate) broker: crate::broker::Broker,
-    address: SocketAddr,
+    pub(crate) local_api: crate::local_api::LocalApi,
     history: Mutex<BTreeMap<Route, EndpointRow>>,
     shutdown: tokio::sync::watch::Sender<()>,
 }
@@ -185,31 +197,28 @@ impl Service {
             .clone()
     }
     pub(crate) fn loopback_only(&self) -> bool {
-        self.address.ip().is_loopback()
+        self.local_api.loopback_only()
     }
     /// Bind the native API and install the provider host without starting a GUI.
     pub async fn open(agent: Agent, path: PathBuf, bind: SocketAddr) -> Result<Arc<Self>, String> {
         let profiles = agent.profiles().await.map_err(|e| e.to_string())?;
         let registry = Registry::open(
-            path,
+            path.clone(),
             (profiles.entries.len() == 1).then_some(profiles.active),
         )
         .await?;
-        let listener = tokio::net::TcpListener::bind(bind)
-            .await
-            .map_err(|e| format!("Cannot bind AI gateway: {e}"))?;
+        let local_api = crate::local_api::LocalApi::open(path, bind).await?;
         let private = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|e| e.to_string())?;
         let owner_address = private.local_addr().map_err(|e| e.to_string())?;
-        let address = listener.local_addr().map_err(|e| e.to_string())?;
 
-        let (shutdown, mut stop) = tokio::sync::watch::channel(());
+        let (shutdown, _) = tokio::sync::watch::channel(());
         let this = Arc::new(Self {
             conversations: crate::conversation::Runtime::new(),
             agent,
             registry,
-            address,
+            local_api,
             owner_address,
             availability: Default::default(),
             owner_keys: Default::default(),
@@ -231,14 +240,9 @@ impl Service {
                 })
                 .await;
         });
-        let router = gateway::router(Arc::downgrade(&this));
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, router)
-                .with_graceful_shutdown(async move {
-                    let _ = stop.changed().await;
-                })
-                .await;
-        });
+        crate::local_api::LocalApi::start(&this);
+        // Restore only explicit opt-ins; a port conflict must not stop mesh connectivity.
+        let _ = this.local_api.reconcile(profiles.active).await;
         Ok(this)
     }
     /// Clear publications and observations when permanently leaving a network.
@@ -257,18 +261,7 @@ impl Service {
         Ok(())
     }
     pub(crate) fn base(&self, n: NetworkId) -> String {
-        let addr = if self.address.ip().is_unspecified() {
-            SocketAddr::new(
-                if self.address.is_ipv4() {
-                    std::net::Ipv4Addr::LOCALHOST.into()
-                } else {
-                    std::net::Ipv6Addr::LOCALHOST.into()
-                },
-                self.address.port(),
-            )
-        } else {
-            self.address
-        };
+        let addr = self.local_api.address();
         format!("http://{addr}/n/{n}")
     }
     pub(crate) async fn snapshot(&self, scope: Scope) -> Result<Snapshot, String> {
@@ -285,6 +278,7 @@ impl Service {
             profile,
             network: n,
         } = scope;
+        let (api_address, api_grants, api_error) = self.local_api.info(profile).await;
         let devices = self
             .agent
             .device_group(tsunagi::identity::GroupAction::List)
@@ -355,6 +349,10 @@ impl Service {
                 address,
                 publications,
                 codex_status: None,
+                api_url: api_grants
+                    .iter()
+                    .find(|g| g.peer == peer && g.endpoint == meta.id)
+                    .map(|g| format!("http://{api_address}/api/{}/v1", g.alias)),
                 url: format!("{base}/e/{peer}/{id}/v1"),
                 models: history
                     .get(&key)
@@ -451,6 +449,42 @@ impl Service {
                     .any(|d| d.id.to_string() == row.peer && live.contains(&d.id));
             }
         }
+        // Keep local opt-ins removable even after their serving peer disappears.
+        // These offline placeholders grant no authority: invoke still validates the live owner/network.
+        if n.is_none() {
+            for grant in &api_grants {
+                let peer = grant.peer.to_string();
+                let id = hex::encode(grant.endpoint);
+                if mine
+                    .iter()
+                    .chain(&rows)
+                    .any(|r| r.peer == peer && r.id == id)
+                {
+                    continue;
+                }
+                let url = format!("http://{api_address}/api/{}/v1", grant.alias);
+                rows.push(EndpointRow {
+                    peer_name: devices
+                        .iter()
+                        .find(|d| d.id == grant.peer)
+                        .map(|d| d.name.clone())
+                        .unwrap_or_else(|| peer[..12].to_owned()),
+                    peer,
+                    id,
+                    name: grant.alias.clone(),
+                    badge: EndpointBadge::Remote,
+                    cli: Default::default(),
+                    online: false,
+                    published: false,
+                    address: None,
+                    publications: vec![],
+                    codex_status: None,
+                    api_url: Some(url.clone()),
+                    url,
+                    models: vec![],
+                });
+            }
+        }
         Ok(Snapshot {
             profile: profile.to_string(),
             device: own.to_string(),
@@ -464,6 +498,8 @@ impl Service {
             mine,
             rows,
             gateway: format!("{base}/v1"),
+            local_api: (!api_grants.is_empty()).then(|| format!("http://{api_address}/api/v1")),
+            api_error,
         })
     }
 
@@ -630,6 +666,31 @@ impl Service {
         match cmd {
             Command::ForProfile { .. } => return Err("Unexpected nested profile scope".into()),
             Command::List => return Ok(snapshot),
+            Command::Api {
+                peer,
+                endpoint,
+                enabled,
+            } => {
+                let selected = snapshot
+                    .mine
+                    .iter()
+                    .chain(&snapshot.rows)
+                    .find(|r| r.peer == peer && r.id == endpoint);
+                if enabled && selected.is_none() {
+                    return Err("Endpoint is not available in the active profile".into());
+                }
+                let name = selected.map_or("provider", |r| r.name.as_str());
+                self.local_api
+                    .set(
+                        scope.profile,
+                        peer.parse().map_err(|_| "Invalid peer id")?,
+                        parse_id(&endpoint)?,
+                        name,
+                        enabled,
+                    )
+                    .await?;
+                return self.snapshot(scope).await;
+            }
             Command::Workspace => {
                 snapshot.gateway = format!("{}/v1", self.workspace_base(scope.profile, n));
                 snapshot.workspace_key = Some(
@@ -640,6 +701,11 @@ impl Service {
             Command::OnDevice { peer, command } => {
                 let p = snapshot.profile.parse().map_err(|_| "Invalid profile")?;
                 let host = peer.parse().map_err(|_| "Invalid device")?;
+                let deleting = if let Command::Delete { id } = command.as_ref() {
+                    Some(id.clone())
+                } else {
+                    None
+                };
                 let cmd = crate::owner::Edit::from_command(*command)?;
                 let result = if host == self.agent.endpoint_id() {
                     self.edit_owner(p, n, cmd).await?
@@ -650,6 +716,11 @@ impl Service {
                     serde_json::from_slice(&gateway::collect(reply).await?)
                         .map_err(|_| "Invalid device response")?
                 };
+                if let Some(id) = deleting {
+                    self.local_api
+                        .set(p, host, parse_id(&id)?, "provider", false)
+                        .await?;
+                }
                 if let Some(row) = result.record {
                     self.agent
                         .refresh_ai_object(p, host, row)
@@ -668,10 +739,27 @@ impl Service {
             | Command::ScanCodex
             | Command::ScanClaude) => {
                 let p = snapshot.profile.parse().map_err(|_| "Invalid profile")?;
+                let deleting = if let Command::Delete { id } = &cmd {
+                    Some(id.clone())
+                } else {
+                    None
+                };
                 let result = self
                     .edit_owner(p, n, crate::owner::Edit::from_command(cmd)?)
                     .await?;
                 let mut view = self.snapshot(scope).await?;
+                if let Some(id) = deleting {
+                    self.local_api
+                        .set(
+                            p,
+                            self.agent.endpoint_id(),
+                            parse_id(&id)?,
+                            "provider",
+                            false,
+                        )
+                        .await?;
+                    view = self.snapshot(scope).await?;
+                }
                 result.apply(&mut view, self.agent.endpoint_id());
                 return Ok(view);
             }

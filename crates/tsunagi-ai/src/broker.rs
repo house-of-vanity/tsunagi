@@ -51,7 +51,7 @@ impl Broker {
             .map_err(|_| "CLI discovery unavailable")?
             .remove(&ticket);
         result
-            .map_err(|_| "Open Tsunagi tray on the serving device to discover the selected CLI")?
+            .map_err(|_| "Run tsng ai workers (or open Tsunagi tray) as the CLI login owner on the serving device")?
             .map_err(|_| "CLI discovery stopped")?
     }
     pub(crate) fn message(&self, msg: Message) -> Result<Option<(u64, Job)>, String> {

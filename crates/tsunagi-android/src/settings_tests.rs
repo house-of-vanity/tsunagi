@@ -22,6 +22,8 @@ fn snapshot(active: tsunagi::iroh_types::EndpointId) -> Snapshot {
             mine: vec![],
             rows: vec![],
             gateway: String::new(),
+            local_api: None,
+            api_error: None,
         },
     }
 }

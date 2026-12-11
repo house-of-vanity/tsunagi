@@ -21,6 +21,10 @@ type Shared = Weak<Service>;
 
 pub(super) fn router(state: Shared) -> Router {
     Router::new()
+        .route("/api/v1/models", get(local_models))
+        .route("/api/v1/chat/completions", post(local_chat))
+        .route("/api/{alias}/v1/models", get(local_models))
+        .route("/api/{alias}/v1/chat/completions", post(local_chat))
         .route("/n/{network}/v1/models", get(models))
         .route("/n/{network}/e/{peer}/{endpoint}/v1/models", get(models))
         .route("/n/{network}/v1/chat/completions", post(chat))
@@ -226,10 +230,130 @@ async fn admit_browser(State(state): State<Shared>, req: Request, next: Next) ->
 
 #[derive(Deserialize)]
 struct Route {
+    alias: Option<String>,
     profile: Option<String>,
     network: Option<String>,
     peer: Option<String>,
     endpoint: Option<String>,
+}
+
+// Resolve grants against live profile/network authorization on every request. An old
+// alias must never retain access after a provider is deleted or a device unpaired.
+async fn local_routes(
+    state: &Shared,
+    alias: Option<&str>,
+) -> Result<(Arc<Service>, Vec<crate::local_api::Grant>), ApiError> {
+    let service = state
+        .upgrade()
+        .ok_or_else(|| ApiError(StatusCode::SERVICE_UNAVAILABLE, "Agent stopped".into()))?;
+    let profile = service.active_profile().await?;
+    let snapshot = service
+        .snapshot(crate::management::Scope {
+            profile,
+            network: None,
+        })
+        .await?;
+    let (_, mut grants, _) = service.local_api.info(profile).await;
+    grants.retain(|g| {
+        alias.is_none_or(|a| a == g.alias)
+            && snapshot
+                .mine
+                .iter()
+                .chain(&snapshot.rows)
+                .any(|r| r.peer == g.peer.to_string() && r.id == hex::encode(g.endpoint))
+    });
+    if grants.is_empty() {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "Local API is not enabled for this endpoint".into(),
+        ));
+    }
+    Ok((service, grants))
+}
+async fn local_models(
+    State(state): State<Shared>,
+    Path(route): Path<Route>,
+) -> Result<Response, ApiError> {
+    let (service, grants) = local_routes(&state, route.alias.as_deref()).await?;
+    let scoped = route.alias.is_some();
+    let results = stream::iter(grants.into_iter().map(|grant| {
+        let service = &service;
+
+        async move {
+            let scope = crate::management::Scope { profile:grant.profile, network:None };
+            let models = service.models(scope, grant.peer, grant.endpoint, true).await?;
+            Ok::<_, ApiError>(models.into_iter().map(|m| json!({"object":"model", "id":if scoped { m.id } else { format!("{}/{}",grant.alias,m.id) }, "owned_by":grant.alias})).collect::<Vec<_>>())
+        }
+    })).buffer_unordered(8).collect::<Vec<_>>().await;
+    let mut data = Vec::new();
+    for result in results {
+        match result {
+            Ok(rows) => data.extend(rows),
+            Err(e) if scoped => return Err(e),
+            Err(_) => {}
+        }
+    }
+    Ok(Json(json!({"object":"list","data":data})).into_response())
+}
+async fn local_chat(
+    State(state): State<Shared>,
+    Path(route): Path<Route>,
+    body: axum::body::Bytes,
+) -> Result<Response, ApiError> {
+    let mut value: Value = serde_json::from_slice(&body)
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Invalid JSON request".into()))?;
+    let model = value["model"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "Model id is required".into()))?;
+    let (alias, model) = match route.alias.as_deref() {
+        Some(alias) => (alias, model),
+        None => model.split_once('/').ok_or_else(|| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                "Use a model id from /api/v1/models".into(),
+            )
+        })?,
+    };
+    if model.is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Model id is required".into(),
+        ));
+    }
+    let (service, grants) = local_routes(&state, Some(alias)).await?;
+    let grant = grants
+        .first()
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Unknown endpoint".into()))?;
+    let scope = crate::management::Scope {
+        profile: grant.profile,
+        network: None,
+    };
+    value["model"] = model.to_owned().into();
+    let reply = service
+        .invoke(
+            scope,
+            grant.peer,
+            AiCall::Chat {
+                endpoint: grant.endpoint,
+                json: value.to_string().into_bytes(),
+            },
+            true,
+        )
+        .await?;
+    reply_response(reply)
+}
+fn reply_response(reply: AiReply) -> Result<Response, ApiError> {
+    let status =
+        StatusCode::from_u16(reply.status).map_err(|_| "Invalid provider status".to_owned())?;
+    let stream = tokio_stream::wrappers::ReceiverStream::new(reply.body)
+        .map(|item| item.map_err(std::io::Error::other));
+    Ok((
+        status,
+        [(header::CONTENT_TYPE, reply.content_type)],
+        Body::from_stream(stream),
+    )
+        .into_response())
 }
 struct ApiError(StatusCode, String);
 impl IntoResponse for ApiError {

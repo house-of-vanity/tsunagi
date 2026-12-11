@@ -190,6 +190,10 @@ fn endpoint_tile(
             if !row.publications.is_empty() || (!owned && row.published) {
                 ui.weak(icon::SHARE_NETWORK);
             }
+            if row.api_url.is_some() {
+                ui.colored_label(ui.visuals().hyperlink_color, icon::PLUG)
+                    .on_hover_text("Local API activated");
+            }
             ui.weak(format!("{} {}", icon::STACK, row.models.len()));
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(&row.peer_name).small()).truncate());
@@ -345,20 +349,44 @@ fn detail<P: CliPicker>(
         ui.label(&row.peer_name).on_hover_text(&row.peer);
     });
     ui.add_space(8.);
-    if !state.manage || (row.published && !row.url.contains("/p/")) {
-        ui.horizontal(|ui| {
-            ui.label("API URL");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if action_icon(ui, icon::COPY, "Copy API URL", true).clicked() {
-                    ui.ctx().copy_text(row.url.clone());
-                }
-                ui.add(
-                    egui::Label::new(egui::RichText::new(&row.url).monospace().small().weak())
-                        .truncate(),
-                )
-                .on_hover_text(&row.url);
-            });
+    let mut enabled = row.api_url.is_some();
+    if ui
+        .add_enabled(
+            !state.busy,
+            egui::Checkbox::new(&mut enabled, "Activate API"),
+        )
+        .on_hover_text("Serve this endpoint through the OpenAI API on this device")
+        .changed()
+    {
+        action = Some(Command::Api {
+            peer: row.peer.clone(),
+            endpoint: row.id.clone(),
+            enabled,
         });
+    }
+    if let Some(url) = &row.api_url {
+        ui.horizontal(|ui| {
+            if action_icon(ui, icon::COPY, "Copy API URL", true).clicked() {
+                ui.ctx().copy_text(url.clone());
+            }
+            ui.add(egui::Label::new(egui::RichText::new(url).monospace().small()).truncate())
+                .on_hover_text(url);
+        });
+    }
+    if let Some(view) = &state.view {
+        if let Some(error) = &view.api_error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        if let Some(url) = &view.local_api {
+            ui.menu_button("Combined API", |ui| {
+                ui.label("All activated providers");
+                ui.monospace(url);
+                if ui.button("Copy URL").clicked() {
+                    ui.ctx().copy_text(url.clone());
+                    ui.close_menu();
+                }
+            });
+        }
     }
     ui.add_space(6.);
     ui.separator();

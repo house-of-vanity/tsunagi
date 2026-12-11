@@ -13,6 +13,7 @@ pub mod notifications;
 pub mod pairing;
 #[cfg(test)]
 mod presentation_tests;
+pub mod profiles;
 pub mod stats;
 mod table;
 pub mod vip;

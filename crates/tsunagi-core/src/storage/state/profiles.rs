@@ -165,6 +165,22 @@ impl StateStore {
         let tx = self.conn.unchecked_transaction().map_err(db)?;
         let current = self.profiles()?;
         let switch = current.needs_switch(action)?;
+        if let ProfileAction::Rename(id, name) = action {
+            let duplicate: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM identity_profiles WHERE id<>?1 AND name=?2 COLLATE NOCASE)",params![id.as_bytes().as_slice(),name.trim()],|r|r.get(0)).map_err(db)?;
+            if duplicate {
+                return Err(crate::Error::Rejected {
+                    reason: "A profile with that name already exists".into(),
+                });
+            }
+            tx.execute(
+                "UPDATE identity_profiles SET name=?1 WHERE id=?2",
+                params![name.trim(), id.as_bytes().as_slice()],
+            )
+            .map_err(db)?;
+            let result = self.profiles()?;
+            tx.commit().map_err(db)?;
+            return Ok(result);
+        }
         if let ProfileAction::Delete(id) = action {
             let raw = id.as_bytes().as_slice();
             let secret = zeroize::Zeroizing::new(
@@ -202,7 +218,9 @@ impl StateStore {
                 self.stamp_local_profile_sources()?;
                 id
             }
-            ProfileAction::List | ProfileAction::Delete(_) => return Ok(current),
+            ProfileAction::List | ProfileAction::Delete(_) | ProfileAction::Rename(..) => {
+                return Ok(current);
+            }
         };
         self.switch_to(&tx, current.active, target)?;
         let result = self.profiles()?;
