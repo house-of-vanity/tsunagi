@@ -21,6 +21,7 @@ enum Page {
     Home,
     About,
     Chat,
+    AiSettings,
     Pairing,
     Monitor,
     Join,
@@ -40,6 +41,7 @@ impl Page {
         match self {
             Self::Home => "tsunagi",
             Self::Chat => "Airs",
+            Self::AiSettings => "AI settings",
             Self::About => "About",
             Self::Pairing => "My devices",
             Self::Monitor => "Traffic monitor",
@@ -71,9 +73,17 @@ pub enum SystemAction {
 
 struct Actions {
     command: RefCell<Option<Command>>,
+    ai_peer: RefCell<Option<String>>,
+    ai_peers: std::collections::BTreeSet<String>,
     busy: bool,
 }
 impl Client for Actions {
+    fn ai_peer(&self, ui: &mut egui::Ui, _network: &str, peer: &str) {
+        let response = ui.add_enabled(self.ai_peers.contains(peer), egui::Button::new(icon::CPU));
+        if tsunagi_ui::widgets::hint(response, "AI endpoints from this peer").clicked() {
+            self.ai_peer.replace(Some(peer.into()));
+        }
+    }
     fn send(&self, cmd: Command) {
         if !self.busy() {
             self.command.replace(Some(cmd));
@@ -97,11 +107,7 @@ pub struct Phone {
     chat: Option<tsunagi_ui::chat::Chat>,
     chat_error: Option<String>,
     airs_status: Option<tsunagi_ui::about::AirsStatus>,
-    #[cfg(target_os = "android")]
-    airs_poll: Option<(
-        std::time::Instant,
-        tokio::sync::oneshot::Receiver<Option<tsunagi_ui::about::AirsStatus>>,
-    )>,
+    settings: crate::settings::Settings,
     monitor: Option<crate::monitor::Monitor>,
     cache_dir: Option<std::path::PathBuf>,
     forms: UiState,
@@ -154,24 +160,40 @@ impl Phone {
             Err(error) => self.chat_error = Some(error.clone()),
         }
     }
-    #[cfg(target_os = "android")]
-    pub(crate) fn poll_airs(&mut self, gateway: Option<&std::sync::Arc<crate::chat::Gateway>>) {
-        if !matches!(self.page, Page::Home | Page::About) || gateway.is_none() {
-            self.airs_poll = None;
-            self.airs_status = None;
+    /// Poll settings only while their catalog or controls are visible.
+    pub fn poll_settings(
+        &mut self,
+        submit: impl FnOnce(crate::settings::Action) -> crate::settings::Response,
+    ) {
+        if !matches!(
+            self.page,
+            Page::Home | Page::About | Page::AiSettings | Page::Devices(_)
+        ) {
             return;
         }
-        if let Some((at, rx)) = &mut self.airs_poll {
-            if let Ok(status) = rx.try_recv() {
-                self.airs_status = status;
-            }
-            if at.elapsed() < std::time::Duration::from_secs(4) {
-                return;
-            }
+        self.settings.poll(submit);
+        if self
+            .snapshot
+            .profiles
+            .as_ref()
+            .and_then(|p| p.as_ref().ok())
+            .is_some_and(|p| {
+                self.settings
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|s| p.active != s.profiles.active)
+            })
+        {
+            self.forms = Default::default();
+            self.chat = None;
+            self.traffic = Default::default();
         }
-        if let Some(gateway) = gateway {
-            self.airs_poll = Some((std::time::Instant::now(), gateway.status()));
-        }
+        self.snapshot.profiles = self
+            .settings
+            .snapshot
+            .as_ref()
+            .map(|s| Ok(std::sync::Arc::new(s.profiles.clone())));
+        self.airs_status = self.settings.snapshot.as_ref().map(|s| (&s.ai).into());
     }
     /// Accept text returned by the camera or clipboard only on the pairing page.
     pub fn pairing_input(&mut self, text: &str) {
@@ -285,7 +307,7 @@ impl Phone {
     }
     /// Request password input with IME suggestions disabled.
     pub fn secret_focused(&self, ctx: &Context) -> bool {
-        ctx.memory(|m| m.has_focus("join-secret".into()))
+        ctx.memory(|m| m.has_focus("join-secret".into()) || m.has_focus("endpoint-api-key".into()))
     }
     /// Present an error from an Android operation.
     pub fn error(&mut self, message: String) {
@@ -485,17 +507,38 @@ impl Phone {
             if self.page.network().is_some()
                 || matches!(
                     self.page,
-                    Page::Join | Page::Monitor | Page::Exits | Page::Pairing | Page::Chat
+                    Page::Join
+                        | Page::Monitor
+                        | Page::Exits
+                        | Page::Pairing
+                        | Page::Chat
+                        | Page::AiSettings
                 )
             {
                 self.home();
             }
             self.snapshot = Snapshot::default();
+            self.settings = Default::default();
+            self.airs_status = None;
             self.traffic = Traffic::default();
             None
         };
         let actions = Actions {
             command: RefCell::default(),
+            ai_peer: RefCell::default(),
+            ai_peers: self
+                .settings
+                .snapshot
+                .as_ref()
+                .map(|s| {
+                    s.ai.rows
+                        .iter()
+                        .chain(&s.ai.mine)
+                        .filter(|r| r.online)
+                        .map(|r| r.peer.clone())
+                        .collect()
+                })
+                .unwrap_or_default(),
             busy: self.pending.is_some(),
         };
         let mut system = None;
@@ -539,11 +582,22 @@ impl Phone {
                     system = Some(SystemAction::Stop);
                 }
             });
+            if self.page == Page::Home && report.is_some() {
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("AI settings").clicked() { self.page = Page::AiSettings; }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            self.settings.profile_menu(ui);
+                        });
+                    });
+                });
+                if let Some(error) = self.settings.error() { ui.colored_label(BAD, error); }
+            }
             if self.page == Page::Home
                 && report.is_some()
                 && tsunagi_ui::widgets::airs_launcher(ui, match self.airs_status {
                     Some(status) if status.chat_available => None,
-                    Some(_) => Some("No AI endpoints. Configure one on a paired device or join a network that shares one."),
+                    Some(_) => Some("No AI endpoints. Open AI settings to add one or join a network that shares one."),
                     None => Some("Checking AI endpoints…"),
                 }).clicked()
             {
@@ -561,6 +615,13 @@ impl Phone {
             self.monitor = None;
         }
         match (&self.page, selected) {
+            (Page::AiSettings, _) => {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| self.settings.show(ui));
+                });
+            }
             (Page::Monitor, _) => {
                 let m = self
                     .monitor
@@ -692,6 +753,12 @@ impl Phone {
                 }
                 devices::confirm_exit(ctx, &actions, &mut self.forms.exit_confirm, None);
             }
+        }
+        if let Some(peer) = actions.ai_peer.into_inner() {
+            self.settings.catalog.manage = false;
+            self.settings.catalog.filter = Some(peer);
+            self.settings.catalog.selected = None;
+            self.page = Page::AiSettings;
         }
         if let Some(command) = actions.command.into_inner() {
             self.error = None;

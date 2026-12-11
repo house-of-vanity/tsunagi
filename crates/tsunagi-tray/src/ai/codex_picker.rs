@@ -13,30 +13,7 @@ pub(super) struct Picker {
     error: Option<String>,
 }
 
-pub(super) fn indicators(ui: &mut egui::Ui, status: Option<CliStatus>) {
-    let ok = egui::Color32::from_rgb(83, 185, 120);
-    let weak = ui.visuals().weak_text_color();
-    let (binary, label) = match status {
-        None => (weak, "CLI status unknown"),
-        Some(CliStatus::Unavailable) => (ui.visuals().error_fg_color, "CLI missing or cannot run"),
-        _ => (ok, "CLI found and executable"),
-    };
-    ui.colored_label(binary, icon::TERMINAL_WINDOW)
-        .on_hover_text(label);
-    let (color, label) = match status {
-        Some(CliStatus::SignedIn) => (ok, "CLI signed in"),
-        Some(CliStatus::LoginRequired) => (
-            ui.visuals().warn_fg_color,
-            "Sign-in required. Sign in to this CLI as this user, then check again.",
-        ),
-        Some(CliStatus::LoginUnknown) => (
-            ui.visuals().warn_fg_color,
-            "Could not verify sign-in. Check the CLI login status.",
-        ),
-        _ => (weak, "Sign-in status unknown"),
-    };
-    ui.colored_label(color, icon::KEY).on_hover_text(label);
-}
+pub(super) use tsunagi_ui::ai::indicators;
 
 impl Picker {
     fn invalidate(&mut self) {
@@ -159,5 +136,11 @@ impl Picker {
         }
         self.pending = None;
         ctx.request_repaint();
+    }
+}
+
+impl tsunagi_ui::ai::CliPicker for Picker {
+    fn field(&mut self, ui: &mut egui::Ui, input: &mut String) {
+        Picker::field(self, ui, input);
     }
 }

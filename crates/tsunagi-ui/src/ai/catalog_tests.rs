@@ -1,7 +1,39 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
+type Network = crate::ai::Catalog;
 use std::sync::Arc;
 use tsunagi_ai::{Measurement, Model, Snapshot};
+
+#[test]
+fn endpoint_tiles_show_host_capacity_and_availability_without_opening_details() {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::app_fonts());
+    let mut row = endpoint("Laptop", "a");
+    for online in [false, true] {
+        row.online = online;
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let tile = endpoint_tile(ui, &row, true, true, 240.);
+                assert!(tile.rect.height() <= 64.);
+            });
+        });
+        let text: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(text.contains(&"Laptop"));
+        assert!(text.iter().any(|t| t.contains('1')));
+        assert!(text.contains(&if online {
+            icon::CHECK_CIRCLE
+        } else {
+            icon::PLUG
+        }));
+    }
+}
 
 #[test]
 fn only_the_owner_view_checks_codex_and_refreshes_do_not_repeat_it() {
@@ -97,7 +129,7 @@ fn opening_a_peer_shows_its_models_and_never_opens_the_provider_editor() {
                 _ => None,
             })
             .collect();
-        for expected in ["demo-chat", "Test", "Copy URL"] {
+        for expected in ["demo-chat", icon::PLAY, icon::COPY] {
             assert!(text.contains(&expected), "{width}: {text:?}");
         }
         assert_eq!(

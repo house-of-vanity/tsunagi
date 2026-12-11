@@ -21,17 +21,62 @@ impl Gateway {
             service,
         }))
     }
-    #[cfg(target_os = "android")]
-    pub(crate) fn status(
-        &self,
-    ) -> tokio::sync::oneshot::Receiver<Option<tsunagi_ui::about::AirsStatus>> {
+    pub(crate) fn settings(
+        self: &Arc<Self>,
+        action: crate::settings::Action,
+    ) -> crate::settings::Response {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let service = self.service.clone();
+        let gateway = self.clone();
         self.handle.spawn(async move {
-            let value = service.scoped_command(None, Command::List).await.ok();
-            let _ = tx.send(value.as_ref().map(Into::into));
+            let _ = tx.send(gateway.configure(action).await);
         });
         rx
+    }
+    async fn configure(
+        &self,
+        action: crate::settings::Action,
+    ) -> Result<crate::settings::Snapshot, String> {
+        let mut result = None;
+        match action {
+            crate::settings::Action::Refresh => {}
+            crate::settings::Action::Profile(action) => {
+                self.agent
+                    .change_profile(action)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            crate::settings::Action::Ai { profile, command } => {
+                result = Some(
+                    self.service
+                        .scoped_command(
+                            None,
+                            Command::ForProfile {
+                                expected: profile,
+                                command: Box::new(command),
+                            },
+                        )
+                        .await?,
+                );
+            }
+        }
+        let profiles = self.agent.profiles().await.map_err(|e| e.to_string())?;
+        let ai = if let Some(view) = result {
+            if view.profile != profiles.active.to_string() {
+                return Err("Active profile changed. Reopen AI settings.".into());
+            }
+            view
+        } else {
+            self.service
+                .scoped_command(
+                    None,
+                    Command::ForProfile {
+                        expected: profiles.active.to_string(),
+                        command: Box::new(Command::List),
+                    },
+                )
+                .await?
+        };
+        Ok(crate::settings::Snapshot { profiles, ai })
     }
     pub(crate) fn screen(self: &Arc<Self>, ctx: &egui::Context) -> tsunagi_ui::chat::Chat {
         tsunagi_ui::chat::Chat::new(ctx, &self.handle, PhoneHost(Arc::downgrade(self)))
@@ -71,6 +116,61 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use tsunagi_ui::chat::Host;
+    #[tokio::test]
+    async fn phone_settings_save_tokenless_endpoints_and_reject_edits_after_profile_switch() {
+        use crate::settings::Action;
+        let phone =
+            tsunagi::testing::TestAgent::spawn(&tsunagi::discovery::SharedMemoryDiscovery::new())
+                .await
+                .unwrap();
+        let gateway = Gateway::open(phone.agent.clone(), phone.dir.path().join("ai.sqlite"))
+            .await
+            .unwrap();
+        let initial = gateway.settings(Action::Refresh).await.unwrap().unwrap();
+        let profile = initial.profiles.active.to_string();
+        let save = || Command::Save {
+            id: None,
+            name: "llama.cpp".into(),
+            codex: false,
+            cli: Default::default(),
+            selection: None,
+            address: "http://127.0.0.1:8080/v1".into(),
+            key: None,
+        };
+        let configured = gateway
+            .configure(Action::Ai {
+                profile: profile.clone(),
+                command: save(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(configured.ai.mine.len(), 1);
+        assert_eq!(configured.ai.mine[0].name, "llama.cpp");
+        let work = gateway
+            .configure(Action::Profile(ProfileAction::Create("Work".into())))
+            .await
+            .unwrap();
+        assert_ne!(work.profiles.active, initial.profiles.active);
+        assert!(work.ai.mine.is_empty());
+        assert!(
+            gateway
+                .configure(Action::Ai {
+                    profile,
+                    command: save()
+                })
+                .await
+                .is_err()
+        );
+        let restored = gateway
+            .configure(Action::Profile(ProfileAction::Select(
+                initial.profiles.active,
+            )))
+            .await
+            .unwrap();
+        assert_eq!(restored.ai.mine.len(), 1);
+        drop(gateway);
+        phone.agent.shutdown().await;
+    }
     #[tokio::test]
     async fn phone_connects_to_its_own_agent_and_rebuilds_the_gateway_after_a_profile_switch() {
         let phone =

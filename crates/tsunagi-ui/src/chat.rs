@@ -43,8 +43,9 @@ struct State {
     draft_id: Option<(String, String, String, ChatRef)>,
     route: String,
     manual: bool,
-    search: Option<String>,
-    hidden: bool,
+    search: String,
+    reveal_tab: bool,
+    tab_width: f32,
     first: bool,
     rename: Option<String>,
     delete: bool,
@@ -243,7 +244,6 @@ impl Chat {
             profiles: std::mem::take(&mut self.s.profiles),
             first: true,
             focus: true,
-            hidden: self.s.hidden,
             ..Default::default()
         };
     }
@@ -292,6 +292,7 @@ impl Chat {
         self.s.folds.open_view();
         self.s.refresh_pending = false;
         self.s.active = chat;
+        self.s.reveal_tab = true;
         self.s.end = None;
         self.s.page = Page::default();
         self.s.blocks.clear();
@@ -357,7 +358,7 @@ impl Chat {
                     self.s.report(e);
                     self.s.loading_page = false;
                 }
-                Update::Inbox(rows) => {
+                Update::Inbox(mut rows) => {
                     self.s.error = None;
                     let current = rows
                         .iter()
@@ -373,6 +374,15 @@ impl Chat {
                             || previous.is_some_and(|p| p.pending)
                     });
                     let deleted = current.is_none() && previous.is_some();
+                    // Replies must not reorder the tabs under the pointer.
+                    let order: BTreeMap<_, _> = self
+                        .s
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .map(|(index, row)| (&row.chat, index))
+                        .collect();
+                    rows.sort_by_key(|r| order.get(&r.chat).copied().unwrap_or(usize::MAX));
                     self.s.rows = rows;
                     if self.s.first || deleted {
                         let chat = self.s.rows.first().map(|r| r.chat.clone());

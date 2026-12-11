@@ -1,7 +1,7 @@
 [package]
 name = "tsunagi-ui"
 build = "build.rs"
-version = "1.0.20"
+version = "1.0.21"
 description = "Shared egui widgets for the tray and Android clients."
 edition.workspace = true
 rust-version.workspace = true

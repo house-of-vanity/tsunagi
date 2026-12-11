@@ -6,44 +6,10 @@ use std::{
     time::{Duration, Instant},
 };
 use tsunagi_ai::codex_cli::CliKind;
-use tsunagi_ai::{Command, EndpointRow, Snapshot};
+use tsunagi_ai::{Command, Snapshot};
 
-#[derive(Default)]
-struct Editor {
-    host: String,
-    installs: Vec<(String, tsunagi_ai::codex_cli::CliStatus)>,
-    id: Option<String>,
-    name: String,
-    codex: bool,
-    cli: CliKind,
-    address: String,
-    executable: String,
-    picker: codex_picker::Picker,
-    key: String,
-}
-struct WorkerCheck {
-    url: String,
-    address: Option<String>,
-    status: Option<tsunagi_ai::codex_cli::CliStatus>,
-}
-#[derive(Default)]
-struct Network {
-    open: bool,
-    filter: Option<String>,
-    editor: Option<Editor>,
-    delete: Option<String>,
-    selected: Option<String>,
-    manage: bool,
-    loaded: Option<String>,
-    view: Option<Arc<Snapshot>>,
-    // Keep an explicit owner check across periodic catalog refreshes. The URL
-    // identifies the peer/endpoint and the address identifies its current worker.
-    worker_status: Option<WorkerCheck>,
-    busy: bool,
-    refresh: Option<Instant>,
-    error: Option<String>,
-    testing: Option<(String, String, String)>,
-}
+use tsunagi_ui::ai::WorkerCheck;
+type Network = tsunagi_ui::ai::Catalog<codex_picker::Picker>;
 #[derive(Clone)]
 pub(crate) struct AiUi {
     nets: Arc<Mutex<BTreeMap<String, Network>>>,
@@ -230,7 +196,7 @@ impl AiUi {
                     .with_title("AI endpoints")
                     .with_app_id(crate::icon::APP_ID)
                     .with_icon(crate::icon::window())
-                    .with_inner_size([710., 455.])
+                    .with_inner_size([710., 380.])
                     .with_min_inner_size([350., 300.]),
                 |ctx, _| {
                     let mut nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
@@ -241,7 +207,7 @@ impl AiUi {
                     }
                     let command = egui::CentralPanel::default()
                         .show(ctx, |ui| {
-                            catalog::show(ui, state, !id.starts_with("profile."))
+                            tsunagi_ui::ai::show(ui, state, !id.starts_with("profile."))
                         })
                         .inner;
                     if state.manage
@@ -311,7 +277,6 @@ impl AiUi {
         }
     }
 }
-mod catalog;
 mod codex_picker;
 mod codex_search;
 pub(crate) async fn request(

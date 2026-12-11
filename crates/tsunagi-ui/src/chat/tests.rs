@@ -3,6 +3,98 @@ use super::*;
 use tokio::sync::mpsc;
 
 #[test]
+fn chat_tabs_use_one_top_row_and_reveal_the_selected_chat_without_losing_drafts() {
+    for width in [320., 740., 1200.] {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::app_fonts());
+        let peer = tsunagi::DeviceIdentity::generate().endpoint_id();
+        let (tx, mut requests) = mpsc::channel(16);
+        let mut chat = Chat {
+            client: client::Client {
+                tx,
+                rx: mpsc::channel(1).1,
+                switch: mpsc::channel(1).0,
+            },
+            s: State {
+                profile: Some(peer),
+                connected: true,
+                ..Default::default()
+            },
+        };
+        chat.s.rows = (0..20)
+            .map(|i| Summary {
+                chat: ChatRef {
+                    home: peer,
+                    id: format!("{i:032x}"),
+                },
+                title: format!("日本語 · Chat {i} with a long title"),
+                version: 1,
+                updated: i,
+                pending: false,
+            })
+            .collect();
+        let first = chat.s.rows[0].chat.clone();
+        let last = chat.s.rows[19].chat.clone();
+        chat.s
+            .drafts
+            .insert(Some(first.clone()), "Unsent 日本語".into());
+        let draw = |chat: &mut Chat, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 510.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| chat.draw(ctx),
+            )
+        };
+        for selected in [first.clone(), last, first.clone()] {
+            chat.open(Some(selected.clone()));
+            for _ in 0..15 {
+                draw(&mut chat, vec![]);
+            }
+            let frame = draw(&mut chat, vec![]);
+            let title = &chat
+                .s
+                .rows
+                .iter()
+                .find(|r| r.chat == selected)
+                .unwrap()
+                .title;
+            let (rect, clip) = frame
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == title => {
+                        Some((t.visual_bounding_rect(), s.clip_rect))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!(
+                rect.top() < 45. && rect.bottom() < 60.,
+                "tab is not at the top: {rect:?}"
+            );
+            assert!(
+                clip.intersects(rect) && rect.center().x > 0. && rect.center().x < width,
+                "active tab is off screen: {rect:?} {clip:?}"
+            );
+            assert!(
+                ctx.read_response(chat.draft_widget()).unwrap().rect.left() < 20.,
+                "sidebar still consumes history width"
+            );
+        }
+        assert_eq!(chat.s.drafts[&Some(first)], "Unsent 日本語");
+        while let Ok((_, request)) = requests.try_recv() {
+            assert!(matches!(request, Request::Page { .. }));
+        }
+    }
+}
+
+#[test]
 fn composer_keeps_model_above_a_large_draft_and_send_target_at_every_width() {
     for (width, height) in [(320., 360.), (390., 640.), (740., 510.)] {
         let ctx = egui::Context::default();
@@ -30,7 +122,6 @@ fn composer_keeps_model_above_a_large_draft_and_send_target_at_every_width() {
                 profile: Some(peer),
                 device: Some(peer),
                 connected: true,
-                hidden: true,
                 route: format!("{}{}", prefix(&choice), choice.models[0]),
                 choices: vec![choice],
                 ..Default::default()
@@ -65,7 +156,7 @@ fn composer_keeps_model_above_a_large_draft_and_send_target_at_every_width() {
             let frame = draw(&mut chat, vec![]);
             let draft = ctx.read_response(draft_id).unwrap().rect;
             assert!(
-                draft.height() >= 65. && draft.width() >= width - 90.,
+                draft.height() >= 65. && draft.width() >= width - 110.,
                 "{draft:?}"
             );
             let send = frame

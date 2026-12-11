@@ -130,7 +130,11 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_draw(
         let gateway = super::current()
             .as_ref()
             .and_then(|s| s.chat.borrow().clone());
-        d.ui.poll_airs(gateway.as_ref().and_then(|g| g.as_ref().ok()));
+        if let Some(Ok(gateway)) = &gateway {
+            d.ui.poll_settings(|action| gateway.settings(action));
+        } else if let Some(Err(error)) = &gateway {
+            d.ui.error(error.clone());
+        }
         if d.ui.needs_chat()
             && let Some(ready) = &gateway
         {

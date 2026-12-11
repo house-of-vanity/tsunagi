@@ -103,163 +103,19 @@ pub(super) fn bubble_fill(visuals: &egui::Visuals, user: bool) -> egui::Color32 
 }
 impl Chat {
     pub(super) fn draw(&mut self, ctx: &egui::Context) {
-        let wide = ctx.screen_rect().width() > 490.;
-        let panel = egui::SidePanel::left("chat-library")
-            .default_width(164.)
-            .width_range(112.0..=250.)
-            .resizable(true);
-        panel.show_animated(ctx, wide && !self.s.hidden, |ui| {
-            ui.horizontal(|ui| {
-                if icon_button(ui, icon::MAGNIFYING_GLASS, "Search chats").clicked() {
-                    self.s.search = if self.s.search.is_some() {
-                        None
-                    } else {
-                        Some(String::new())
-                    };
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if icon_button(ui, icon::NOTE_PENCIL, "New chat").clicked() {
-                        self.open(None);
-                    }
-                });
-            });
-            if let Some(q) = &mut self.s.search {
-                ui.add(
-                    egui::TextEdit::singleline(q)
-                        .hint_text("Search chats")
-                        .desired_width(f32::INFINITY),
-                );
-            }
-            egui::TopBottomPanel::bottom("profile-state").show_inside(ui, |ui| {
-                ui.horizontal(|ui| {
-                    self.profile_menu(ui, true);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        self.connection_icon(ui);
-                    });
-                });
-            });
-            let query = self.s.search.as_deref().unwrap_or_default().to_lowercase();
-            let rows: Vec<_> = self
-                .s
-                .rows
-                .iter()
-                .filter(|r| query.is_empty() || r.title.to_lowercase().contains(&query))
-                .collect();
-            let mut select = None;
-            egui::ScrollArea::vertical().id_salt("chat-list").show_rows(
-                ui,
-                25.,
-                rows.len(),
-                |ui, range| {
-                    for r in &rows[range] {
-                        if ui
-                            .add_sized(
-                                [ui.available_width(), 25.],
-                                egui::Button::new(&r.title)
-                                    .truncate()
-                                    .selected(Some(&r.chat) == self.s.active.as_ref()),
-                            )
-                            .on_hover_text(&r.title)
-                            .clicked()
-                        {
-                            select = Some(r.chat.clone());
-                        }
-                    }
-                },
-            );
-            if let Some(chat) = select {
-                self.open(Some(chat));
-            }
-        });
-        egui::TopBottomPanel::top("conversation-header").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if wide {
-                    if icon_button(ui, icon::SIDEBAR_SIMPLE, "Chat list").clicked() {
-                        self.s.hidden = !self.s.hidden;
-                    }
-                } else {
-                    let mut select = None;
-                    ui.menu_button(icon::CHATS, |ui| {
-                        let query = self.s.search.get_or_insert_with(String::new);
-                        ui.add(
-                            egui::TextEdit::singleline(query)
-                                .hint_text("Search chats")
-                                .desired_width(170.),
-                        );
-                        let query = query.to_lowercase();
-                        egui::ScrollArea::vertical()
-                            .max_height(280.)
-                            .show(ui, |ui| {
-                                for row in self.s.rows.iter().filter(|r| {
-                                    query.is_empty() || r.title.to_lowercase().contains(&query)
-                                }) {
-                                    if ui.button(&row.title).clicked() {
-                                        select = Some(row.chat.clone());
-                                        ui.close_menu();
-                                    }
-                                }
-                            });
-                    });
-                    if let Some(c) = select {
-                        self.open(Some(c));
-                    }
-                    if icon_button(ui, icon::NOTE_PENCIL, "New chat").clicked() {
-                        self.open(None);
-                    }
-                }
-                if !wide || self.s.hidden {
-                    self.profile_menu(ui, false);
-                    self.connection_icon(ui);
-                }
-                let row = self
-                    .s
-                    .rows
-                    .iter()
-                    .find(|r| Some(&r.chat) == self.s.active.as_ref());
-                let title = row.map_or("New chat", |r| r.title.as_str()).to_owned();
-                if let Some(name) = &mut self.s.rename {
-                    let enter = ui.text_edit_singleline(name).lost_focus()
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if enter || icon_button(ui, icon::CHECK, "Save title").clicked() {
-                        let title = name.clone();
-                        if let Some(chat) = self.s.active.clone() {
-                            self.request(Request::Rename {
-                                chat,
-                                expected: self.s.page.version,
-                                title,
-                            });
-                        }
-                        self.s.rename = None;
-                    }
-                    if icon_button(ui, icon::X, "Cancel").clicked() {
-                        self.s.rename = None;
-                    }
-                } else {
-                    ui.add_sized(
-                        [(ui.available_width() - 36.).max(40.), 25.],
-                        egui::Label::new(RichText::new(&title).strong())
-                            .truncate()
-                            .halign(Align::Min),
-                    );
-                    if row.is_some() && self.s.page.version > 0 {
-                        ui.menu_button(icon::DOTS_THREE, |ui| {
-                            if ui.button("Rename").clicked() {
-                                self.s.rename = Some(title.clone());
-                                ui.close_menu();
-                            }
-                            if ui.button("Delete…").clicked() {
-                                self.s.delete = true;
-                                ui.close_menu();
-                            }
-                        });
-                    }
-                }
-            });
-        });
+        egui::TopBottomPanel::top("conversation-header")
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 6)))
+            .show(ctx, |ui| self.tabs(ui));
         self.s.notices.show(ctx);
-        egui::TopBottomPanel::bottom("composer").show(ctx, |ui| {
-            self.composer(ui);
-        });
+        egui::TopBottomPanel::bottom("composer")
+            .frame(egui::Frame::NONE.inner_margin(8))
+            .show(ctx, |ui| {
+                egui::Frame::group(ui.style())
+                    .fill(ui.visuals().faint_bg_color)
+                    .inner_margin(8)
+                    .corner_radius(10)
+                    .show(ui, |ui| self.composer(ui));
+            });
         egui::CentralPanel::default().show(ctx, |ui| {
             if !self.s.connected && self.s.error.is_none() {
                 ui.centered_and_justified(|ui| {
@@ -301,6 +157,149 @@ impl Chat {
                     });
                 }
                 self.s.delete = false;
+            }
+        }
+    }
+    fn tabs(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().interact_size.y = 32.;
+        let mut select = None;
+        let mut new_chat = false;
+        ui.horizontal(|ui| {
+            // Reserve controls before allocating tabs so they remain reachable on phones.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.profile_menu(ui, ui.available_width() > 650.);
+                ui.menu_button(icon::DOTS_THREE, |ui| {
+                    ui.set_min_width(180.);
+                    self.connection_icon(ui);
+                    if let Some(row) = self
+                        .s
+                        .rows
+                        .iter()
+                        .find(|r| Some(&r.chat) == self.s.active.as_ref())
+                    {
+                        ui.separator();
+                        ui.add_enabled_ui(self.s.page.version > 0, |ui| {
+                            if ui.button("Rename chat").clicked() {
+                                self.s.rename = Some(row.title.clone());
+                                ui.close_menu();
+                            }
+                            if ui.button("Delete chat…").clicked() {
+                                self.s.delete = true;
+                                ui.close_menu();
+                            }
+                        });
+                    }
+                })
+                .response
+                .on_hover_text("Chat actions and connection");
+                ui.menu_button(icon::MAGNIFYING_GLASS, |ui| {
+                    ui.set_width((ui.ctx().screen_rect().width() - 48.).clamp(160., 280.));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.s.search)
+                            .hint_text("Search chats")
+                            .desired_width(f32::INFINITY),
+                    );
+                    let query = self.s.search.to_lowercase();
+                    egui::ScrollArea::vertical()
+                        .max_height(280.)
+                        .show(ui, |ui| {
+                            for row in self
+                                .s
+                                .rows
+                                .iter()
+                                .filter(|r| r.title.to_lowercase().contains(&query))
+                            {
+                                if ui
+                                    .add(
+                                        egui::Button::new(&row.title)
+                                            .truncate()
+                                            .selected(Some(&row.chat) == self.s.active.as_ref()),
+                                    )
+                                    .clicked()
+                                {
+                                    select = Some(row.chat.clone());
+                                    ui.close_menu();
+                                }
+                            }
+                        });
+                })
+                .response
+                .on_hover_text("Search all chats");
+                new_chat = icon_button(ui, icon::PLUS, "New chat").clicked();
+                let size = egui::vec2(ui.available_width(), 32.);
+                if (self.s.tab_width - size.x).abs() > 1. {
+                    self.s.reveal_tab = true;
+                    self.s.tab_width = size.x;
+                }
+                ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+                    egui::ScrollArea::horizontal()
+                        .id_salt(("chat-tabs", self.s.profile))
+                        .animated(false)
+                        .max_height(32.)
+                        .auto_shrink([false, false])
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let reveal = std::mem::take(&mut self.s.reveal_tab);
+                                if self.s.active.is_none() {
+                                    let response = ui.add_sized(
+                                        [100., 32.],
+                                        egui::Button::new("New chat").selected(true),
+                                    );
+                                    if reveal {
+                                        response.scroll_to_me(Some(Align::Center));
+                                    }
+                                }
+                                for row in &self.s.rows {
+                                    let active = Some(&row.chat) == self.s.active.as_ref();
+                                    let response = ui
+                                        .add_sized(
+                                            [150., 32.],
+                                            egui::Button::new(&row.title)
+                                                .truncate()
+                                                .selected(active),
+                                        )
+                                        .on_hover_text(&row.title);
+                                    if reveal && active {
+                                        response.scroll_to_me(Some(Align::Center));
+                                    }
+                                    if response.clicked() && !active {
+                                        select = Some(row.chat.clone());
+                                    }
+                                }
+                            });
+                        });
+                });
+            });
+        });
+        if new_chat {
+            self.open(None);
+        } else if let Some(chat) = select {
+            self.open(Some(chat));
+        }
+        if let Some(mut name) = self.s.rename.take() {
+            let mut save = false;
+            let mut cancel = false;
+            ui.horizontal(|ui| {
+                ui.label("Title");
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut name)
+                        .desired_width((ui.available_width() - 80.).max(60.)),
+                );
+                save = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                save |= icon_button(ui, icon::CHECK, "Save title").clicked();
+                cancel = icon_button(ui, icon::X, "Cancel").clicked();
+            });
+            if save && !name.trim().is_empty() {
+                if let Some(chat) = self.s.active.clone() {
+                    self.request(Request::Rename {
+                        chat,
+                        expected: self.s.page.version,
+                        title: name,
+                    });
+                }
+            } else if !cancel {
+                self.s.rename = Some(name);
             }
         }
     }
@@ -393,8 +392,13 @@ impl Chat {
             .iter()
             .find(|r| self.s.route.starts_with(&prefix(r)))
             .cloned();
-        ui.add_space(4.);
         ui.horizontal(|ui| {
+            let host_width = if ui.available_width() > 480. {
+                150.
+            } else {
+                0.
+            };
+            let model_width = (ui.available_width() - host_width - 30.).max(100.);
             let label = selected.as_ref().map_or_else(
                 || "Choose model".to_string(),
                 |r| {
@@ -411,75 +415,99 @@ impl Chat {
                 icons::show(ui, &r.provider, 17.);
             }
             let mut choice = None;
-            egui::menu::menu_custom_button(
-                ui,
-                egui::Button::new(format!("{} {label}", icon::CARET_DOWN))
-                    .min_size(egui::vec2(0., 28.))
-                    .wrap_mode(egui::TextWrapMode::Truncate),
+            ui.allocate_ui_with_layout(
+                egui::vec2(model_width, 28.),
+                Layout::left_to_right(Align::Center),
                 |ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(270.)
-                        .show(ui, |ui| {
-                            if self.s.choices.is_empty() {
-                                ui.weak("No providers available");
-                            }
-                            for c in &self.s.choices {
-                                let key = prefix(c);
-                                let active = self.s.route.starts_with(&key);
-                                let label = if self.s.choices.iter().any(|other| {
-                                    other.label == c.label
-                                        && (other.peer, &other.id) != (c.peer, &c.id)
-                                }) {
-                                    format!("{} · {}", c.label, c.host)
-                                } else {
-                                    c.label.clone()
-                                };
-                                ui.horizontal(|ui| {
-                                    icons::show(ui, &c.provider, 18.);
-                                    if ui
-                                        .add_enabled(
-                                            c.online,
-                                            egui::Button::new(label).selected(active),
-                                        )
-                                        .on_hover_text(format!(
-                                            "{} · {}",
-                                            icons::name(&c.provider),
-                                            c.host
-                                        ))
-                                        .clicked()
-                                    {
-                                        choice = Some(key.clone());
-                                        if c.models.len() == 1 {
-                                            ui.close_menu();
-                                        }
+                    egui::menu::menu_custom_button(
+                        ui,
+                        egui::Button::new(format!("{} {label}", icon::CARET_DOWN))
+                            .min_size(egui::vec2(0., 28.))
+                            .wrap_mode(egui::TextWrapMode::Truncate),
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .max_height(270.)
+                                .show(ui, |ui| {
+                                    if self.s.choices.is_empty() {
+                                        ui.weak("No providers available");
                                     }
-                                });
-                                if active {
-                                    let models = &c.models;
-                                    if models.is_empty() {
-                                        ui.weak("No text models");
-                                    }
-                                    if models.len() > 1 {
-                                        ui.indent(&key, |ui| {
-                                            for m in models {
-                                                let model = format!("{key}{m}");
-                                                if ui
-                                                    .selectable_label(model == self.s.route, m)
-                                                    .clicked()
-                                                {
-                                                    choice = Some(model);
+                                    for c in &self.s.choices {
+                                        let key = prefix(c);
+                                        let active = self.s.route.starts_with(&key);
+                                        let label = if self.s.choices.iter().any(|other| {
+                                            other.label == c.label
+                                                && (other.peer, &other.id) != (c.peer, &c.id)
+                                        }) {
+                                            format!("{} · {}", c.label, c.host)
+                                        } else {
+                                            c.label.clone()
+                                        };
+                                        ui.horizontal(|ui| {
+                                            icons::show(ui, &c.provider, 18.);
+                                            if ui
+                                                .add_enabled(
+                                                    c.online,
+                                                    egui::Button::new(label).selected(active),
+                                                )
+                                                .on_hover_text(format!(
+                                                    "{} · {}",
+                                                    icons::name(&c.provider),
+                                                    c.host
+                                                ))
+                                                .clicked()
+                                            {
+                                                choice = Some(key.clone());
+                                                if c.models.len() == 1 {
                                                     ui.close_menu();
                                                 }
                                             }
                                         });
+                                        if active {
+                                            let models = &c.models;
+                                            if models.is_empty() {
+                                                ui.weak("No text models");
+                                            }
+                                            if models.len() > 1 {
+                                                ui.indent(&key, |ui| {
+                                                    for m in models {
+                                                        let model = format!("{key}{m}");
+                                                        if ui
+                                                            .selectable_label(
+                                                                model == self.s.route,
+                                                                m,
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            choice = Some(model);
+                                                            ui.close_menu();
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        }
                                     }
-                                }
-                            }
-                        });
+                                });
+                        },
+                    )
+                    .response
+                    .on_hover_text(selected.as_ref().map_or_else(
+                        || label.clone(),
+                        |c| {
+                            format!(
+                                "{label}\n{} · {} · {}",
+                                icons::name(&c.provider),
+                                c.label,
+                                c.host
+                            )
+                        },
+                    ));
                 },
-            )
-            .response
-            .on_hover_text(&label);
+            );
+            if host_width > 0.
+                && let Some(c) = &selected
+            {
+                ui.add(egui::Label::new(RichText::new(&c.host).small().weak()).truncate());
+            }
             if let Some(choice) = choice {
                 self.s.manual = true;
                 if choice.ends_with('/') {
@@ -489,13 +517,6 @@ impl Chat {
                 }
             }
         });
-        if let Some(c) = &selected {
-            let detail = format!("{} · {} · {}", icons::name(&c.provider), c.label, c.host);
-            crate::widgets::hint(
-                ui.add(egui::Label::new(RichText::new(&detail).small().weak()).truncate()),
-                &detail,
-            );
-        }
         if let Some(hint) = self.route_hint() {
             crate::widgets::hint(
                 ui.add(egui::Label::new(RichText::new(&hint).small().weak()).truncate()),
@@ -506,7 +527,7 @@ impl Chat {
         ui.horizontal_top(|ui| {
             let width = (ui.available_width() - 48. - ui.spacing().item_spacing.x).max(40.);
             // Keep space for history even when an Android keyboard reduces the viewport.
-            let height = (ui.ctx().screen_rect().height() * 0.18).clamp(72., 120.);
+            let height = (ui.ctx().screen_rect().height() * 0.14).clamp(72., 104.);
             let id = self.draft_widget();
             if self.s.focus {
                 ui.memory_mut(|m| m.request_focus(id));
@@ -528,7 +549,8 @@ impl Chat {
                             ui.add(
                                 egui::TextEdit::multiline(draft)
                                     .id(id)
-                                    .hint_text("Message…")
+                                    .hint_text("Message Airs…")
+                                    .frame(false)
                                     .desired_rows(3)
                                     .desired_width(ui.available_width())
                                     .min_size(egui::vec2(0., height))
@@ -570,7 +592,6 @@ impl Chat {
         if submit {
             self.send();
         }
-        ui.add_space(4.);
     }
     fn route_hint(&self) -> Option<String> {
         let remembered =
