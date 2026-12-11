@@ -308,9 +308,9 @@ pub(super) async fn run(s: &Arc<Service>, p: EndpointId, sub: &Submission) -> Re
         if key != current {
             let old = reply["routeLabel"].as_str().unwrap_or(wanted_name);
             let notice = if old == display {
-                format!("Модель заменена · {display} → {}…", &key[..8])
+                format!("Model changed · {display} → {}…", &key[..8])
             } else {
-                format!("Модель заменена · {old} → {display}")
+                format!("Model changed · {old} → {display}")
             };
             reply["routeNotice"] = json!(notice);
         }

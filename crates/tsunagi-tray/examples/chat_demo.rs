@@ -29,10 +29,10 @@ async fn ai(socket: &Path, cmd: tsunagi_ai::Command) -> Result<tsunagi_ai::Snaps
 fn sample_drawing() -> Value {
     let mut shapes = Vec::new();
     for (y, left, right, color) in [
-        (25, "Арасияма", "Река Кацура", "#628ff5"),
-        (91, "Фусими Инари", "Гион", "#72b282"),
+        (25, "嵐山", "桂川", "#628ff5"),
+        (91, "伏見稲荷", "祇園", "#72b282"),
     ] {
-        shapes.push(json!({"type":"text","x":0,"y":y-8,"text":if y==25{"День 1"}else{"День 2"}}));
+        shapes.push(json!({"type":"text","x":0,"y":y-8,"text":if y==25{"Day 1"}else{"Day 2"}}));
         shapes.push(
             json!({"type":"polyline","points":[[96,y],[170,y],[185,y-8],[287,y-8]],"color":color}),
         );
@@ -41,7 +41,7 @@ fn sample_drawing() -> Value {
             shapes.push(json!({"type":"text","x":x-25,"y":level+8,"text":label}));
         }
     }
-    json!({"width":370,"height":135,"alt":"Два дня в Киото","shapes":shapes})
+    json!({"width":370,"height":135,"alt":"Two days in Kyoto","shapes":shapes})
 }
 async fn demo_provider(socket: &Path) -> Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -51,7 +51,7 @@ async fn demo_provider(socket: &Path) -> Result<()> {
             axum::Json(json!({"data":[{"id":"demo"}]}))
         }))
         .route("/v1/chat/completions", axum::routing::post(|| async {
-            axum::Json(json!({"choices":[{"message":{"role":"assistant","content":"**Локальное демо Airs**\n\n1. Сообщение доставлено в чат.\n2. Ответ получен от тестового эндпоинта.\n\n```rust\nlet online = true;\n```"}}]}))
+            axum::Json(json!({"choices":[{"message":{"role":"assistant","content":"**Local Airs demo**\n\n1. The message reached the chat.\n2. The demo endpoint replied.\n\n```rust\nlet online = true;\n```"}}]}))
         }));
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -74,29 +74,24 @@ async fn demo_provider(socket: &Path) -> Result<()> {
 
 async fn seed(view: &tsunagi_ai::Snapshot, model: &str, provider: &str) -> Result<()> {
     let http = tsunagi_ai::http_client()?.no_proxy().build()?;
-    for (title, count, time) in [("Два дня в Киото", 2, 200), ("Проверка прокрутки", 64, 1)]
-    {
+    for (title, count, time) in [("Two days in Kyoto", 2, 200), ("Scroll check", 64, 1)] {
         let mut history = json!({"messages":{},"currentId":null});
         for i in 0..count {
             let mid = hex::encode(rand::random::<[u8; 16]>());
             let parent = history["currentId"].clone();
             let text = if count == 2 {
                 if i == 0 {
-                    "Покажи маршрут на два дня.".to_string()
+                    "Show a two-day route through Kyoto (京都).".to_string()
                 } else {
                     format!(
-                        "Я бы разделил прогулки так.\n\n```tsunagi-draw\n{}\n```",
+                        "Here is a two-day walking route.\n\n日本語 · 简体中文 · 繁體中文 · 한국어 · Ελληνικά · Tiếng Việt\n\n```tsunagi-draw\n{}\n```",
                         sample_drawing()
                     )
                 }
             } else {
                 format!(
                     "{} {}",
-                    if i % 2 == 0 {
-                        "Вопрос"
-                    } else {
-                        "Ответ"
-                    },
+                    if i % 2 == 0 { "Question" } else { "Answer" },
                     i / 2 + 1
                 )
             };
@@ -178,7 +173,7 @@ async fn main() -> Result<()> {
         .active;
     tsunagi::ipc::profiles(
         &socket,
-        tsunagi::identity::ProfileAction::Create("Личный".into()),
+        tsunagi::identity::ProfileAction::Create("Personal".into()),
     )
     .await?;
     tsunagi::ipc::profiles(&socket, tsunagi::identity::ProfileAction::Select(first)).await?;
@@ -298,7 +293,7 @@ async fn main() -> Result<()> {
                 if page
                     .messages
                     .iter()
-                    .any(|m| m.role == "assistant" && m.content.contains("Локальное демо"))
+                    .any(|m| m.role == "assistant" && m.content.contains("Local Airs demo"))
                     && !page.busy
                 {
                     return Ok::<_, Box<dyn std::error::Error>>(());

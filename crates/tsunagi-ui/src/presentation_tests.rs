@@ -12,7 +12,7 @@ use tsunagi::ipc::{
 };
 
 #[test]
-fn arrows_and_emoji_have_glyphs_in_labels_code_and_titles() {
+fn multilingual_text_symbols_and_emoji_have_glyphs_in_labels_code_and_titles() {
     let ctx = Context::default();
     ctx.set_fonts(crate::app_fonts());
     let _ = ctx.run(Default::default(), |ctx| {
@@ -22,7 +22,16 @@ fn arrows_and_emoji_have_glyphs_in_labels_code_and_titles() {
             egui::FontFamily::Name("Bold".into()),
         ] {
             let font = egui::FontId::new(16., family);
-            for c in "схема → ← ↑ ↓ ↔ ✓ λ 🐶 💡 🧭 🥳 🚀".chars() {
+            // Use bundled faces only: a developer's installed fonts must not hide
+            // missing glyphs on a clean desktop or Android device.
+            for c in concat!(
+                "English Français Español Português Deutsch Polski Čeština Türkçe Tiếng Việt ",
+                "Ελληνικά Русский Українська Български Қазақша ",
+                "日本語 ひらがな カタカナ 漢字 简体中文 繁體中文 한국어 ",
+                "Հայերեն ქართული → ← ↑ ↓ ↔ ✓ λ 🐶 💡 🧭 🥳 🚀"
+            )
+            .chars()
+            {
                 assert!(
                     ctx.fonts(|f| f.has_glyph(&font, c)),
                     "missing {c} in {font:?}"

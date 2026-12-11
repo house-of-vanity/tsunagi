@@ -3,6 +3,198 @@ use super::*;
 use tokio::sync::mpsc;
 
 #[test]
+fn composer_keeps_model_above_a_large_draft_and_send_target_at_every_width() {
+    for (width, height) in [(320., 360.), (390., 640.), (740., 510.)] {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::app_fonts());
+        let (tx, mut requests) = mpsc::channel(8);
+        let (_, rx) = mpsc::channel(8);
+        let peer = tsunagi::DeviceIdentity::generate().endpoint_id();
+        let choice = Choice {
+            peer,
+            id: "ab".repeat(16),
+            label: "Local endpoint with a long display name".into(),
+            host: "Desktop with a long device name".into(),
+            provider: "http".into(),
+            online: true,
+            network: None,
+            models: vec!["multilingual-model-with-a-long-name".into()],
+        };
+        let mut chat = Chat {
+            client: client::Client {
+                tx,
+                rx,
+                switch: mpsc::channel(1).0,
+            },
+            s: State {
+                profile: Some(peer),
+                device: Some(peer),
+                connected: true,
+                hidden: true,
+                route: format!("{}{}", prefix(&choice), choice.models[0]),
+                choices: vec![choice],
+                ..Default::default()
+            },
+        };
+        let draft_id = chat.draft_widget();
+        let draw = |chat: &mut Chat, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, height),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| chat.draw(ctx),
+            )
+        };
+        // Empty and offline drafts keep the same large target, but cannot send.
+        for (connected, text, ready) in [
+            (true, "", false),
+            (false, "こんにちは", false),
+            (true, "こんにちは", true),
+        ] {
+            chat.s.connected = connected;
+            chat.s.drafts.insert(None, text.into());
+            // Repeated layout passes must not grow the bottom panel into history.
+            for _ in 0..12 {
+                draw(&mut chat, vec![]);
+            }
+            let frame = draw(&mut chat, vec![]);
+            let draft = ctx.read_response(draft_id).unwrap().rect;
+            assert!(
+                draft.height() >= 65. && draft.width() >= width - 90.,
+                "{draft:?}"
+            );
+            let send = frame
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == icon::PAPER_PLANE_RIGHT => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let button = frame
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Rect(r)
+                        if r.rect.contains(send)
+                            && r.rect.width() >= 48.
+                            && r.rect.height() >= 48.
+                            && r.rect.width() < 60. =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!(button.right() <= width && button.bottom() <= height);
+            assert!(draft.right() < button.left());
+            let mut model_visible = false;
+            for shape in &frame.shapes {
+                if let egui::Shape::Text(t) = &shape.shape
+                    && t.galley.text().contains("multilingual-model")
+                {
+                    model_visible = true;
+                    assert!(t.visual_bounding_rect().bottom() < draft.top());
+                    assert!(draft.top() - t.visual_bounding_rect().bottom() < 65.);
+                }
+            }
+            assert!(model_visible);
+            // Click near the edge, well outside the old tiny icon target.
+            let pos = button.min + egui::vec2(4., 4.);
+            for pressed in [true, false] {
+                draw(
+                    &mut chat,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+            if ready {
+                let (_, Request::Send(sub)) = requests.try_recv().unwrap() else {
+                    panic!("expected a send")
+                };
+                assert_eq!(sub.text, text);
+            } else {
+                assert!(requests.try_recv().is_err());
+            }
+        }
+        // A pasted document must scroll inside the editor, keeping Stop reachable.
+        assert!(matches!(
+            requests.try_recv().unwrap().1,
+            Request::Page { .. }
+        ));
+        chat.s.flight = None;
+        chat.s.active = None;
+        chat.s
+            .drafts
+            .insert(None, "日本語の長いメッセージ\n".repeat(100));
+        draw(&mut chat, vec![]);
+        let frame = draw(&mut chat, vec![]);
+        let clip = frame
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("日本語の長い") => {
+                    Some(s.clip_rect)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(clip.height() <= 130. && clip.top() > height / 2.);
+        chat.s.drafts.insert(None, String::new());
+        let thread = ChatRef {
+            home: peer,
+            id: "cd".repeat(16),
+        };
+        chat.s.active = Some(thread.clone());
+        chat.s.page.busy = true;
+        chat.s.page.token = Some("reply".into());
+        draw(&mut chat, vec![]);
+        let frame = draw(&mut chat, vec![]);
+        let stop = frame
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == icon::STOP => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap();
+        for pressed in [true, false] {
+            draw(
+                &mut chat,
+                vec![
+                    egui::Event::PointerMoved(stop),
+                    egui::Event::PointerButton {
+                        pos: stop,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+        assert!(
+            matches!(requests.try_recv().unwrap().1, Request::Stop {chat, token} if chat == thread && token == "reply")
+        );
+    }
+}
+
+#[test]
 fn live_blocks_inherit_the_last_click_and_reopened_history_is_collapsed() {
     let peer = tsunagi::DeviceIdentity::generate().endpoint_id();
     let chat = ChatRef {
@@ -205,7 +397,7 @@ fn codex_progress_follows_only_the_active_reply_and_clears_on_completion() {
         assert_eq!(
             matches!(
                 chat.s.blocks[0].last(),
-                Some(drawing::Block::Pending("Codex обдумывает ответ…"))
+                Some(drawing::Block::Pending("Codex is thinking…"))
             ),
             visible
         );
@@ -227,7 +419,7 @@ fn code_actions_receive_pointer_input_inside_the_message_context_menu() {
             ..Default::default()
         },
     };
-    let content = "Ответ\n```python\nreturn 42\n```";
+    let content = "日本語の例 · Пример\n```python\nreturn \"こんにちは 世界 한국어\"\n```";
     chat.s.blocks.push(drawing::blocks(content, false));
     chat.s
         .page
@@ -263,7 +455,7 @@ fn code_actions_receive_pointer_input_inside_the_message_context_menu() {
     };
     frame(vec![]);
     let mut output = frame(vec![]);
-    for action in [icon::COPY, "Код · python"] {
+    for action in [icon::COPY, "Code · python"] {
         let pos = output
             .shapes
             .iter()
@@ -291,14 +483,14 @@ fn code_actions_receive_pointer_input_inside_the_message_context_menu() {
                     .platform_output
                     .commands
                     .iter()
-                    .any(|c| matches!(c,egui::OutputCommand::CopyText(t) if t=="return 42\n"))
+                    .any(|c| matches!(c,egui::OutputCommand::CopyText(t) if t=="return \"こんにちは 世界 한국어\"\n"))
             );
         }
         output = frame(vec![]);
     }
     assert!(
         output.shapes.iter().any(
-            |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("return 42"))
+            |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("こんにちは 世界 한국어"))
         )
     );
 }
@@ -522,7 +714,7 @@ fn dismissing_the_centered_delete_question_keeps_the_conversation() {
         .shapes
         .iter()
         .find_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.text() == "Удалить чат?" => {
+            egui::Shape::Text(t) if t.galley.text() == "Delete chat?" => {
                 Some(t.visual_bounding_rect())
             }
             _ => None,

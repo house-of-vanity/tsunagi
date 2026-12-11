@@ -1,5 +1,34 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+
+#[test]
+fn legacy_route_notices_are_english_without_rewriting_conversation_content() {
+    let content = "Модель заменена · 日本語 → Русский";
+    let mut doc = empty("日本語のチャット");
+    doc["conversation"]["history"] = json!({
+        "currentId": "reply",
+        "messages": {"reply": {
+            "id": "reply", "role": "assistant", "content": content,
+            "parentId": null, "routeNotice": content
+        }}
+    });
+    let original = doc.clone();
+    let page = project(&doc, 1, None, vec![]).unwrap();
+    assert_eq!(
+        page.messages[0].notice.as_deref(),
+        Some("Model changed · 日本語 → Русский")
+    );
+    assert_eq!(page.messages[0].content, content);
+    assert_eq!(doc, original);
+    doc["conversation"]["history"]["messages"]["reply"]["routeNotice"] =
+        json!("Custom notice · 日本語");
+    assert_eq!(
+        project(&doc, 1, None, vec![]).unwrap().messages[0]
+            .notice
+            .as_deref(),
+        Some("Custom notice · 日本語")
+    );
+}
 #[test]
 fn pages_follow_the_active_branch_and_preserve_earlier_provider_labels() {
     let mut doc = empty("test");

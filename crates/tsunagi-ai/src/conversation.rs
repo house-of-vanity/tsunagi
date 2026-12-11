@@ -319,7 +319,15 @@ fn project(
                 model: text("model"),
                 provider: text("provider"),
                 error: m["error"]["content"].as_str().map(str::to_owned),
-                notice: m["routeNotice"].as_str().map(str::to_owned),
+                // Older agents persisted this generated label in Russian.
+                // Translate only its known prefix when projecting the view;
+                // signed history, model names and conversation text stay intact.
+                notice: m["routeNotice"].as_str().map(|notice| {
+                    notice.strip_prefix("Модель заменена · ").map_or_else(
+                        || notice.to_owned(),
+                        |route| format!("Model changed · {route}"),
+                    )
+                }),
                 stats: TurnStats::deserialize(&m["stats"]).ok(),
                 pending: false,
             }
@@ -407,7 +415,7 @@ async fn inbox(s: &Service, p: EndpointId) -> Result<Vec<Summary>, String> {
                     },
                     title: c["title"]
                         .as_str()
-                        .unwrap_or("Чат")
+                        .unwrap_or("Chat")
                         .chars()
                         .take(100)
                         .collect(),

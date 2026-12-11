@@ -255,7 +255,7 @@ impl Chat {
             self.reset_profile(target.id, target.name.clone());
             self.s.switching = true;
         } else {
-            self.s.report("Не удалось переключить профиль.".into());
+            self.s.report("Could not switch profiles.".into());
         }
     }
     /// Attach the shared screen to the local platform's agent.
@@ -276,8 +276,7 @@ impl Chat {
         {
             true
         } else {
-            self.s
-                .report("Агент пока не готов. Повторите попытку.".into());
+            self.s.report("The agent is not ready. Try again.".into());
             false
         }
     }
@@ -440,7 +439,7 @@ impl Chat {
                                 && page.drawing
                                 && !matches!(blocks.last(), Some(drawing::Block::Figure(_)))
                             {
-                                blocks.push(drawing::Block::Pending("Рисую…"));
+                                blocks.push(drawing::Block::Pending("Drawing…"));
                             } else if active
                                 && m.provider == "codex"
                                 && !page.waiting
@@ -448,10 +447,10 @@ impl Chat {
                             {
                                 use tsunagi_ai::conversation::CodexActivity;
                                 let status = match page.codex_activity {
-                                    Some(CodexActivity::Thinking) => "Codex обдумывает ответ…",
-                                    Some(CodexActivity::Working) => "Codex принял запрос…",
-                                    None if m.content.is_empty() => "Ожидаю ответа от Codex…",
-                                    None => "Codex отвечает…",
+                                    Some(CodexActivity::Thinking) => "Codex is thinking…",
+                                    Some(CodexActivity::Working) => "Codex is working…",
+                                    None if m.content.is_empty() => "Waiting for Codex…",
+                                    None => "Codex is responding…",
                                 };
                                 blocks.push(drawing::Block::Pending(status));
                             }

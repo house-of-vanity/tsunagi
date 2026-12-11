@@ -1,6 +1,26 @@
 use super::*;
 use egui::{Align, Layout};
 
+fn composer_action(
+    ui: &mut egui::Ui,
+    glyph: &str,
+    description: &str,
+    enabled: bool,
+) -> egui::Response {
+    let response = ui
+        .add_enabled_ui(enabled, |ui| {
+            ui.add_sized(
+                [48., 48.],
+                egui::Button::new(RichText::new(glyph).size(24.)),
+            )
+        })
+        .inner;
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), description)
+    });
+    crate::widgets::hint(response, description)
+}
+
 fn avatar(
     ui: &mut egui::Ui,
     msg: &tsunagi_ai::conversation::Message,
@@ -29,7 +49,7 @@ fn avatar(
     );
     icons::paint(ui, provider, icon_rect);
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Статистика ответа Airs")
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Airs response statistics")
     });
     let mut details = format!("Airs · {}", icons::name(provider));
     if let Some(model) = msg.model.splitn(3, '/').nth(2).filter(|m| *m != "auto") {
@@ -53,19 +73,19 @@ fn avatar(
                 ui.ctx().request_repaint_after_secs(0.25);
             }
         }
-        details.push_str(&format!("\nВремя ответа  {:.1} с", elapsed as f64 / 1000.));
+        details.push_str(&format!("\nResponse time  {:.1} s", elapsed as f64 / 1000.));
         if let Some(ms) = s.first_text_ms {
-            details.push_str(&format!("\nДо первого текста  {:.1} с", ms as f64 / 1000.));
+            details.push_str(&format!("\nTime to first text  {:.1} s", ms as f64 / 1000.));
         }
         let count = |n: Option<u64>| n.map_or_else(|| "—".into(), |n| n.to_string());
         details.push_str(&format!(
-            "\nТокены · ввод {} · вывод {}\nСимволов в ответе  {}",
+            "\nTokens · input {} · output {}\nResponse characters  {}",
             count(s.input_tokens),
             count(s.output_tokens),
             s.characters
         ));
     } else {
-        details.push_str("\nНет измерений для этого ответа");
+        details.push_str("\nNo measurements for this response");
     }
     crate::widgets::hint(response, &details);
 }
@@ -90,7 +110,7 @@ impl Chat {
             .resizable(true);
         panel.show_animated(ctx, wide && !self.s.hidden, |ui| {
             ui.horizontal(|ui| {
-                if icon_button(ui, icon::MAGNIFYING_GLASS, "Найти чат").clicked() {
+                if icon_button(ui, icon::MAGNIFYING_GLASS, "Search chats").clicked() {
                     self.s.search = if self.s.search.is_some() {
                         None
                     } else {
@@ -98,7 +118,7 @@ impl Chat {
                     };
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if icon_button(ui, icon::NOTE_PENCIL, "Новый чат").clicked() {
+                    if icon_button(ui, icon::NOTE_PENCIL, "New chat").clicked() {
                         self.open(None);
                     }
                 });
@@ -106,7 +126,7 @@ impl Chat {
             if let Some(q) = &mut self.s.search {
                 ui.add(
                     egui::TextEdit::singleline(q)
-                        .hint_text("Найти чат")
+                        .hint_text("Search chats")
                         .desired_width(f32::INFINITY),
                 );
             }
@@ -154,7 +174,7 @@ impl Chat {
         egui::TopBottomPanel::top("conversation-header").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if wide {
-                    if icon_button(ui, icon::SIDEBAR_SIMPLE, "Список чатов").clicked() {
+                    if icon_button(ui, icon::SIDEBAR_SIMPLE, "Chat list").clicked() {
                         self.s.hidden = !self.s.hidden;
                     }
                 } else {
@@ -163,7 +183,7 @@ impl Chat {
                         let query = self.s.search.get_or_insert_with(String::new);
                         ui.add(
                             egui::TextEdit::singleline(query)
-                                .hint_text("Найти чат")
+                                .hint_text("Search chats")
                                 .desired_width(170.),
                         );
                         let query = query.to_lowercase();
@@ -183,7 +203,7 @@ impl Chat {
                     if let Some(c) = select {
                         self.open(Some(c));
                     }
-                    if icon_button(ui, icon::NOTE_PENCIL, "Новый чат").clicked() {
+                    if icon_button(ui, icon::NOTE_PENCIL, "New chat").clicked() {
                         self.open(None);
                     }
                 }
@@ -196,12 +216,11 @@ impl Chat {
                     .rows
                     .iter()
                     .find(|r| Some(&r.chat) == self.s.active.as_ref());
-                let title = row.map_or("Новый чат", |r| r.title.as_str()).to_owned();
+                let title = row.map_or("New chat", |r| r.title.as_str()).to_owned();
                 if let Some(name) = &mut self.s.rename {
                     let enter = ui.text_edit_singleline(name).lost_focus()
                         && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if enter || icon_button(ui, icon::CHECK, "Сохранить название").clicked()
-                    {
+                    if enter || icon_button(ui, icon::CHECK, "Save title").clicked() {
                         let title = name.clone();
                         if let Some(chat) = self.s.active.clone() {
                             self.request(Request::Rename {
@@ -212,7 +231,7 @@ impl Chat {
                         }
                         self.s.rename = None;
                     }
-                    if icon_button(ui, icon::X, "Отмена").clicked() {
+                    if icon_button(ui, icon::X, "Cancel").clicked() {
                         self.s.rename = None;
                     }
                 } else {
@@ -224,11 +243,11 @@ impl Chat {
                     );
                     if row.is_some() && self.s.page.version > 0 {
                         ui.menu_button(icon::DOTS_THREE, |ui| {
-                            if ui.button("Переименовать").clicked() {
+                            if ui.button("Rename").clicked() {
                                 self.s.rename = Some(title.clone());
                                 ui.close_menu();
                             }
-                            if ui.button("Удалить…").clicked() {
+                            if ui.button("Delete…").clicked() {
                                 self.s.delete = true;
                                 ui.close_menu();
                             }
@@ -248,9 +267,9 @@ impl Chat {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label(if self.s.name.is_empty() {
-                                "Подключение…".into()
+                                "Connecting…".into()
                             } else {
-                                format!("Подключение к «{}»…", self.s.name)
+                                format!("Connecting to “{}”…", self.s.name)
                             });
                         });
                     });
@@ -265,15 +284,15 @@ impl Chat {
                 .rows
                 .iter()
                 .find(|r| Some(&r.chat) == self.s.active.as_ref())
-                .map_or("Чат", |r| r.title.as_str());
-            let detail = format!("«{title}» будет удалён на устройствах этого профиля.");
+                .map_or("Chat", |r| r.title.as_str());
+            let detail = format!("“{title}” will be deleted from this profile's devices.");
             if let Some(accept) = crate::widgets::confirm_dialog(
                 ctx,
                 egui::Id::new("delete chat"),
-                "Удалить чат?",
+                "Delete chat?",
                 &detail,
-                "Отмена",
-                "Удалить",
+                "Cancel",
+                "Delete",
             ) {
                 if accept && let Some(chat) = self.s.active.clone() {
                     self.request(Request::Delete {
@@ -290,7 +309,7 @@ impl Chat {
         let (glyph, status, color) = if self.s.connected && queued == 0 {
             (
                 icon::CHECK_CIRCLE,
-                "Агент на связи",
+                "Agent connected",
                 if ui.visuals().dark_mode {
                     egui::Color32::from_rgb(112, 201, 146)
                 } else {
@@ -298,13 +317,13 @@ impl Chat {
                 },
             )
         } else if self.s.connected {
-            (icon::CLOCK, "Ожидает отправки", ui.visuals().warn_fg_color)
+            (icon::CLOCK, "Waiting to send", ui.visuals().warn_fg_color)
         } else if self.s.error.is_some() {
-            (icon::PLUG, "Нет связи", ui.visuals().error_fg_color)
+            (icon::PLUG, "Disconnected", ui.visuals().error_fg_color)
         } else {
             (
                 icon::ARROWS_CLOCKWISE,
-                "Подключение…",
+                "Connecting…",
                 ui.visuals().warn_fg_color,
             )
         };
@@ -314,11 +333,11 @@ impl Chat {
                 egui::Grid::new("chat-status-values")
                     .num_columns(2)
                     .show(ui, |ui| {
-                        ui.label("Чаты");
+                        ui.label("Chats");
                         ui.monospace(self.s.rows.len().to_string());
                         ui.end_row();
                         if self.s.connected {
-                            ui.label("Провайдеры");
+                            ui.label("Providers");
                             ui.monospace(
                                 self.s
                                     .choices
@@ -330,7 +349,7 @@ impl Chat {
                             ui.end_row();
                         }
                         if queued > 0 {
-                            ui.label("Чаты в очереди");
+                            ui.label("Queued chats");
                             ui.monospace(queued.to_string());
                             ui.end_row();
                         }
@@ -361,47 +380,48 @@ impl Chat {
             }
         })
         .response
-        .on_hover_text("Сменить активный профиль");
+        .on_hover_text("Switch active profile");
         if let Some(profile) = selected {
             self.switch_profile(&profile);
         }
     }
     fn composer(&mut self, ui: &mut egui::Ui) {
         let mut submit = false;
+        let selected = self
+            .s
+            .choices
+            .iter()
+            .find(|r| self.s.route.starts_with(&prefix(r)))
+            .cloned();
+        ui.add_space(4.);
         ui.horizontal(|ui| {
-            let selected = self
-                .s
-                .choices
-                .iter()
-                .find(|r| self.s.route.starts_with(&prefix(r)))
-                .cloned();
             let label = selected.as_ref().map_or_else(
-                || "Провайдер".to_string(),
+                || "Choose model".to_string(),
                 |r| {
                     let k = prefix(r);
-                    if r.models.len() > 1 {
-                        self.s.route.strip_prefix(&k).unwrap_or(&r.label).into()
-                    } else {
-                        r.label.clone()
-                    }
+                    self.s
+                        .route
+                        .strip_prefix(&k)
+                        .filter(|model| !model.is_empty() && *model != "auto")
+                        .unwrap_or(&r.label)
+                        .to_owned()
                 },
             );
             if let Some(r) = &selected {
                 icons::show(ui, &r.provider, 17.);
             }
             let mut choice = None;
-            ui.menu_button(
-                format!(
-                    "{} {}",
-                    label.chars().take(17).collect::<String>(),
-                    icon::CARET_DOWN
-                ),
+            egui::menu::menu_custom_button(
+                ui,
+                egui::Button::new(format!("{} {label}", icon::CARET_DOWN))
+                    .min_size(egui::vec2(0., 28.))
+                    .wrap_mode(egui::TextWrapMode::Truncate),
                 |ui| {
                     egui::ScrollArea::vertical()
                         .max_height(270.)
                         .show(ui, |ui| {
                             if self.s.choices.is_empty() {
-                                ui.weak("Нет доступных провайдеров");
+                                ui.weak("No providers available");
                             }
                             for c in &self.s.choices {
                                 let key = prefix(c);
@@ -437,7 +457,7 @@ impl Chat {
                                 if active {
                                     let models = &c.models;
                                     if models.is_empty() {
-                                        ui.weak("Нет текстовых моделей");
+                                        ui.weak("No text models");
                                     }
                                     if models.len() > 1 {
                                         ui.indent(&key, |ui| {
@@ -468,7 +488,25 @@ impl Chat {
                     self.s.route = choice;
                 }
             }
-            let width = (ui.available_width() - 34.).max(40.);
+        });
+        if let Some(c) = &selected {
+            let detail = format!("{} · {} · {}", icons::name(&c.provider), c.label, c.host);
+            crate::widgets::hint(
+                ui.add(egui::Label::new(RichText::new(&detail).small().weak()).truncate()),
+                &detail,
+            );
+        }
+        if let Some(hint) = self.route_hint() {
+            crate::widgets::hint(
+                ui.add(egui::Label::new(RichText::new(&hint).small().weak()).truncate()),
+                &hint,
+            );
+        }
+        ui.add_space(4.);
+        ui.horizontal_top(|ui| {
+            let width = (ui.available_width() - 48. - ui.spacing().item_spacing.x).max(40.);
+            // Keep space for history even when an Android keyboard reduces the viewport.
+            let height = (ui.ctx().screen_rect().height() * 0.18).clamp(72., 120.);
             let id = self.draft_widget();
             if self.s.focus {
                 ui.memory_mut(|m| m.request_focus(id));
@@ -478,18 +516,30 @@ impl Chat {
                 submit = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
             }
             let draft = self.s.drafts.entry(self.s.active.clone()).or_default();
-            let lines = draft.lines().count().clamp(1, 4);
-            ui.add(
-                egui::TextEdit::multiline(draft)
-                    .id(id)
-                    .hint_text("Сообщение…")
-                    .desired_rows(lines)
-                    .desired_width(width)
-                    .char_limit(tsunagi::config::CHAT_INPUT_BYTES)
-                    .return_key(egui::KeyboardShortcut::new(
-                        egui::Modifiers::SHIFT,
-                        egui::Key::Enter,
-                    )),
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, height),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt(id.with("scroll"))
+                        .max_height(height)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(draft)
+                                    .id(id)
+                                    .hint_text("Message…")
+                                    .desired_rows(3)
+                                    .desired_width(ui.available_width())
+                                    .min_size(egui::vec2(0., height))
+                                    .char_limit(tsunagi::config::CHAT_INPUT_BYTES)
+                                    .return_key(egui::KeyboardShortcut::new(
+                                        egui::Modifiers::SHIFT,
+                                        egui::Key::Enter,
+                                    )),
+                            );
+                        });
+                },
             );
             let ready = self.s.connected
                 && self.s.flight.is_none()
@@ -499,26 +549,30 @@ impl Chat {
                         let key = prefix(c);
                         c.online && c.models.iter().any(|m| self.s.route == format!("{key}{m}"))
                     }));
-            if self.s.page.busy && draft.is_empty() {
-                if icon_button(ui, icon::STOP, "Остановить ответ").clicked()
-                    && let Some(chat) = self.s.active.clone()
-                    && let Some(token) = self.s.page.token.clone()
-                {
-                    self.request(Request::Stop { chat, token });
+            let stopping = self.s.page.busy && draft.is_empty();
+            ui.vertical(|ui| {
+                ui.add_space((height - 48.).max(0.));
+                if stopping {
+                    submit = false;
+                    if composer_action(ui, icon::STOP, "Stop response", true).clicked()
+                        && let Some(chat) = self.s.active.clone()
+                        && let Some(token) = self.s.page.token.clone()
+                    {
+                        self.request(Request::Stop { chat, token });
+                    }
+                } else {
+                    submit |= composer_action(ui, icon::PAPER_PLANE_RIGHT, "Send · Enter", ready)
+                        .clicked();
+                    submit &= ready;
                 }
-            } else {
-                submit |= ui
-                    .add_enabled(ready, egui::Button::new(icon::PAPER_PLANE_RIGHT))
-                    .on_hover_text("Отправить · Enter")
-                    .clicked();
-                submit &= ready;
-            }
+            });
         });
         if submit {
             self.send();
         }
+        ui.add_space(4.);
     }
-    fn history(&mut self, ui: &mut egui::Ui) {
+    fn route_hint(&self) -> Option<String> {
         let remembered =
             !self.s.page.busy && !self.s.page.model.is_empty() && self.s.route == self.s.page.model;
         let online = self.s.choices.iter().any(|c| {
@@ -527,8 +581,8 @@ impl Chat {
                 .strip_prefix(&prefix(c))
                 .is_some_and(|m| c.models.iter().any(|n| n == m))
         });
-        let hint = if !self.s.connected {
-            None
+        if !self.s.connected {
+            Some("Disconnected".into())
         } else if remembered && !online {
             let provider = self
                 .s
@@ -546,17 +600,19 @@ impl Chat {
                 |_| true,
             ) {
                 Some((_, c, name)) => Some(format!(
-                    "Следующий ответ · {} · {}",
+                    "Next response · {} · {}",
                     if name == "auto" { &c.label } else { name },
                     c.host
                 )),
-                None => Some("Ожидаю доступную модель…".into()),
+                None => Some("Waiting for an available model…".into()),
             }
         } else if self.s.choices.is_empty() && self.s.page.total == 0 {
-            Some("Ожидаю доступный провайдер…".into())
+            Some("Waiting for an available provider…".into())
         } else {
             None
-        };
+        }
+    }
+    fn history(&mut self, ui: &mut egui::Ui) {
         let mut next = None;
         let mut dismiss = None;
         let page = &self.s.page;
@@ -575,7 +631,7 @@ impl Chat {
             .stick_to_bottom(self.s.end.is_none())
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                if older && ui.small_button("↑ Ранее").clicked() {
+                if older && ui.small_button("↑ Older").clicked() {
                     next = Some(false);
                 }
                 for (msg, parts) in page.messages.iter().zip(&self.s.blocks) {
@@ -583,7 +639,7 @@ impl Chat {
                         ui.weak(notice);
                     }
                     if page.waiting && page.token.as_deref() == Some(&msg.id) {
-                        ui.weak("Ожидаю доступную модель…");
+                        ui.weak("Waiting for an available model…");
                     }
                     let user = msg.role == "user";
                     let bubble = ui
@@ -598,7 +654,12 @@ impl Chat {
                                 let ink = ui.visuals().strong_text_color();
                                 let mut text_font = egui::TextStyle::Body.resolve(ui.style());
                                 text_font.size = text_font.size.max(16.);
-                                let max_width = ((if user || width > 540. { width * 0.88 } else { width }) - 20.).max(32.);
+                                let max_width = ((if user || width > 540. {
+                                    width * 0.88
+                                } else {
+                                    width
+                                }) - 20.)
+                                    .max(32.);
                                 let content_width = if let (true, [drawing::Block::Text(text)]) =
                                     (user && !msg.pending, parts.as_slice())
                                 {
@@ -627,7 +688,6 @@ impl Chat {
                                                     .text_styles
                                                     .insert(egui::TextStyle::Body, text_font);
                                                 ui.vertical(|ui| {
-
                                                     if !user {
                                                         let provider = if msg.provider.is_empty() {
                                                             self.s
@@ -641,14 +701,40 @@ impl Chat {
                                                         } else {
                                                             &msg.provider
                                                         };
-                                                        avatar(ui, msg, provider, page.token.as_deref() == Some(&msg.id) && !page.waiting);
-                                                        if parts.is_empty() && page.token.as_deref() == Some(&msg.id) && !page.waiting { ui.spinner(); }
+                                                        avatar(
+                                                            ui,
+                                                            msg,
+                                                            provider,
+                                                            page.token.as_deref() == Some(&msg.id)
+                                                                && !page.waiting,
+                                                        );
+                                                        if parts.is_empty()
+                                                            && page.token.as_deref()
+                                                                == Some(&msg.id)
+                                                            && !page.waiting
+                                                        {
+                                                            ui.spinner();
+                                                        }
                                                     }
                                                     for (idx, part) in parts.iter().enumerate() {
-                                                        let open = self.s.folds.states.get(&(msg.id.clone(), idx)).copied().unwrap_or(false);
-                                                        let key = ui.id().with(("chat-code", self.s.folds.view, &msg.id, idx));
-                                                        if let Some(open) = drawing::show(ui, part, key, open) {
-                                                            toggled = Some((msg.id.clone(),idx,open));
+                                                        let open = self
+                                                            .s
+                                                            .folds
+                                                            .states
+                                                            .get(&(msg.id.clone(), idx))
+                                                            .copied()
+                                                            .unwrap_or(false);
+                                                        let key = ui.id().with((
+                                                            "chat-code",
+                                                            self.s.folds.view,
+                                                            &msg.id,
+                                                            idx,
+                                                        ));
+                                                        if let Some(open) =
+                                                            drawing::show(ui, part, key, open)
+                                                        {
+                                                            toggled =
+                                                                Some((msg.id.clone(), idx, open));
                                                         }
                                                     }
                                                     if let Some(e) = &msg.error {
@@ -659,12 +745,15 @@ impl Chat {
                                                     }
                                                     if msg.pending {
                                                         ui.horizontal(|ui| {
-                                                            ui.weak(format!("{} В очереди на этом устройстве", icon::CLOCK));
+                                                            ui.weak(format!(
+                                                                "{} Queued on this device",
+                                                                icon::CLOCK
+                                                            ));
                                                             if msg.error.is_some()
                                                                 && icon_button(
                                                                     ui,
                                                                     icon::X,
-                                                                    "Убрать из очереди",
+                                                                    "Remove from queue",
                                                                 )
                                                                 .clicked()
                                                             {
@@ -678,7 +767,7 @@ impl Chat {
                                 )
                                 .response
                                 .context_menu(|ui| {
-                                    if ui.button("Копировать").clicked() {
+                                    if ui.button("Copy").clicked() {
                                         ui.ctx().copy_text(msg.content.clone());
                                         ui.close_menu();
                                     }
@@ -696,10 +785,7 @@ impl Chat {
                     }
                     ui.add_space(5.);
                 }
-                if !newer && let Some(hint)=&hint {
-                    ui.weak(hint).on_hover_text("Airs продолжит этот диалог через доступный эндпоинт профиля или выбранной сети.");
-                }
-                if newer && ui.small_button("Позднее ↓").clicked() {
+                if newer && ui.small_button("Newer ↓").clicked() {
                     next = Some(true);
                 }
             });

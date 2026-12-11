@@ -192,11 +192,11 @@ pub(super) fn blocks(text: &str, streaming: bool) -> Vec<Block> {
     if let Some((_, _, language)) = open {
         if streaming {
             let label = if language == "tsunagi-draw" {
-                "Рисую…"
+                "Drawing…"
             } else if language.is_empty() || "tsunagi-draw".starts_with(language) {
-                "Готовлю блок…"
+                "Preparing block…"
             } else {
-                "Пишу код…"
+                "Writing code…"
             };
             out.push(Block::Pending(label));
         } else {
@@ -224,9 +224,9 @@ pub(super) fn show(ui: &mut egui::Ui, block: &Block, key: egui::Id, open: bool) 
         }
         Block::Code { language, source } => {
             let title = match language.as_str() {
-                "" => "Код".into(),
-                "tsunagi-draw" => "Исходник рисунка".into(),
-                name => format!("Код · {name}"),
+                "" => "Code".into(),
+                "tsunagi-draw" => "Drawing source".into(),
+                name => format!("Code · {name}"),
             };
             ui.vertical(|ui| {
                 ui.style_mut().animation_time = 0.11;
@@ -288,7 +288,7 @@ pub(super) fn show(ui: &mut egui::Ui, block: &Block, key: egui::Id, open: bool) 
 fn copy_code(ui: &mut egui::Ui, id: egui::Id, source: &str) {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(24., 22.), egui::Sense::click());
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "Копировать код")
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "Copy code")
     });
     let now = ui.input(|i| i.time);
     if response.clicked() {
@@ -330,11 +330,7 @@ fn copy_code(ui: &mut egui::Ui, id: egui::Id, source: &str) {
     );
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(if active {
-            "Скопировано"
-        } else {
-            "Копировать код"
-        });
+        .on_hover_text(if active { "Copied" } else { "Copy code" });
 }
 #[cfg(test)]
 mod tests {
@@ -428,7 +424,7 @@ mod tests {
         let unfinished = "```tsunagi-draw\n{";
         assert!(matches!(
             blocks(unfinished, true).as_slice(),
-            [Block::Pending("Рисую…")]
+            [Block::Pending("Drawing…")]
         ));
         assert!(matches!(
             blocks(unfinished, false).as_slice(),

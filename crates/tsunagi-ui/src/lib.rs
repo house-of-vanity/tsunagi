@@ -18,11 +18,28 @@ pub mod vip;
 mod vip_status;
 pub mod widgets;
 
-/// Install the Phosphor icons and bold network title face for both egui clients.
+/// Bundled text fallbacks, icons and bold titles shared by desktop and Android.
+/// No system fonts or runtime downloads are needed.
 pub fn app_fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
     for (name, data) in [
+        (
+            "Noto Sans",
+            include_bytes!("../fonts/NotoSans-Regular.ttf").as_slice(),
+        ),
+        (
+            "Noto Sans CJK JP",
+            include_bytes!("../fonts/NotoSansCJKjp-Regular.otf").as_slice(),
+        ),
+        (
+            "Noto Sans Armenian",
+            include_bytes!("../fonts/NotoSansArmenian-Regular.ttf").as_slice(),
+        ),
+        (
+            "Noto Sans Georgian",
+            include_bytes!("../fonts/NotoSansGeorgian-Regular.ttf").as_slice(),
+        ),
         (
             "Noto Symbols",
             include_bytes!("../fonts/NotoSansSymbols2-Regular.ttf").as_slice(),

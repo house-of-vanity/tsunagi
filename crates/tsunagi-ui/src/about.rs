@@ -246,6 +246,28 @@ fn dependencies(ui: &mut egui::Ui) {
                 },
             );
     });
+    ui.collapsing("Font licenses", |ui| {
+        for (name, license) in [
+            (
+                "Noto Sans, Armenian and Georgian",
+                include_str!("../fonts/NotoSans-OFL.txt"),
+            ),
+            (
+                "Noto Sans CJK",
+                include_str!("../fonts/NotoSansCJK-OFL.txt"),
+            ),
+            (
+                "Noto Symbols 2",
+                include_str!("../fonts/NotoSansSymbols2-OFL.txt"),
+            ),
+            ("Noto Emoji", include_str!("../fonts/NotoEmoji-OFL.txt")),
+            ("Source Sans Pro", include_str!("../fonts/OFL.txt")),
+        ] {
+            ui.collapsing(name, |ui| {
+                ui.add(egui::Label::new(license).wrap());
+            });
+        }
+    });
 }
 fn agent_table(ui: &mut egui::Ui, socket: Option<&str>, report: &StatusReport) {
     grid(ui, "about agent", |ui| {

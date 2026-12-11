@@ -1085,7 +1085,8 @@ async fn native_chat_replaces_a_departed_peer_without_duplicating_a_partial_turn
     .await;
     assert_eq!(p["total"], 4);
     assert_eq!(p["messages"][2]["id"], send["message"]);
-    assert!(p["messages"][3]["notice"].as_str().unwrap().contains("→"));
+    let notice = p["messages"][3]["notice"].as_str().unwrap();
+    assert!(notice.starts_with("Model changed · ") && notice.contains("→"));
     assert!(
         p["model"]
             .as_str()

@@ -32,7 +32,7 @@ impl Session {
         let (profiles, view) = host.connect().await?;
         let p = profiles.active;
         if view.profile != p.to_string() {
-            return Err("Профиль изменился".into());
+            return Err("Profile changed".into());
         }
         let http = tsunagi_ai::http_client()?
             .no_proxy()
@@ -64,9 +64,9 @@ impl Session {
             .await
             .map_err(|e| {
                 if e.is_timeout() {
-                    "Истекло время ожидания ответа агента"
+                    "The agent took too long to respond"
                 } else {
-                    "Не удалось подключиться к локальному агенту"
+                    "Could not connect to the local agent"
                 }
                 .into()
             })
@@ -84,10 +84,10 @@ impl Session {
                     .as_str()
                     .unwrap_or(match status.as_u16() {
                         404 =>
-                            "У агента нет этого маршрута Airs. Проверьте версию запущенного агента",
-                        401 | 403 => "Нет доступа к чату активного профиля",
-                        409 => "Состояние чата изменилось",
-                        _ => "Агент отклонил запрос Airs",
+                            "This agent does not support the Airs request. Check the running agent's version",
+                        401 | 403 => "Access to the active profile's chat was denied",
+                        409 => "The chat has changed",
+                        _ => "The agent rejected the Airs request",
                     }),
                 status.as_u16()
             ));
@@ -95,7 +95,7 @@ impl Session {
         response
             .json()
             .await
-            .map_err(|_| "Некорректный ответ агента".into())
+            .map_err(|_| "Invalid response from the agent".into())
     }
 
     async fn watch(

@@ -34,7 +34,7 @@ fn provider(key: &str) -> Option<&'static Provider> {
     PROVIDERS.iter().find(|p| p.key == key)
 }
 pub(super) fn name(key: &str) -> &str {
-    provider(key).map_or("ИИ", |p| p.name)
+    provider(key).map_or("AI", |p| p.name)
 }
 /// Paint provider artwork at the requested logical size.
 pub fn show(ui: &mut egui::Ui, key: &str, size: f32) {
