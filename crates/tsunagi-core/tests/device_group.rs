@@ -9,6 +9,83 @@ use tsunagi::{
 };
 
 #[tokio::test]
+async fn profile_renames_sync_without_switching_and_reach_a_returning_device() {
+    let d = SharedMemoryDiscovery::new();
+    let a = TestAgent::spawn(&d).await.unwrap();
+    let b = TestAgent::spawn(&d).await.unwrap();
+    let (name, secret) = network("profile-names");
+    let net = a.agent.join_network(&name, &secret).await.unwrap();
+    b.agent.join_network(&name, &secret).await.unwrap();
+    let profile = a.agent.profiles().await.unwrap().active;
+    let active_b = b.agent.profiles().await.unwrap().active;
+    pair(&a.agent, &b.agent).await;
+    wait_until("profile imported", || async {
+        b.agent
+            .profiles()
+            .await
+            .ok()?
+            .entries
+            .iter()
+            .any(|p| p.id == profile)
+            .then_some(())
+    })
+    .await;
+    a.agent
+        .change_profile(ProfileAction::Rename(profile, "Research 日本語".into()))
+        .await
+        .unwrap();
+    wait_until("rename replicated", || async {
+        b.agent
+            .profiles()
+            .await
+            .ok()?
+            .entries
+            .iter()
+            .any(|p| p.id == profile && p.name == "Research 日本語")
+            .then_some(())
+    })
+    .await;
+    assert_eq!(a.agent.profiles().await.unwrap().active, profile);
+    assert_eq!(b.agent.profiles().await.unwrap().active, active_b);
+    assert!(a.agent.is_active(net).await);
+    let dir = b.stop().await;
+    a.agent
+        .change_profile(ProfileAction::Rename(profile, "Final".into()))
+        .await
+        .unwrap();
+    let b = Agent::spawn(tsunagi::testing::config_with(dir.path(), &d))
+        .await
+        .unwrap();
+    wait_until("offline rename replicated", || async {
+        b.profiles()
+            .await
+            .ok()?
+            .entries
+            .iter()
+            .any(|p| p.id == profile && p.name == "Final")
+            .then_some(())
+    })
+    .await;
+    b.change_profile(ProfileAction::Rename(profile, "Phone edit".into()))
+        .await
+        .unwrap();
+    wait_until("inactive profile rename returns to owner", || async {
+        a.agent
+            .profiles()
+            .await
+            .ok()?
+            .entries
+            .iter()
+            .any(|p| p.id == profile && p.name == "Phone edit")
+            .then_some(())
+    })
+    .await;
+    assert_eq!(b.profiles().await.unwrap().active, active_b);
+    a.agent.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
 async fn private_chat_writes_serialize_on_the_home_and_replicate_after_deletion() {
     use tsunagi::ai::{ObjectId, ObjectKind};
     let d = SharedMemoryDiscovery::new();

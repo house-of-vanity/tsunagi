@@ -59,7 +59,11 @@ To join a synchronization group, first connect both agents to the same Tsunagi n
 
 On Android, the home screen has a profile selector and **AI settings**. The same catalog and forms manage HTTP, Codex CLI and Claude Code endpoints on desktop and Android. HTTP endpoints can run on this phone or a paired serving device; CLI providers run on a paired desktop and can be discovered, selected, checked and configured from the phone. Leave **API key** blank for a server without authentication, such as a local llama.cpp instance. Use the server address reachable from the serving device; `127.0.0.1` means that device itself. Refresh models, test a model, and choose network sharing from the endpoint card. Installing a CLI and signing in happen on its serving desktop. Endpoint cards show provider type, availability, host, model count and network sharing; icon actions have mouse and long-press descriptions.
 
-Profile menus offer an inline pencil beside each name. Enter saves and Escape cancels. Renaming changes the local display label while preserving the profile id, keys, chats, endpoints and API routes; it does not switch profiles. Paired devices retain their own existing labels.
+Profile menus offer an inline pencil beside each name. Enter saves and Escape cancels. Renaming preserves the profile id, keys, chats, endpoints and API routes without switching profiles. Signed name revisions synchronize across paired devices, including inactive profiles and devices returning after being offline. Concurrent edits converge by revision, device id, then name.
+
+Both devices need v1.0.23 or later for name updates; older peers still exchange profiles and networks. Names changed before this update have no revision: save the desired name once again after updating to synchronize it. The state database migrates to schema 15, which older builds cannot reopen.
+
+Android and Airs profile menus also provide a trash icon with inline **Delete for all** confirmation; the last remaining profile cannot be deleted.
 
 ## Airs
 

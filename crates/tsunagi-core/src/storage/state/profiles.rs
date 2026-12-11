@@ -172,11 +172,7 @@ impl StateStore {
                     reason: "A profile with that name already exists".into(),
                 });
             }
-            tx.execute(
-                "UPDATE identity_profiles SET name=?1 WHERE id=?2",
-                params![name.trim(), id.as_bytes().as_slice()],
-            )
-            .map_err(db)?;
+            self.rename_profile(*id, name.trim())?;
             let result = self.profiles()?;
             tx.commit().map_err(db)?;
             return Ok(result);

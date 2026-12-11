@@ -152,7 +152,11 @@ impl Client {
                     sink.put(Update::Connected(s.profile, s.device, s.name.clone()))
                         .await;
                     sink.put(Update::Profiles(s.profiles.clone())).await;
-                    follow(s, &sink, &mut commands).await
+                    let labels = follow_profiles(&host, s.profile, s.profiles.clone(), &sink);
+                    tokio::select! {
+                        result = follow(s, &sink, &mut commands) => result,
+                        result = labels => result,
+                    }
                 };
                 tokio::select! {
                     biased;
@@ -161,6 +165,7 @@ impl Client {
                         let result = match id {
                             tsunagi::identity::ProfileAction::Select(id)=>host.switch(id).await,
                             tsunagi::identity::ProfileAction::Rename(id,name)=>host.rename(id,name).await,
+                            tsunagi::identity::ProfileAction::Delete(id)=>host.delete(id).await,
                             _=>Err("Unsupported profile action".into()),
                         };
                         sink.put(Update::Switched(result)).await;
@@ -175,6 +180,28 @@ impl Client {
             }
         });
         Self { tx, rx, switch }
+    }
+}
+// Label refresh runs alongside the long poll, without cancelling chat watches.
+async fn follow_profiles(
+    host: &impl super::Host,
+    active: EndpointId,
+    mut entries: Vec<ProfileInfo>,
+    sink: &Sink,
+) -> Result<(), String> {
+    let mut tick = tokio::time::interval(Duration::from_secs(3));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    tick.reset();
+    loop {
+        tick.tick().await;
+        let profiles = host.profiles().await?;
+        if profiles.active != active || sink.tx.is_closed() {
+            return Ok(());
+        }
+        if profiles.entries != entries {
+            entries = profiles.entries;
+            sink.put(Update::Profiles(entries.clone())).await;
+        }
     }
 }
 async fn follow(

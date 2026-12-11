@@ -49,7 +49,7 @@ struct State {
     closed_tabs: std::collections::BTreeSet<ChatRef>,
     first: bool,
     rename: Option<String>,
-    rename_profile: crate::profiles::Rename,
+    profile_actions: crate::profiles::Actions,
     delete: bool,
     error: Option<String>,
     anchor: Option<(String, egui::Align)>,
@@ -347,6 +347,9 @@ impl Chat {
                     }
                 }
                 Update::Profiles(entries) => {
+                    if let Some(active) = entries.iter().find(|p| Some(p.id) == self.s.profile) {
+                        self.s.name.clone_from(&active.name);
+                    }
                     self.s.profiles = entries;
                 }
                 Update::Connected(p, device, name) => {
@@ -587,13 +590,26 @@ pub trait Host: Send + Sync + 'static {
     ) -> impl std::future::Future<
         Output = Result<(tsunagi::identity::Profiles, tsunagi_ai::Snapshot), String>,
     > + Send;
-    /// Rename this device's label for an existing profile.
+    /// Refresh labels and choices without opening a new chat session.
+    fn profiles(
+        &self,
+    ) -> impl std::future::Future<Output = Result<tsunagi::identity::Profiles, String>> + Send {
+        async { self.connect().await.map(|(profiles, _)| profiles) }
+    }
+    /// Rename an existing profile across paired devices.
     fn rename(
         &self,
         _id: EndpointId,
         _name: String,
     ) -> impl std::future::Future<Output = Result<(), String>> + Send {
         async { Err("Profile renaming is unavailable on this host".into()) }
+    }
+    /// Delete an existing profile across paired devices.
+    fn delete(
+        &self,
+        _id: EndpointId,
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send {
+        async { Err("Profile deletion is unavailable on this host".into()) }
     }
     /// Change the active agent profile.
     fn switch(

@@ -3,6 +3,37 @@ use super::*;
 use tokio::sync::mpsc;
 
 #[test]
+fn remote_profile_rename_updates_the_header_without_losing_the_draft() {
+    let profile = tsunagi::DeviceIdentity::generate().endpoint_id();
+    let (events, rx) = mpsc::channel(2);
+    let mut chat = Chat {
+        client: client::Client {
+            tx: mpsc::channel(1).0,
+            rx,
+            switch: mpsc::channel(1).0,
+        },
+        s: State {
+            profile: Some(profile),
+            name: "Old".into(),
+            ..Default::default()
+        },
+    };
+    chat.s.drafts.insert(None, "Unsent 日本語".into());
+    events
+        .try_send(client::Update::Profiles(vec![
+            tsunagi::identity::ProfileInfo {
+                id: profile,
+                name: "New name".into(),
+            },
+        ]))
+        .unwrap();
+    chat.changes();
+    assert_eq!(chat.s.name, "New name");
+    assert_eq!(chat.s.profile, Some(profile));
+    assert_eq!(chat.s.drafts.get(&None).unwrap(), "Unsent 日本語");
+}
+
+#[test]
 fn chat_tabs_use_one_top_row_and_reveal_the_selected_chat_without_losing_drafts() {
     for width in [320., 740., 1200.] {
         let ctx = egui::Context::default();

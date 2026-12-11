@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub struct ProfileInfo {
     /// Persistent public identity, independent of the device transport key.
     pub id: EndpointId,
-    /// Local display name.
+    /// Display name synchronized across paired devices.
     pub name: String,
 }
 
@@ -31,7 +31,7 @@ pub enum ProfileAction {
     Create(String),
     /// Delete this signing profile throughout the paired device group.
     Delete(EndpointId),
-    /// Change this device's display label without replacing the signing identity.
+    /// Rename across paired devices without replacing the signing identity.
     Rename(EndpointId, String),
 }
 

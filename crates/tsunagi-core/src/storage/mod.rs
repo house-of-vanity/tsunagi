@@ -20,6 +20,7 @@ mod state;
 pub use cache::{AddressHint, CacheOutcome, CacheStore};
 pub use lock::DirectoryLock;
 pub(crate) use state::group::Vault;
+pub(crate) use state::profile_names::ProfileNames;
 pub use state::{SCHEMA_VERSION, StateStore, StoredNetwork};
 
 use std::path::Path;

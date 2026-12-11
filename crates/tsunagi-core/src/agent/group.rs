@@ -10,7 +10,7 @@ use crate::{
         DeviceGroup, GroupAction, GroupDevice, GroupInvite, PairingCode,
         group_book::{Book, Hash, Nonce, bytes, consent, reject},
     },
-    storage::{StateStore, Storage, Vault},
+    storage::{ProfileNames, StateStore, Storage, Vault},
 };
 use iroh::{
     EndpointId, Signature,
@@ -105,7 +105,7 @@ impl Local {
 #[derive(Debug)]
 pub(super) struct Runtime {
     local: Mutex<Local>,
-    wake: Notify,
+    pub(super) wake: Notify,
     permits: Arc<Semaphore>,
     ai_pushes: Arc<Semaphore>,
     exported: Mutex<Option<(i64, Hash)>>,
@@ -162,6 +162,11 @@ enum Query {
         PairingCode,
         #[serde(deserialize_with = "crate::identity::group_bounds::name")] String,
     ),
+    // Additive extension: keep all existing ordinals and Vault encoding intact.
+    ProfileNames {
+        head: Hash,
+        names: ProfileNames,
+    },
 }
 #[derive(Serialize, Deserialize)]
 enum ObjectRequest {
@@ -189,6 +194,7 @@ enum Reply {
         Vec<(ObjectId, u64)>,
     ),
     Object(ProfileObject),
+    ProfileNames(Hash, ProfileNames),
 }
 
 impl Agent {
@@ -654,6 +660,24 @@ impl Agent {
     }
     async fn group_query(&self, peer: EndpointId, q: Query) -> Result<Reply> {
         match q {
+            Query::ProfileNames { head, names } => {
+                let local = self.inner.group.local.lock().await;
+                if local.book.digest()? != head || !local.book.members()?.contains_key(&peer) {
+                    return Err(reject("Device is outside the current group"));
+                }
+                let (changed, names) = self
+                    .inner
+                    .storage
+                    .with_state(move |s| {
+                        let changed = s.merge_profile_names(names)?;
+                        Ok((changed, s.profile_names()?))
+                    })
+                    .await?;
+                if changed {
+                    self.inner.roster_changed.send_replace(());
+                }
+                Ok(Reply::ProfileNames(head, names))
+            }
             Query::ClaimCode(code, name) => {
                 use subtle::ConstantTimeEq;
                 let mut issued = self.inner.group.code.lock().await;
@@ -899,7 +923,7 @@ impl Agent {
             return Ok(None);
         }
         let head = merged.digest()?;
-        match self.group_rpc(peer, &Query::Pull { head, known }).await? {
+        let result = match self.group_rpc(peer, &Query::Pull { head, known }).await? {
             Reply::Unchanged => Ok(known),
             Reply::Vault(scope, vault) if scope == head => {
                 let hash = Sha256::digest(Zeroizing::new(bytes(&vault)?).as_slice()).into();
@@ -926,7 +950,37 @@ impl Agent {
                 Ok(Some(hash))
             }
             _ => Err(reject("Stale device catalogue")),
+        }?;
+        // Older /2 peers reject this optional request. Their ordinary vault and
+        // roster exchange must continue; retry on later rounds after upgrades.
+        let _ =
+            tokio::time::timeout(Duration::from_secs(3), self.sync_profile_names(peer, head)).await;
+        Ok(result)
+    }
+    async fn sync_profile_names(&self, peer: EndpointId, head: Hash) -> Result<()> {
+        let names = self.inner.storage.with_state(|s| s.profile_names()).await?;
+        let Reply::ProfileNames(scope, names) = self
+            .group_rpc(peer, &Query::ProfileNames { head, names })
+            .await?
+        else {
+            return Err(reject("Profile names are unsupported"));
+        };
+        let local = self.inner.group.local.lock().await;
+        if scope != head
+            || local.book.digest()? != head
+            || !local.book.members()?.contains_key(&peer)
+        {
+            return Err(reject("Group changed during profile name synchronization"));
         }
+        if self
+            .inner
+            .storage
+            .with_state(move |s| s.merge_profile_names(names))
+            .await?
+        {
+            self.inner.roster_changed.send_replace(());
+        }
+        Ok(())
     }
 }
 

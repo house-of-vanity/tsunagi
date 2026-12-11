@@ -99,12 +99,31 @@ impl tsunagi_ui::chat::Host for PhoneHost {
             .await?;
         Ok((profiles, workspace))
     }
+    async fn profiles(&self) -> Result<Profiles, String> {
+        self.0
+            .upgrade()
+            .ok_or("Android agent stopped")?
+            .agent
+            .profiles()
+            .await
+            .map_err(|e| e.to_string())
+    }
     async fn rename(&self, id: EndpointId, name: String) -> Result<(), String> {
         self.0
             .upgrade()
             .ok_or("Android agent stopped")?
             .agent
             .change_profile(ProfileAction::Rename(id, name))
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    async fn delete(&self, id: EndpointId) -> Result<(), String> {
+        self.0
+            .upgrade()
+            .ok_or("Android agent stopped")?
+            .agent
+            .change_profile(ProfileAction::Delete(id))
             .await
             .map(|_| ())
             .map_err(|e| e.to_string())
@@ -207,6 +226,12 @@ mod tests {
         assert_ne!(workspace.workspace_key, work.workspace_key);
         host.switch(first.active).await.unwrap();
         assert_eq!(host.connect().await.unwrap().0.active, first.active);
+        host.delete(first.active).await.unwrap();
+        let remaining = host.profiles().await.unwrap();
+        assert_eq!(remaining.active, second);
+        assert_eq!(remaining.entries.len(), 1);
+        assert!(host.delete(second).await.is_err());
+        assert_eq!(host.profiles().await.unwrap().active, second);
         drop(screen);
         drop(gateway);
         phone.agent.shutdown().await;

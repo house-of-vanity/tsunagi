@@ -16,6 +16,11 @@ impl tsunagi_ui::chat::Host for Desktop {
         .await?;
         Ok((profiles, view))
     }
+    async fn profiles(&self) -> Result<Profiles, String> {
+        tsunagi::ipc::profiles(&crate::agent::resolve_socket(), ProfileAction::List)
+            .await
+            .map_err(|e| e.to_string())
+    }
     async fn rename(&self, id: EndpointId, name: String) -> Result<(), String> {
         tsunagi::ipc::profiles(
             &crate::agent::resolve_socket(),
@@ -24,6 +29,12 @@ impl tsunagi_ui::chat::Host for Desktop {
         .await
         .map(|_| ())
         .map_err(|e| e.to_string())
+    }
+    async fn delete(&self, id: EndpointId) -> Result<(), String> {
+        tsunagi::ipc::profiles(&crate::agent::resolve_socket(), ProfileAction::Delete(id))
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
     async fn switch(&self, id: EndpointId) -> Result<(), String> {
         tsunagi::ipc::profiles(&crate::agent::resolve_socket(), ProfileAction::Select(id))

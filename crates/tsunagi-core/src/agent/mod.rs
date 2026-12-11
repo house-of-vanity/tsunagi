@@ -344,7 +344,10 @@ impl Agent {
             let current = agent.profiles().await?;
             if !current.needs_switch(&action)? {
                 if matches!(action, ProfileAction::Delete(_) | ProfileAction::Rename(..)) {
-                    return agent.inner.storage.select_profile(action).await;
+                    let result = agent.inner.storage.select_profile(action).await?;
+                    agent.inner.roster_changed.send_replace(());
+                    agent.inner.group.wake.notify_one();
+                    return Ok(result);
                 }
                 agent.resume_networks_locked().await?;
                 return Ok(current);
@@ -358,6 +361,7 @@ impl Agent {
             // networks as well, including on a storage failure during the switch.
             agent.resume_networks_locked().await?;
             agent.inner.roster_changed.send_replace(());
+            agent.inner.group.wake.notify_one();
             selected
         })
         .await

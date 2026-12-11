@@ -112,6 +112,9 @@ impl StateStore {
     pub(super) fn erase_profile(&self, deletion: &Deletion) -> Result<()> {
         let id = deletion.id.as_bytes().as_slice();
         self.conn
+            .execute("DELETE FROM profile_names WHERE profile=?1", [id])
+            .map_err(db)?;
+        self.conn
             .execute("DELETE FROM ai_objects WHERE profile=?1", [id])
             .map_err(db)?;
         let count: u32 = self

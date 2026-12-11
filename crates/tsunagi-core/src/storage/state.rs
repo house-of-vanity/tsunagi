@@ -21,10 +21,11 @@ use crate::identity::{DeviceIdentity, NetworkId, NetworkName, NetworkSecret};
 use crate::state::{MAX_RETIREMENT_LEN, RecordBody, SignedRecord, SignedRetirement};
 
 /// Schema version written by this build.
-pub const SCHEMA_VERSION: i64 = 14;
+pub const SCHEMA_VERSION: i64 = 15;
 
 mod ai_objects;
 pub(crate) mod group;
+pub(crate) mod profile_names;
 mod profiles;
 
 /// Key of the stored hostname setting.
@@ -292,6 +293,12 @@ impl StateStore {
                 )
                 .map_err(|e| self.corrupt(format!("Cannot migrate AI state: {e}")))?;
         }
+        if found < 15 {
+            self.conn.execute_batch("BEGIN;
+                CREATE TABLE IF NOT EXISTS profile_names(profile BLOB PRIMARY KEY NOT NULL CHECK(length(profile)=32), record BLOB NOT NULL);
+                PRAGMA user_version=15; COMMIT;")
+                .map_err(|e| self.corrupt(format!("Cannot migrate profile names: {e}")))?;
+        }
         Ok(())
     }
 
@@ -300,6 +307,7 @@ impl StateStore {
     fn verify_shape(&self) -> Result<()> {
         for table in [
             "ai_objects",
+            "profile_names",
             "device_identity",
             "networks",
             "settings",

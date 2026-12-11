@@ -95,7 +95,7 @@ enum ProfileCommand {
     Create { name: String },
     /// Switch the agent's active profile by name, id or unique prefix.
     Select { profile: String },
-    /// Rename a profile locally while preserving its signing identity and settings.
+    /// Rename a profile across paired devices, preserving its identity and settings.
     Rename { profile: String, name: String },
     /// Delete a profile by name, id or unique prefix.
     Remove { profile: String },

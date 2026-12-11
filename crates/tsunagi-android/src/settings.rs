@@ -37,7 +37,7 @@ pub(crate) struct Settings {
     error: Option<String>,
     pub(crate) catalog: tsunagi_ui::ai::Catalog,
     new_profile: String,
-    rename_profile: tsunagi_ui::profiles::Rename,
+    profile_actions: tsunagi_ui::profiles::Actions,
     saving: bool,
     scanning: bool,
     checking: Option<String>,
@@ -168,11 +168,16 @@ impl Settings {
                 .truncate(),
                 |ui| {
                     ui.set_width((ui.ctx().screen_rect().width() - 48.).clamp(160., 280.));
+                    ui.spacing_mut().interact_size.y = 36.;
                     ui.strong("Active profile");
                     if let Some(snapshot) = &self.snapshot {
                         for profile in &snapshot.profiles.entries {
                             tsunagi_ui::widgets::menu_row(ui, |ui| {
-                                let (editing, action) = self.rename_profile.row(ui, profile);
+                                let (editing, action) = self.profile_actions.row(
+                                    ui,
+                                    profile,
+                                    snapshot.profiles.entries.len() > 1,
+                                );
                                 if let Some(action) = action {
                                     self.action = Some(Action::Profile(action));
                                 }

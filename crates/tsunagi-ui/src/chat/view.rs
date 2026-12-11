@@ -406,14 +406,20 @@ impl Chat {
             icon::USER_CIRCLE.to_string()
         };
         let mut selected = None;
-        let mut rename = None;
+        let mut action = None;
         ui.menu_button(label, |ui| {
             ui.set_min_width(210.);
+            if ui.ctx().os() == egui::os::OperatingSystem::Android {
+                ui.spacing_mut().interact_size.y = 36.;
+            }
             for entry in &self.s.profiles {
                 crate::widgets::menu_row(ui, |ui| {
-                    let (editing, action) = self.s.rename_profile.row(ui, entry);
-                    if action.is_some() {
-                        rename = action;
+                    let (editing, pending) =
+                        self.s
+                            .profile_actions
+                            .row(ui, entry, self.s.profiles.len() > 1);
+                    if pending.is_some() {
+                        action = pending;
                     }
                     if !editing {
                         crate::widgets::row_start(ui, |ui| {
@@ -431,12 +437,12 @@ impl Chat {
         })
         .response
         .on_hover_text("Switch active profile");
-        if let Some(action) = rename {
+        if let Some(action) = action {
             if self.s.flight.is_none() && self.client.switch.try_send(action).is_ok() {
                 self.s.switching = true;
             } else {
                 self.s
-                    .report("Wait for the current request before renaming a profile.".into());
+                    .report("Wait for the current request before changing a profile.".into());
             }
         }
         if let Some(profile) = selected {
