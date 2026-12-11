@@ -10,8 +10,8 @@ fn composer_action(
     let response = ui
         .add_enabled_ui(enabled, |ui| {
             ui.add_sized(
-                [48., 48.],
-                egui::Button::new(RichText::new(glyph).size(24.)),
+                [36., 36.],
+                egui::Button::new(RichText::new(glyph).size(21.)).frame(false),
             )
         })
         .inner;
@@ -19,75 +19,6 @@ fn composer_action(
         egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), description)
     });
     crate::widgets::hint(response, description)
-}
-
-fn avatar(
-    ui: &mut egui::Ui,
-    msg: &tsunagi_ai::conversation::Message,
-    provider: &str,
-    active: bool,
-) {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(65., 22.), egui::Sense::click());
-    let accent = ui.visuals().hyperlink_color;
-    ui.painter()
-        .rect_filled(rect, 5., ui.visuals().faint_bg_color);
-    ui.painter().rect_filled(
-        egui::Rect::from_min_size(rect.min, egui::vec2(2., rect.height())),
-        1.,
-        accent,
-    );
-    ui.painter().text(
-        rect.left_center() + egui::vec2(8., 0.),
-        egui::Align2::LEFT_CENTER,
-        "Airs",
-        egui::FontId::new(14., egui::FontFamily::Name("Bold".into())),
-        ui.visuals().strong_text_color(),
-    );
-    let icon_rect = egui::Rect::from_center_size(
-        rect.right_center() - egui::vec2(12., 0.),
-        egui::vec2(14., 14.),
-    );
-    icons::paint(ui, provider, icon_rect);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Airs response statistics")
-    });
-    let mut details = format!("Airs · {}", icons::name(provider));
-    if let Some(model) = msg.model.splitn(3, '/').nth(2).filter(|m| *m != "auto") {
-        details.push_str(&format!(" · {model}"));
-    }
-    if let Some(s) = &msg.stats {
-        let mut elapsed = s.elapsed_ms;
-        if active {
-            let key = response.id.with(("elapsed", &msg.id));
-            let now = ui.input(|i| i.time);
-            let since = ui.data_mut(|d| {
-                let old = d.get_temp::<(u64, f64)>(key);
-                let mark = old
-                    .filter(|(ms, _)| *ms == elapsed)
-                    .unwrap_or((elapsed, now));
-                d.insert_temp(key, mark);
-                mark.1
-            });
-            elapsed = elapsed.saturating_add(((now - since) * 1000.) as u64);
-            if ui.is_rect_visible(rect) {
-                ui.ctx().request_repaint_after_secs(0.25);
-            }
-        }
-        details.push_str(&format!("\nResponse time  {:.1} s", elapsed as f64 / 1000.));
-        if let Some(ms) = s.first_text_ms {
-            details.push_str(&format!("\nTime to first text  {:.1} s", ms as f64 / 1000.));
-        }
-        let count = |n: Option<u64>| n.map_or_else(|| "—".into(), |n| n.to_string());
-        details.push_str(&format!(
-            "\nTokens · input {} · output {}\nResponse characters  {}",
-            count(s.input_tokens),
-            count(s.output_tokens),
-            s.characters
-        ));
-    } else {
-        details.push_str("\nNo measurements for this response");
-    }
-    crate::widgets::hint(response, &details);
 }
 
 pub(super) fn bubble_fill(visuals: &egui::Visuals, user: bool) -> egui::Color32 {
@@ -108,14 +39,8 @@ impl Chat {
             .show(ctx, |ui| self.tabs(ui));
         self.s.notices.show(ctx);
         egui::TopBottomPanel::bottom("composer")
-            .frame(egui::Frame::NONE.inner_margin(8))
-            .show(ctx, |ui| {
-                egui::Frame::group(ui.style())
-                    .fill(ui.visuals().faint_bg_color)
-                    .inner_margin(8)
-                    .corner_radius(10)
-                    .show(ui, |ui| self.composer(ui));
-            });
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(10, 6)))
+            .show(ctx, |ui| self.composer(ui));
         egui::CentralPanel::default().show(ctx, |ui| {
             if !self.s.connected && self.s.error.is_none() {
                 ui.centered_and_justified(|ui| {
@@ -181,6 +106,7 @@ impl Chat {
         }
     }
     fn tabs(&mut self, ui: &mut egui::Ui) {
+        ui.visuals_mut().button_frame = false;
         ui.spacing_mut().interact_size.y = 28.;
         ui.spacing_mut().button_padding = egui::vec2(6., 2.);
         ui.spacing_mut().item_spacing.x = 3.;
@@ -395,6 +321,7 @@ impl Chat {
             });
     }
     fn profile_menu(&mut self, ui: &mut egui::Ui, named: bool) {
+        ui.visuals_mut().button_frame = false;
         let label = if named {
             format!(
                 "{}  {}  {}",
@@ -457,208 +384,95 @@ impl Chat {
             .iter()
             .find(|r| self.s.route.starts_with(&prefix(r)))
             .cloned();
-        ui.horizontal(|ui| {
-            let host_width = if ui.available_width() > 480. {
-                150.
-            } else {
-                0.
-            };
-            let model_width = (ui.available_width() - host_width - 30.).max(100.);
-            let label = selected.as_ref().map_or_else(
-                || "Choose model".to_string(),
-                |r| {
-                    let k = prefix(r);
-                    self.s
-                        .route
-                        .strip_prefix(&k)
-                        .filter(|model| !model.is_empty() && *model != "auto")
-                        .unwrap_or(&r.label)
-                        .to_owned()
-                },
-            );
-            if let Some(r) = &selected {
-                icons::show(ui, &r.provider, 17.);
-            }
-            let mut choice = None;
-            ui.allocate_ui_with_layout(
-                egui::vec2(model_width, 28.),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    egui::menu::menu_custom_button(
-                        ui,
-                        egui::Button::new(format!("{} {label}", icon::CARET_DOWN))
-                            .min_size(egui::vec2(0., 28.))
-                            .wrap_mode(egui::TextWrapMode::Truncate),
+        self.composer_toolbar(ui, selected.as_ref());
+        // Refresh the selection after a menu click so readiness uses the new model.
+        let selected = self
+            .s
+            .choices
+            .iter()
+            .find(|r| self.s.route.starts_with(&prefix(r)))
+            .cloned();
+        ui.add_space(3.);
+        egui::Frame::NONE
+            .fill(ui.visuals().faint_bg_color)
+            .corner_radius(8)
+            .inner_margin(6)
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    let width = (ui.available_width() - 36. - ui.spacing().item_spacing.x).max(40.);
+                    let max_height = (ui.ctx().screen_rect().height() * 0.24).clamp(64., 160.);
+                    let id = self.draft_widget();
+                    if self.s.focus {
+                        ui.memory_mut(|m| m.request_focus(id));
+                        self.s.focus = false;
+                    }
+                    if ui.memory(|m| m.has_focus(id)) {
+                        submit = ui
+                            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                    }
+                    let draft = self.s.drafts.entry(self.s.active.clone()).or_default();
+                    let editor = ui.allocate_ui_with_layout(
+                        egui::vec2(width, max_height),
+                        Layout::top_down(Align::Min),
                         |ui| {
                             egui::ScrollArea::vertical()
-                                .max_height(270.)
+                                .id_salt(id.with("scroll"))
+                                .max_height(max_height)
+                                .min_scrolled_height(36.)
+                                .auto_shrink([false, true])
                                 .show(ui, |ui| {
-                                    if self.s.choices.is_empty() {
-                                        ui.weak("No providers available");
-                                    }
-                                    for c in &self.s.choices {
-                                        let key = prefix(c);
-                                        let active = self.s.route.starts_with(&key);
-                                        let label = if self.s.choices.iter().any(|other| {
-                                            other.label == c.label
-                                                && (other.peer, &other.id) != (c.peer, &c.id)
-                                        }) {
-                                            format!("{} · {}", c.label, c.host)
-                                        } else {
-                                            c.label.clone()
-                                        };
-                                        ui.horizontal(|ui| {
-                                            icons::show(ui, &c.provider, 18.);
-                                            if ui
-                                                .add_enabled(
-                                                    c.online,
-                                                    egui::Button::new(label).selected(active),
-                                                )
-                                                .on_hover_text(format!(
-                                                    "{} · {}",
-                                                    icons::name(&c.provider),
-                                                    c.host
-                                                ))
-                                                .clicked()
-                                            {
-                                                choice = Some(key.clone());
-                                                if c.models.len() == 1 {
-                                                    ui.close_menu();
-                                                }
-                                            }
-                                        });
-                                        if active {
-                                            let models = &c.models;
-                                            if models.is_empty() {
-                                                ui.weak("No text models");
-                                            }
-                                            if models.len() > 1 {
-                                                ui.indent(&key, |ui| {
-                                                    for m in models {
-                                                        let model = format!("{key}{m}");
-                                                        if ui
-                                                            .selectable_label(
-                                                                model == self.s.route,
-                                                                m,
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            choice = Some(model);
-                                                            ui.close_menu();
-                                                        }
-                                                    }
-                                                });
-                                            }
-                                        }
-                                    }
+                                    ui.add(
+                                        egui::TextEdit::multiline(draft)
+                                            .id(id)
+                                            .hint_text("Message Airs…")
+                                            .frame(false)
+                                            .desired_rows(1)
+                                            .desired_width(ui.available_width())
+                                            .min_size(egui::vec2(0., 36.))
+                                            .char_limit(tsunagi::config::CHAT_INPUT_BYTES)
+                                            .return_key(egui::KeyboardShortcut::new(
+                                                egui::Modifiers::SHIFT,
+                                                egui::Key::Enter,
+                                            )),
+                                    );
                                 });
                         },
-                    )
-                    .response
-                    .on_hover_text(selected.as_ref().map_or_else(
-                        || label.clone(),
-                        |c| {
-                            format!(
-                                "{label}\n{} · {} · {}",
-                                icons::name(&c.provider),
-                                c.label,
-                                c.host
-                            )
-                        },
-                    ));
-                },
-            );
-            if host_width > 0.
-                && let Some(c) = &selected
-            {
-                ui.add(egui::Label::new(RichText::new(&c.host).small().weak()).truncate());
-            }
-            if let Some(choice) = choice {
-                self.s.manual = true;
-                if choice.ends_with('/') {
-                    self.pick(choice);
-                } else {
-                    self.s.route = choice;
-                }
-            }
-        });
-        if let Some(hint) = self.route_hint() {
-            crate::widgets::hint(
-                ui.add(egui::Label::new(RichText::new(&hint).small().weak()).truncate()),
-                &hint,
-            );
-        }
-        ui.add_space(4.);
-        ui.horizontal_top(|ui| {
-            let width = (ui.available_width() - 48. - ui.spacing().item_spacing.x).max(40.);
-            // Keep space for history even when an Android keyboard reduces the viewport.
-            let height = (ui.ctx().screen_rect().height() * 0.14).clamp(72., 104.);
-            let id = self.draft_widget();
-            if self.s.focus {
-                ui.memory_mut(|m| m.request_focus(id));
-                self.s.focus = false;
-            }
-            if ui.memory(|m| m.has_focus(id)) {
-                submit = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-            }
-            let draft = self.s.drafts.entry(self.s.active.clone()).or_default();
-            ui.allocate_ui_with_layout(
-                egui::vec2(width, height),
-                Layout::top_down(Align::Min),
-                |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt(id.with("scroll"))
-                        .max_height(height)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::TextEdit::multiline(draft)
-                                    .id(id)
-                                    .hint_text("Message Airs…")
-                                    .frame(false)
-                                    .desired_rows(3)
-                                    .desired_width(ui.available_width())
-                                    .min_size(egui::vec2(0., height))
-                                    .char_limit(tsunagi::config::CHAT_INPUT_BYTES)
-                                    .return_key(egui::KeyboardShortcut::new(
-                                        egui::Modifiers::SHIFT,
-                                        egui::Key::Enter,
-                                    )),
-                            );
-                        });
-                },
-            );
-            let ready = self.s.connected
-                && self.s.flight.is_none()
-                && !draft.trim().is_empty()
-                && ((!self.s.route.is_empty() && self.s.route == self.s.page.model)
-                    || selected.as_ref().is_some_and(|c| {
-                        let key = prefix(c);
-                        c.online && c.models.iter().any(|m| self.s.route == format!("{key}{m}"))
-                    }));
-            let stopping = self.s.page.busy && draft.is_empty();
-            ui.vertical(|ui| {
-                ui.add_space((height - 48.).max(0.));
-                if stopping {
-                    submit = false;
-                    if composer_action(ui, icon::STOP, "Stop response", true).clicked()
-                        && let Some(chat) = self.s.active.clone()
-                        && let Some(token) = self.s.page.token.clone()
-                    {
-                        self.request(Request::Stop { chat, token });
-                    }
-                } else {
-                    submit |= composer_action(ui, icon::PAPER_PLANE_RIGHT, "Send · Enter", ready)
-                        .clicked();
-                    submit &= ready;
-                }
+                    );
+                    let ready = self.s.connected
+                        && self.s.flight.is_none()
+                        && !draft.trim().is_empty()
+                        && ((!self.s.route.is_empty() && self.s.route == self.s.page.model)
+                            || selected.as_ref().is_some_and(|c| {
+                                c.online
+                                    && c.models
+                                        .iter()
+                                        .any(|m| self.s.route == format!("{}{m}", prefix(c)))
+                            }));
+                    let stopping = self.s.page.busy && draft.is_empty();
+                    ui.vertical(|ui| {
+                        ui.add_space((editor.response.rect.height() - 36.).max(0.));
+                        if stopping {
+                            submit = false;
+                            if composer_action(ui, icon::STOP, "Stop response", true).clicked()
+                                && let Some(chat) = self.s.active.clone()
+                                && let Some(token) = self.s.page.token.clone()
+                            {
+                                self.request(Request::Stop { chat, token });
+                            }
+                        } else {
+                            submit |=
+                                composer_action(ui, icon::PAPER_PLANE_RIGHT, "Send · Enter", ready)
+                                    .clicked();
+                            submit &= ready;
+                        }
+                    });
+                });
             });
-        });
         if submit {
             self.send();
         }
     }
-    fn route_hint(&self) -> Option<String> {
+    pub(super) fn route_hint(&self) -> Option<String> {
         let remembered =
             !self.s.page.busy && !self.s.page.model.is_empty() && self.s.route == self.s.page.model;
         let online = self.s.choices.iter().any(|c| {
@@ -787,11 +601,13 @@ impl Chat {
                                                         } else {
                                                             &msg.provider
                                                         };
-                                                        avatar(
+                                                        super::toolbar::response_header(
                                                             ui,
                                                             msg,
                                                             provider,
-                                                            page.token.as_deref() == Some(&msg.id)
+                                                            page.busy
+                                                                && page.token.as_deref()
+                                                                    == Some(&msg.id)
                                                                 && !page.waiting,
                                                         );
                                                         if parts.is_empty()

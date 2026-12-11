@@ -51,7 +51,7 @@ async fn demo_provider(socket: &Path) -> Result<()> {
             axum::Json(json!({"data":[{"id":"demo"}]}))
         }))
         .route("/v1/chat/completions", axum::routing::post(|| async {
-            axum::Json(json!({"choices":[{"message":{"role":"assistant","content":"**Local Airs demo**\n\n1. The message reached the chat.\n2. The demo endpoint replied.\n\n```rust\nlet online = true;\n```"}}]}))
+            axum::Json(json!({"usage":{"prompt_tokens":42,"completion_tokens":37},"choices":[{"message":{"role":"assistant","content":"**Local Airs demo**\n\n1. The message reached the chat.\n2. The demo endpoint replied.\n\n```rust\nlet online = true;\n```"}}]}))
         }));
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;

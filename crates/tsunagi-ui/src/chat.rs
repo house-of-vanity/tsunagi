@@ -16,6 +16,7 @@ pub use icons::show as provider_icon;
 mod icons;
 #[cfg(test)]
 mod tests;
+mod toolbar;
 mod view;
 
 #[derive(Default)]

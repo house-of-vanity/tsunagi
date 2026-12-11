@@ -132,7 +132,7 @@ fn chat_tabs_use_one_top_row_and_reveal_the_selected_chat_without_losing_drafts(
 }
 
 #[test]
-fn composer_keeps_model_above_a_large_draft_and_send_target_at_every_width() {
+fn composer_grows_from_a_compact_draft_and_keeps_a_borderless_send_target() {
     for (width, height) in [(320., 360.), (390., 640.), (740., 510.)] {
         let ctx = egui::Context::default();
         ctx.set_fonts(crate::app_fonts());
@@ -193,7 +193,7 @@ fn composer_keeps_model_above_a_large_draft_and_send_target_at_every_width() {
             let frame = draw(&mut chat, vec![]);
             let draft = ctx.read_response(draft_id).unwrap().rect;
             assert!(
-                draft.height() >= 65. && draft.width() >= width - 110.,
+                draft.height() >= 32. && draft.height() <= 48. && draft.width() >= width - 100.,
                 "{draft:?}"
             );
             let send = frame
@@ -206,21 +206,16 @@ fn composer_keeps_model_above_a_large_draft_and_send_target_at_every_width() {
                     _ => None,
                 })
                 .unwrap();
-            let button = frame
-                .shapes
-                .iter()
-                .find_map(|s| match &s.shape {
-                    egui::Shape::Rect(r)
-                        if r.rect.contains(send)
-                            && r.rect.width() >= 48.
-                            && r.rect.height() >= 48.
-                            && r.rect.width() < 60. =>
-                    {
-                        Some(r.rect)
-                    }
-                    _ => None,
-                })
-                .unwrap();
+            let button = egui::Rect::from_center_size(send, egui::vec2(36., 36.));
+            // No square fill or outline should surround the glyph, even when enabled.
+            assert!(
+                !frame
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+                if r.rect.contains(send) && r.rect.width() <= 50. && r.rect.height() <= 50.
+                && (r.fill != egui::Color32::TRANSPARENT || r.stroke.width > 0.)))
+            );
             assert!(button.right() <= width && button.bottom() <= height);
             assert!(draft.right() < button.left());
             let mut model_visible = false;
@@ -281,7 +276,7 @@ fn composer_keeps_model_above_a_large_draft_and_send_target_at_every_width() {
                 _ => None,
             })
             .unwrap();
-        assert!(clip.height() <= 130. && clip.top() > height / 2.);
+        assert!(clip.height() <= 170. && clip.top() > height / 2.);
         chat.s.drafts.insert(None, String::new());
         let thread = ChatRef {
             home: peer,
@@ -319,6 +314,125 @@ fn composer_keeps_model_above_a_large_draft_and_send_target_at_every_width() {
         assert!(
             matches!(requests.try_recv().unwrap().1, Request::Stop {chat, token} if chat == thread && token == "reply")
         );
+    }
+}
+
+#[test]
+fn compact_toolbar_keeps_model_and_reported_metrics_on_one_line() {
+    use tsunagi_ai::conversation::{Message, TurnStats};
+    for width in [320., 740., 1200.] {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::app_fonts());
+        let peer = tsunagi::DeviceIdentity::generate().endpoint_id();
+        let choice = Choice {
+            peer,
+            id: "ab".repeat(16),
+            label: "Codex".into(),
+            host: "desktop".into(),
+            provider: "codex".into(),
+            online: true,
+            network: None,
+            models: vec!["auto".into()],
+        };
+        let route = format!("{}auto", prefix(&choice));
+        let mut chat = Chat {
+            client: client::Client {
+                tx: mpsc::channel(1).0,
+                rx: mpsc::channel(1).1,
+                switch: mpsc::channel(1).0,
+            },
+            s: State {
+                profile: Some(peer),
+                connected: true,
+                choices: vec![choice],
+                route: route.clone(),
+                page: Page {
+                    messages: vec![Message {
+                        id: "reply".into(),
+                        role: "assistant".into(),
+                        content: "Hi".into(),
+                        provider: "codex".into(),
+                        model: route,
+                        error: None,
+                        pending: false,
+                        notice: None,
+                        stats: Some(TurnStats {
+                            input_tokens: Some(200),
+                            output_tokens: Some(500),
+                            elapsed_ms: 3200,
+                            first_text_ms: Some(200),
+                            characters: 2,
+                        }),
+                    }],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        };
+        let draw = |chat: &mut Chat, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 510.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| chat.draw(ctx),
+            )
+        };
+        let text_rect = |frame: &egui::FullOutput, text: &str| {
+            frame.shapes.iter().find_map(|s| {
+                if let egui::Shape::Text(t) = &s.shape
+                    && t.galley.text().contains(text)
+                {
+                    Some(t.visual_bounding_rect())
+                } else {
+                    None
+                }
+            })
+        };
+        for _ in 0..3 {
+            draw(&mut chat, vec![]);
+        }
+        let frame = draw(&mut chat, vec![]);
+        let model = text_rect(&frame, "Codex").unwrap();
+        let metrics = text_rect(&frame, "700 tok · 3.2s").unwrap();
+        assert!(model.width() < 100.);
+        assert!(model.right() < metrics.left());
+        assert!((model.center().y - metrics.center().y).abs() < 8.);
+        assert!(metrics.right() < width);
+        let draft = ctx.read_response(chat.draft_widget()).unwrap().rect;
+        assert!(draft.top() - model.bottom() < 32. && draft.height() <= 48.);
+        for pressed in [true, false] {
+            draw(
+                &mut chat,
+                vec![
+                    egui::Event::PointerMoved(metrics.center()),
+                    egui::Event::PointerButton {
+                        pos: metrics.center(),
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+        let details = draw(&mut chat, vec![]);
+        assert!(text_rect(&details, "Input tokens").is_some());
+        assert!(text_rect(&details, "Output tokens").is_some());
+        assert!(text_rect(&details, "First text").is_some());
+        ctx.memory_mut(|m| m.close_popup());
+        let stats = chat.s.page.messages[0].stats.as_mut().unwrap();
+        stats.input_tokens = None;
+        stats.output_tokens = None;
+        let frame = draw(&mut chat, vec![]);
+        assert!(text_rect(&frame, "3.2s").is_some());
+        assert!(text_rect(&frame, " tok · ").is_none());
+        chat.s.page.messages[0].stats = None;
+        let frame = draw(&mut chat, vec![]);
+        assert!(text_rect(&frame, "3.2s").is_none());
     }
 }
 
