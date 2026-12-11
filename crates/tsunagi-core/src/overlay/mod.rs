@@ -86,3 +86,6 @@ pub use provision::UtunProvisioner;
 
 #[cfg(all(feature = "tun-device", target_os = "windows"))]
 pub use provision::WintunProvisioner;
+
+#[cfg(all(feature = "tun-device", target_os = "freebsd"))]
+pub use {hostrules::FreeBsdHostRules, provision::FreeBsdProvisioner};

@@ -380,3 +380,8 @@ mod tests {
         UnsupportedHostRules.clear("tsun0").await;
     }
 }
+
+#[cfg(all(feature = "tun-device", target_os = "freebsd"))]
+mod freebsd;
+#[cfg(all(feature = "tun-device", target_os = "freebsd"))]
+pub use freebsd::FreeBsdHostRules;

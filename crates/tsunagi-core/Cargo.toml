@@ -70,7 +70,6 @@ smoltcp = { version = "0.12", default-features = false, features = ["std", "prot
 # real public domain, never to refuse one.
 tld = "2.40"
 fs4 = { version = "1.1", features = ["sync"] }
-directories = "6.0"
 # The real system hostname, without a libc call of our own: this crate is
 # forbidden `unsafe` and will not make one.
 gethostname = "1.1"
@@ -104,6 +103,12 @@ futures-util = { version = "0.3", default-features = false, optional = true }
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 smoltcp = { version = "0.12", default-features = false, features = ["medium-ip", "socket-tcp"] }
 socket2 = { version = "0.6", features = ["all"] }
+
+[target.'cfg(not(any(target_os = "macos", target_os = "freebsd")))'.dependencies]
+directories = "6.0"
+
+[target.'cfg(target_os = "freebsd")'.dependencies]
+tokio = { workspace = true, features = ["process", "io-util"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = [

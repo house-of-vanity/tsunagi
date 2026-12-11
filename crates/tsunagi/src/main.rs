@@ -998,7 +998,7 @@ fn control_socket(
     // On Windows and macOS the agent runs as a system service and serves at a
     // fixed system path (a runtime directory the GUI can reach), not inside the
     // owner-only state directory.
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "freebsd"))]
     if !_is_custom_state_dir {
         return tsunagi::ipc::default_control_socket_path();
     }
@@ -1006,7 +1006,7 @@ fn control_socket(
     // service's socket, so `sudo tsng status` reaches the packaged daemon —
     // which binds there via TSUNAGI_CONTROL_SOCKET — with no flags. Only when it
     // is actually present, so a per-user agent still uses its own socket.
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "freebsd"))))]
     if !_is_custom_state_dir {
         let system = std::path::Path::new("/run/tsunagi/agent.sock");
         if system.exists() {
@@ -1241,7 +1241,16 @@ fn dns_publisher() -> Arc<dyn tsunagi::dns::DnsPublisher> {
     {
         Arc::new(tsunagi::dns::publish::ResolverDirPublisher::new())
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "freebsd")]
+    {
+        Arc::new(tsunagi::dns::publish::LocalUnboundPublisher::default())
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "freebsd"
+    )))]
     {
         Arc::new(tsunagi::dns::publish::UnsupportedPublisher::new())
     }
@@ -1269,11 +1278,14 @@ fn spawn_dns(agent: Agent, port: u16) -> DnsService {
             let mut _servers: Vec<DnsServer> = Vec::new();
             let mut bound: Vec<SocketAddr> = Vec::new();
             let mut published: Option<tsunagi::dns::Published> = None;
+            let mut publication_attempted = false;
+            let mut refresh_after: Option<tokio::time::Instant> = None;
             // A condition that persists is worth saying once, not every
             // pass; and a refusal will not lift without somebody acting, so
             // hammering at it two seconds apart is pure noise.
             let mut reported: Option<String> = None;
             let mut retry_after: Option<tokio::time::Instant> = None;
+            #[cfg(target_os = "linux")]
             let mut recipe_shown = false;
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(2));
 
@@ -1345,23 +1357,35 @@ fn spawn_dns(agent: Agent, port: u16) -> DnsService {
                     .filter(|overlay| overlay.on_host)
                     .map(|overlay| overlay.interface)
                     .filter(|name| !name.is_empty());
+                if (interface.is_none() || labels.is_empty())
+                    && publication_attempted
+                    && retry_after.is_none_or(|at| tokio::time::Instant::now() >= at)
+                {
+                    match publisher.revert().await {
+                        Ok(()) => {
+                            publication_attempted = false;
+                            published = None;
+                            retry_after = None;
+                            refresh_after = None;
+                        }
+                        Err(err) => {
+                            retry_after = Some(
+                                tokio::time::Instant::now() + std::time::Duration::from_secs(15),
+                            );
+                            tracing::warn!("cannot remove the system resolver settings: {err}");
+                        }
+                    }
+                }
                 let Some(interface) = interface else {
                     update(&state, |state| {
                         state.publish_error = Some(
-                            "there is no overlay interface on this host to attach the resolver \
-                             setting to"
-                                .to_string(),
+                            "there is no overlay interface on this host to attach the resolver                              setting to".to_string(),
                         );
                         state.publish_remedy = None;
                     });
                     continue;
                 };
                 if labels.is_empty() {
-                    // Nothing to route here yet. Whatever was published is
-                    // now wrong, and saying nothing is the honest setting.
-                    if published.take().is_some() {
-                        let _ = publisher.revert().await;
-                    }
                     continue;
                 }
 
@@ -1371,17 +1395,26 @@ fn spawn_dns(agent: Agent, port: u16) -> DnsService {
                     domains: labels.clone(),
                 };
                 let due = retry_after.is_none_or(|at| tokio::time::Instant::now() >= at);
-                if published.as_ref() != Some(&want_published) && due {
+                let changed = published.as_ref() != Some(&want_published);
+                // local-unbound loses dynamic stubs on reload.
+                let refresh = refresh_after.is_some_and(|at| tokio::time::Instant::now() >= at);
+                if (changed || refresh) && due {
+                    publication_attempted = true;
                     match publisher.apply(&want_published).await {
                         Ok(()) => {
-                            tracing::info!(
-                                zones = %labels.join(", "),
-                                interface = %want_published.interface,
-                                "the system resolver was told where to ask"
-                            );
+                            if changed {
+                                tracing::info!(
+                                    zones = %labels.join(", "),
+                                    interface = %want_published.interface,
+                                    "the system resolver was told where to ask"
+                                );
+                            }
                             published = Some(want_published);
                             reported = None;
                             retry_after = None;
+                            refresh_after = cfg!(target_os = "freebsd").then(|| {
+                                tokio::time::Instant::now() + std::time::Duration::from_secs(30)
+                            });
                             update(&state, |state| {
                                 state.publish_error = None;
                                 state.publish_remedy = None;
@@ -1393,6 +1426,7 @@ fn spawn_dns(agent: Agent, port: u16) -> DnsService {
                             let text = err.to_string();
                             if reported.as_deref() != Some(text.as_str()) {
                                 tracing::warn!("cannot configure the system resolver: {text}");
+                                #[cfg(target_os = "linux")]
                                 if err.needs_a_human() && !recipe_shown {
                                     recipe_shown = true;
                                     tracing::warn!(
@@ -2598,8 +2632,10 @@ fn forwarding_off_note() -> String {
 fn forwarding_off_note() -> String {
     #[cfg(target_os = "windows")]
     let instruction = "run `Get-NetIPInterface | Set-NetIPInterface -Forwarding Enabled` in an administrator PowerShell";
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "freebsd")))]
     let instruction = "run `sudo sysctl -w net.ipv4.ip_forward=1` and set `net.ipv4.ip_forward = 1` in /etc/sysctl.d/99-tsunagi.conf to keep it across reboots";
+    #[cfg(target_os = "freebsd")]
+    let instruction = "run `sysctl net.inet.ip.forwarding=1` as root and set `gateway_enable=YES` in rc.conf to keep it across reboots";
     format!("kernel forwarding is OFF, so nothing passes yet: {instruction}")
 }
 
@@ -4721,6 +4757,7 @@ mod report {
 }
 
 /// The user this process is running as, for an instruction it can paste.
+#[cfg(target_os = "linux")]
 fn current_user() -> String {
     std::env::var("USER")
         .or_else(|_| std::env::var("LOGNAME"))
@@ -5197,11 +5234,27 @@ fn system_tun_factory(
     ))
 }
 
+#[cfg(target_os = "freebsd")]
+fn system_tun_factory(
+    _state_dir: &std::path::Path,
+) -> Result<Arc<dyn TunFactory>, Box<dyn std::error::Error>> {
+    use tsunagi::overlay::{FreeBsdHostRules, FreeBsdProvisioner, ManagedTunFactory};
+    Ok(Arc::new(
+        ManagedTunFactory::new(Arc::new(FreeBsdProvisioner::default()))
+            .with_host_rules(Arc::new(FreeBsdHostRules::default())),
+    ))
+}
+
 /// There is no provisioner for this platform yet.
 ///
 /// Refused here rather than at the first packet, and with the one thing that
 /// does work on every platform named.
-#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "freebsd"
+)))]
 fn system_tun_factory(
     _state_dir: &std::path::Path,
 ) -> Result<Arc<dyn TunFactory>, Box<dyn std::error::Error>> {

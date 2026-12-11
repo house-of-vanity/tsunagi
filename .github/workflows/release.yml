@@ -345,9 +345,60 @@ jobs:
           path: ${{ steps.sign.outputs.apk }}
           if-no-files-found: error
 
+  freebsd:
+    name: tsunagi-freebsd-${{ matrix.asset_arch }}
+    if: ${{ github.server_url == 'https://github.com' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, asset_arch: amd64 }
+          - { arch: aarch64, asset_arch: arm64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1
+        with:
+          release: "15.1"
+          arch: ${{ matrix.arch }}
+          envs: GITHUB_REF_NAME
+          prepare: pkg install -y rust cmake pkgconf ca_root_nss
+          run: |
+            set -eu
+            export CARGO_TARGET_DIR=/tmp/tsunagi-target
+            export CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
+            cargo test --locked -p tsunagi -p tsunagi-core -p tsunagi-runtime -p tsunagi-wg-quic --all-targets
+            kldload -n if_tuntap
+            kldload -n pf
+            cargo test --locked -p tsunagi-core --features tun-device --lib \
+              clone_reconciles_ipv4_and_ipv6_and_closes_before_destroy -- --ignored
+            cat > /tmp/tsunagi-test-pf.conf <<'EOF'
+            nat-anchor "tsunagi-exit/*"
+            anchor "tsunagi-broadcast/*"
+            anchor "tsunagi-exit/*"
+            EOF
+            pfctl -e -f /tmp/tsunagi-test-pf.conf
+            cargo test --locked -p tsunagi-core --features tun-device --lib \
+              pf_installs_and_clears_generated_rules -- --ignored
+            cargo build --locked --release -p tsunagi --bin tsng
+            "$CARGO_TARGET_DIR/release/tsng" --version
+            stage="tsunagi-freebsd-${{ matrix.asset_arch }}"
+            tag="$GITHUB_REF_NAME"
+            mkdir -p "dist/pkg/$stage"
+            install -m 755 "$CARGO_TARGET_DIR/release/tsng" dist/freebsd/tsunagi "dist/pkg/$stage/"
+            install -m 644 dist/freebsd/README.md "dist/pkg/$stage/"
+            tar -C dist/pkg -czf "$stage-${tag#v}.tar.gz" "$stage"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tsunagi-freebsd-${{ matrix.asset_arch }}
+          path: tsunagi-freebsd-${{ matrix.asset_arch }}-*.tar.gz
+          if-no-files-found: error
+
   publish:
     name: Publish release
-    needs: [build, windows-installer, android]
+    needs: [build, windows-installer, android, freebsd]
     if: ${{ github.server_url == 'https://github.com' }}
     runs-on: ubuntu-latest
     permissions:

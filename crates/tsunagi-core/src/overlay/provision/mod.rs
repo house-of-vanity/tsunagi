@@ -454,3 +454,8 @@ mod tests {
         assert_eq!(plan.addresses, vec![v4(69), v6(1)]);
     }
 }
+
+#[cfg(all(feature = "tun-device", target_os = "freebsd"))]
+mod freebsd;
+#[cfg(all(feature = "tun-device", target_os = "freebsd"))]
+pub use freebsd::FreeBsdProvisioner;

@@ -1,0 +1,26 @@
+#!/bin/sh
+
+# PROVIDE: tsunagi
+# REQUIRE: NETWORKING
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name=tsunagi
+rcvar=tsunagi_enable
+load_rc_config "$name"
+
+: "${tsunagi_enable:=NO}"
+: "${tsunagi_program:=/usr/local/bin/tsng}"
+
+command=/usr/sbin/daemon
+pidfile=/var/run/tsunagi/daemon.pid
+start_precmd=tsunagi_prestart
+command_args="-P $pidfile -S -T tsunagi -- $tsunagi_program up"
+
+tsunagi_prestart()
+{
+    install -d -o root -g wheel -m 0700 /var/run/tsunagi
+}
+
+run_rc_command "$1"

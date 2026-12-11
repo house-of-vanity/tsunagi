@@ -33,6 +33,11 @@ mod macos;
 #[cfg(all(feature = "dns-publish", target_os = "macos"))]
 pub use macos::ResolverDirPublisher;
 
+#[cfg(all(feature = "dns-publish", target_os = "freebsd"))]
+mod freebsd;
+#[cfg(all(feature = "dns-publish", target_os = "freebsd"))]
+pub use freebsd::LocalUnboundPublisher;
+
 mod unsupported;
 pub use unsupported::UnsupportedPublisher;
 

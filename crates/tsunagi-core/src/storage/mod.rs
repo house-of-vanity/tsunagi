@@ -618,3 +618,45 @@ fn remove_entry(path: &Path) -> Result<()> {
         source,
     })
 }
+
+#[cfg(all(test, target_os = "freebsd"))]
+mod freebsd_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[tokio::test]
+    async fn system_paths_and_storage_survive_cache_recreation() {
+        let defaults = StoragePaths::user_default().unwrap();
+        assert_eq!(
+            defaults.state_db(),
+            std::path::Path::new("/var/db/tsunagi/state.sqlite")
+        );
+        assert_eq!(
+            defaults.cache_db(),
+            std::path::Path::new("/var/cache/tsunagi/cache.sqlite")
+        );
+        assert_eq!(
+            crate::ipc::default_control_socket_path(),
+            std::path::Path::new("/var/run/tsunagi/agent.sock")
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        let paths = StoragePaths::under(root.path());
+        let storage = Storage::open(&paths).unwrap();
+        storage.set_hostname("freebsd-test".into()).await.unwrap();
+        drop(storage);
+
+        std::fs::write(paths.cache_db(), b"invalid sqlite").unwrap();
+        let storage = Storage::open(&paths).unwrap();
+        assert_eq!(
+            storage.hostname().await.unwrap().as_deref(),
+            Some("freebsd-test")
+        );
+        assert!(storage.cache_healthy());
+        drop(storage);
+
+        std::fs::write(paths.state_db(), b"invalid sqlite").unwrap();
+        assert!(Storage::open(&paths).is_err());
+    }
+}

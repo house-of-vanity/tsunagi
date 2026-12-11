@@ -1868,6 +1868,18 @@ impl Runtime {
     }
 
     async fn select_exit(&mut self, via: Option<EndpointId>) -> Result<()> {
+        #[cfg(target_os = "freebsd")]
+        if via.is_some()
+            && self
+                .params
+                .interface
+                .as_ref()
+                .is_some_and(|interface| interface.on_host())
+        {
+            return Err(Error::Rejected {
+                reason: "FreeBSD exit client routing is unavailable in this build".into(),
+            });
+        }
         if via.is_some_and(|peer| !self.exit_node_online(peer)) {
             return Err(Error::Rejected {
                 reason: "that member is not connected or does not offer to be an exit node".into(),

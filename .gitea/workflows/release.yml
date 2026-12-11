@@ -279,9 +279,39 @@ jobs:
           path: tsunagi-setup-*.exe
           if-no-files-found: error
 
+  freebsd:
+    name: tsunagi-freebsd-${{ matrix.arch }}
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, target: x86_64-unknown-freebsd }
+          - { arch: arm64, target: aarch64-unknown-freebsd }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cross-build and package the FreeBSD CLI
+        env:
+          ARCH: ${{ matrix.arch }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -eu
+          sh dist/freebsd/cross-build-macos.sh "$ARCH"
+          stage="tsunagi-freebsd-$ARCH"
+          mkdir -p "dist/pkg/$stage"
+          install -m 755 "target/$TARGET/release/tsng" dist/freebsd/tsunagi "dist/pkg/$stage/"
+          install -m 644 dist/freebsd/README.md "dist/pkg/$stage/"
+          tar -C dist/pkg -czf "$stage-${GITHUB_REF_NAME#v}.tar.gz" "$stage"
+      - uses: actions/upload-artifact@v3
+        with:
+          name: tsunagi-freebsd-${{ matrix.arch }}
+          path: tsunagi-freebsd-${{ matrix.arch }}-*.tar.gz
+          if-no-files-found: error
+
   publish:
     name: Publish release
-    needs: [build, windows-installer]
+    needs: [build, windows-installer, freebsd]
     runs-on: ubuntu-latest
     steps:
       - name: Download every build artifact

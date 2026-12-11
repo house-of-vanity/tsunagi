@@ -199,6 +199,7 @@ enum Command {
     Prepare(NetworkId),
     Sync(NetworkId),
     Teardown(NetworkId),
+    Forget(NetworkId, oneshot::Sender<()>),
     Stop(oneshot::Sender<()>),
 }
 
@@ -569,6 +570,27 @@ impl Worker {
         self.lock_shared().networks.remove(&network);
     }
 
+    async fn forget(self: &Arc<Self>, network: NetworkId) {
+        self.teardown(network).await;
+        let worker = Arc::clone(self);
+        // Remove old copies as well, otherwise the next startup's import
+        // would resurrect a key that the user explicitly forgot.
+        let result = tokio::task::spawn_blocking(move || {
+            for path in &worker.config.legacy_key_stores {
+                if path.exists() {
+                    WgKeyStore::open(path)?.forget(network)?;
+                }
+            }
+            worker.store.forget(network)
+        })
+        .await;
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::warn!(%err, "cannot remove forgotten network data keys"),
+            Err(err) => tracing::warn!(%err, "data key cleanup task failed"),
+        }
+    }
+
     fn known_networks(&self) -> Vec<NetworkId> {
         self.lock_shared().networks.keys().copied().collect()
     }
@@ -603,6 +625,12 @@ async fn run(worker: Arc<Worker>, mut commands: mpsc::Receiver<Command>) {
                     Command::Teardown(network) => {
                         pending.remove(&network);
                         worker.teardown(network).await;
+                        continue;
+                    }
+                    Command::Forget(network, reply) => {
+                        pending.remove(&network);
+                        worker.forget(network).await;
+                        let _ = reply.send(());
                         continue;
                     }
                     Command::Stop(reply) => {
@@ -792,23 +820,17 @@ impl IpPlugin for WireguardPlugin {
     }
 
     fn on_network_forgotten(&self, network: NetworkId) -> BoxFuture<'_, ()> {
-        let worker = Arc::clone(&self.worker);
         Box::pin(async move {
-            // Remove old copies as well, otherwise the next startup's import
-            // would resurrect a key that the user explicitly forgot.
-            let result = tokio::task::spawn_blocking(move || {
-                for path in &worker.config.legacy_key_stores {
-                    if path.exists() {
-                        WgKeyStore::open(path)?.forget(network)?;
-                    }
-                }
-                worker.store.forget(network)
-            })
-            .await;
-            match result {
-                Ok(Ok(())) => {}
-                Ok(Err(err)) => tracing::warn!(%err, "cannot remove forgotten network data keys"),
-                Err(err) => tracing::warn!(%err, "data key cleanup task failed"),
+            let (reply, completed) = oneshot::channel();
+            // The worker must finish earlier prepares before removing the key.
+            if self
+                .commands
+                .send(Command::Forget(network, reply))
+                .await
+                .is_err()
+                || completed.await.is_err()
+            {
+                self.worker.forget(network).await;
             }
         })
     }
@@ -845,6 +867,23 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use tsunagi::dataplane::relay::RelayHub;
+
+    #[tokio::test]
+    async fn forget_removes_the_live_key_before_returning() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = WireguardPlugin::open(WireguardConfig::new(dir.path()))
+            .await
+            .unwrap();
+        let network = NetworkId::from_bytes([6; 32]);
+        plugin.worker.prepare(network).await.unwrap();
+        let old_key = plugin.overview(network).unwrap().public_key;
+
+        plugin.on_network_forgotten(network).await;
+        assert!(plugin.overview(network).is_none());
+        plugin.worker.prepare(network).await.unwrap();
+        assert_ne!(plugin.overview(network).unwrap().public_key, old_key);
+        plugin.shutdown().await;
+    }
 
     #[tokio::test]
     async fn a_burst_of_notifications_keeps_the_latest_logical_link() {

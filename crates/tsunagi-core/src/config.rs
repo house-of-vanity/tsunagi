@@ -14,11 +14,8 @@ use crate::dataplane::SharedPlugin;
 use crate::discovery::{MainlineDiscovery, NetworkDiscovery};
 use crate::error::Result;
 
-/// Qualifier/organisation/application triple used for platform directories.
-///
-/// Unused on macOS, where the default paths are fixed system locations rather
-/// than per-user directories derived from this.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+/// Application name used to derive per-user directories.
+#[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
 const APP_NAME: &str = "tsunagi";
 
 /// Maximum length of the optional software release label in a peer announcement.
@@ -99,6 +96,7 @@ impl StoragePaths {
     /// locations instead — `/var/db/tsunagi` for the mandatory state and a
     /// disposable cache beside it. A caller that wants somewhere else passes
     /// explicit paths to [`StoragePaths::new`] or [`StoragePaths::under`].
+    /// FreeBSD uses `/var/db/tsunagi` for state and `/var/cache/tsunagi` for cache.
     pub fn user_default() -> Result<Self> {
         #[cfg(target_os = "macos")]
         {
@@ -107,7 +105,11 @@ impl StoragePaths {
                 cache_dir: PathBuf::from("/var/db/tsunagi/cache"),
             })
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "freebsd")]
+        {
+            Ok(Self::new("/var/db/tsunagi", "/var/cache/tsunagi"))
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
         {
             let dirs = directories::ProjectDirs::from("", "", APP_NAME).ok_or_else(|| {
                 crate::error::Error::Storage(
