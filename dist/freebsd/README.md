@@ -1,14 +1,47 @@
 # Tsunagi on FreeBSD
 
-The archive contains the terminal client and daemon for FreeBSD 15.1 or later.
-As root, install the binary and the service script with:
+## Install and update with pkg
+
+On FreeBSD 15.1 amd64 or arm64, run the following as root after the first
+package release. One configuration covers both architectures. Fetch the
+public key and verify its SHA-256 before installing it.
+
+```sh
+set -e
+key=$(mktemp)
+fetch -o "$key" https://repo.hexor.cy/repos/raw/hexor-freebsd/tsunagi.pub
+test "$(sha256 -q "$key")" = 6c681dd0bf194cfcd9f0f7f86c52981770155956d3fb7b84415e6ebae3fc110a
+install -d /usr/local/etc/pkg/keys /usr/local/etc/pkg/repos
+install -m 644 "$key" /usr/local/etc/pkg/keys/tsunagi.pub
+rm "$key"
+cat > /usr/local/etc/pkg/repos/Tsunagi.conf <<'EOF'
+Tsunagi: {
+  url: "https://repo.hexor.cy/repos/raw/hexor-freebsd/${ABI}/latest",
+  signature_type: "pubkey",
+  pubkey: "/usr/local/etc/pkg/keys/tsunagi.pub"
+}
+EOF
+pkg update -r Tsunagi
+pkg install -r Tsunagi tsunagi
+sysrc tsunagi_enable=YES
+service tsunagi start
+tsng status
+```
+
+For later releases, run `pkg upgrade tsunagi` and `service tsunagi restart`.
+Identity and network membership stay in the state directory. To opt into
+prerelease tags, replace `latest` with `testing` in the URL and run
+`pkg update -f -r Tsunagi`. Each channel appears on its first publication.
+
+The GitHub release also provides a standalone `.pkg` for `pkg add ./FILE.pkg`
+and a tarball. To install the tarball manually, unpack it and run the
+following as root from the extracted directory:
 
 ```sh
 install -m 755 tsng /usr/local/bin/tsng
 install -m 755 tsunagi /usr/local/etc/rc.d/tsunagi
 sysrc tsunagi_enable=YES
 service tsunagi start
-tsng status
 ```
 
 The service uses `/var/db/tsunagi/state.sqlite` for identity and network

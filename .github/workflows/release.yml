@@ -383,12 +383,14 @@ jobs:
             cargo test --locked -p tsunagi-core --features tun-device --lib \
               pf_installs_and_clears_generated_rules -- --ignored
             cargo build --locked --release -p tsunagi --bin tsng
-            install -m 755 "$CARGO_TARGET_DIR/release/tsng" /usr/local/bin/tsng
-            install -m 755 dist/freebsd/tsunagi /usr/local/etc/rc.d/tsunagi
+            tag="$GITHUB_REF_NAME"
+            binary="$CARGO_TARGET_DIR/release/tsng"
+            sh dist/freebsd/test-package.sh "$binary"
+            package=$(sh dist/freebsd/build-package.sh "$binary" "${tag#v}" .)
+            pkg add "$package"
             tsng --version
             sh dist/freebsd/test-service.sh
             stage="tsunagi-freebsd-${{ matrix.asset_arch }}"
-            tag="$GITHUB_REF_NAME"
             mkdir -p "dist/pkg/$stage"
             install -m 755 "$CARGO_TARGET_DIR/release/tsng" dist/freebsd/tsunagi "dist/pkg/$stage/"
             install -m 644 dist/freebsd/README.md "dist/pkg/$stage/"
@@ -396,7 +398,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: tsunagi-freebsd-${{ matrix.asset_arch }}
-          path: tsunagi-freebsd-${{ matrix.asset_arch }}-*.tar.gz
+          path: |
+            tsunagi-freebsd-${{ matrix.asset_arch }}-*.tar.gz
+            tsunagi-freebsd-*.pkg
           if-no-files-found: error
 
   publish:
@@ -425,7 +429,7 @@ jobs:
 
           # download-artifact nests each artifact under its own directory, so
           # the archives are artifacts/<asset>/<file>.
-          mapfile -t files < <(find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o -name '*.pkg.tar.zst' -o -name '*.pkg.tar.xz' -o -name 'tsunagi-setup-*.exe' \))
+          mapfile -t files < <(find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o -name '*.pkg.tar.zst' -o -name '*.pkg.tar.xz' -o -name 'tsunagi-freebsd-*.pkg' -o -name 'tsunagi-setup-*.exe' \))
           apk="artifacts/tsunagi-android/tsunagi-android-${TAG#v}-arm64-v8a.apk"
           [[ -s "$apk" ]] || { echo "::error::Missing release APK at $apk"; exit 1; }
           files+=("$apk")
@@ -639,3 +643,59 @@ jobs:
               *) echo "Upload of $name returned HTTP $status" >&2; exit 1 ;;
             esac
           done
+
+  publish-freebsd-repository:
+    name: Publish signed FreeBSD pkg repository
+    needs: publish
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: openartifact-tsunagi-freebsd-${{ contains(github.ref_name, '-') && 'testing' || 'latest' }}
+      cancel-in-progress: false
+    env:
+      OA_SERVER: https://repo.hexor.cy
+      RAW_REPO: https://repo.hexor.cy/repos/raw/hexor-freebsd
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Download the two released FreeBSD packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern 'tsunagi-freebsd-*.pkg' --dir packages
+      - name: Prepare the signing key for the ephemeral VM
+        env:
+          SIGNING_KEY: ${{ secrets.FREEBSD_PKG_SIGNING_KEY }}
+        run: |
+          umask 077
+          : "${SIGNING_KEY:?Missing FREEBSD_PKG_SIGNING_KEY}"
+          printf '%s\n' "$SIGNING_KEY" > .freebsd-pkg-key
+      - name: Sign the catalogues for both ABIs
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b
+        with:
+          release: "15.1"
+          envs: GITHUB_REF_NAME RAW_REPO
+          prepare: pkg install -y curl jq
+          run: |
+            set -eu
+            trap 'rm -f .freebsd-pkg-key' EXIT
+            sh dist/freebsd/prepare-release.sh packages catalogues .freebsd-pkg-key "$RAW_REPO" "$GITHUB_REF_NAME"
+      - name: Remove signing key from runner
+        if: always()
+        run: rm -f .freebsd-pkg-key
+      - name: Exchange GitHub OIDC token and publish to OpenArtifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          id_token=$(curl -fsS -G --data-urlencode "audience=$OA_SERVER" \
+            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er '.value')
+          OA_TOKEN=$(jq -n --arg token "$id_token" \
+            '{token:$token,policy:"github-tsunagi-freebsd-release"}' | \
+            curl -fsS --json @- "$OA_SERVER/api/v1/auth/oidc/exchange" | jq -er '.access_token')
+          echo "::add-mask::$OA_TOKEN"
+          export OA_TOKEN
+          bash dist/freebsd/upload-repo.sh catalogues "$RAW_REPO" dist/freebsd/tsunagi.pub
