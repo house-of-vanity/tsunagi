@@ -122,8 +122,12 @@ mod windows_impl {
 mod bsd_impl {
     use super::Privilege;
 
-    /// The interface open reports whether the process has sufficient privileges.
+    /// The interface open checks the kernel and jail permissions on the clone.
     pub fn probe_net_admin() -> Privilege {
+        #[cfg(target_os = "freebsd")]
+        if !nix::unistd::Uid::effective().is_root() {
+            return Privilege::Missing("FreeBSD interface configuration requires root".into());
+        }
         Privilege::Available
     }
 }

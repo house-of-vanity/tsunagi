@@ -24,6 +24,13 @@ use tsunagi::{
     },
 };
 
+#[allow(unsafe_code)]
+pub(crate) fn register_file(file: File) -> io::Result<AsyncFd<File>> {
+    // SAFETY: File owns a stable descriptor. The attachment never closes it
+    // or replaces the File while the Tokio registration exists.
+    unsafe { AsyncFd::register(file) }.map_err(Into::into)
+}
+
 type Establish = dyn Fn(&VpnPlan) -> io::Result<File> + Send + Sync;
 type BindSocket =
     dyn Fn(&tokio::net::TcpSocket, std::net::Ipv4Addr) -> io::Result<()> + Send + Sync;
@@ -95,7 +102,7 @@ impl AndroidTun {
                 "Mesh ranges overlap every device-local DNS address. Choose a narrower mesh range.".into()
             ))?;
             let file = (self.0.establish)(&next)
-                .and_then(AsyncFd::new)
+                .and_then(register_file)
                 .map(Arc::new)
                 .map_err(|err| OverlayError::Unavailable(err.to_string()))?;
             let dns = DnsPort::start(

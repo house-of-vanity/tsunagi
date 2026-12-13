@@ -11,7 +11,7 @@ async fn android_tun_dns_truncates_udp_and_returns_the_complete_answer_over_tcp(
     let (fd, os) = UnixDatagram::pair().unwrap();
     fd.set_nonblocking(true).unwrap();
     os.set_nonblocking(true).unwrap();
-    let fd = AsyncFd::new(File::from(OwnedFd::from(fd))).unwrap();
+    let fd = crate::tun::register_file(File::from(OwnedFd::from(fd))).unwrap();
     let os = tokio::net::UnixDatagram::from_std(os).unwrap();
     let resolver = Resolver::new(|_| panic!("a mesh name went upstream"));
     resolver.replace(Some(Zones::new([Zone::new(

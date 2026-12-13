@@ -16,6 +16,7 @@ use crate::{BoxFuture, dns::ZoneName};
 struct Stub {
     servers: BTreeSet<SocketAddr>,
     insecure: bool,
+    flush_pending: bool,
 }
 
 impl Stub {
@@ -121,12 +122,17 @@ impl LocalUnboundPublisher {
         live: &BTreeMap<String, String>,
         domain: &str,
     ) -> Result<(), PublishError> {
-        if let Some(stub) = owned.get(domain)
-            && live.get(domain).is_some_and(|listed| stub.matches(listed))
-        {
-            self.control(&stub.args("stub_remove", domain)).await?;
+        if let Some(stub) = owned.get(domain) {
+            if let Some(listed) = live.get(domain) {
+                if !stub.matches(listed) {
+                    owned.remove(domain);
+                    return Ok(());
+                }
+                self.control(&stub.args("stub_remove", domain)).await?;
+            }
+            self.query(&["flush_zone", domain]).await?;
+            owned.remove(domain);
         }
-        owned.remove(domain);
         Ok(())
     }
 }
@@ -200,20 +206,27 @@ impl DnsPublisher for LocalUnboundPublisher {
                     ))));
                     continue;
                 }
-                if ours.is_some_and(|stub| stub.servers == servers) {
-                    continue;
-                }
-                let own_insecure = ours.is_some_and(|stub| stub.insecure);
-                let stub = Stub {
-                    servers: servers.clone(),
-                    insecure: own_insecure || !insecure.contains(&domain),
-                };
-                match self.control(&stub.args("stub_add", &domain)).await {
-                    Ok(_) => {
-                        owned.insert(domain, stub);
-                    }
-                    Err(error) => {
+                if ours.is_none_or(|stub| stub.servers != servers) {
+                    let stub = Stub {
+                        servers: servers.clone(),
+                        insecure: ours.is_some_and(|stub| stub.insecure)
+                            || !insecure.contains(&domain),
+                        flush_pending: true,
+                    };
+                    if let Err(error) = self.control(&stub.args("stub_add", &domain)).await {
                         result = result.and(Err(error));
+                        continue;
+                    }
+                    owned.insert(domain.clone(), stub);
+                }
+                // Unbound keeps cached answers across runtime stub changes.
+                // Clear this suffix once, retrying on the next reconciliation.
+                if let Some(stub) = owned.get_mut(&domain)
+                    && stub.flush_pending
+                {
+                    match self.query(&["flush_zone", &domain]).await {
+                        Ok(_) => stub.flush_pending = false,
+                        Err(error) => result = result.and(Err(error)),
                     }
                 }
             }
@@ -267,6 +280,7 @@ mod tests {
                 .map(|addr| addr.parse().unwrap())
                 .into(),
             insecure: true,
+            flush_pending: false,
         };
         assert_eq!(
             stub.args("stub_add", "lab."),
@@ -289,6 +303,7 @@ mod tests {
                 .map(|addr| addr.parse().unwrap())
                 .into(),
             insecure: true,
+            flush_pending: false,
         };
         assert!(stub.matches(&live["lab."]));
         assert!(!stub.matches(&live["example."]));
@@ -409,6 +424,14 @@ mod tests {
                 .await
                 .unwrap()
                 .contains("outside.example.")
+        );
+        assert!(
+            !publisher
+                .query(&["dump_cache"])
+                .await
+                .unwrap()
+                .contains("node.mesh.internal."),
+            "withdrawing the stub must also withdraw cached mesh answers"
         );
         resolver.kill().await.unwrap();
     }

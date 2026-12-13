@@ -1,7 +1,7 @@
 #!/bin/sh
 
 # PROVIDE: tsunagi
-# REQUIRE: NETWORKING
+# REQUIRE: NETWORKING pf syslogd
 # KEYWORD: shutdown
 
 . /etc/rc.subr
@@ -11,12 +11,12 @@ rcvar=tsunagi_enable
 load_rc_config "$name"
 
 : "${tsunagi_enable:=NO}"
-: "${tsunagi_program:=/usr/local/bin/tsng}"
 
 command=/usr/sbin/daemon
 pidfile=/var/run/tsunagi/daemon.pid
 start_precmd=tsunagi_prestart
-command_args="-P $pidfile -S -T tsunagi -- $tsunagi_program up"
+flags="-f -P $pidfile -S -T tsunagi"
+command_args="-- /usr/local/bin/tsng up ${tsunagi_flags:-}"
 
 tsunagi_prestart()
 {

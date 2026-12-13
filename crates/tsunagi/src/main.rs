@@ -4241,6 +4241,8 @@ fn host_section(observed: &Observed) -> report::Section {
             Privilege::Available => {
                 let held = if cfg!(target_os = "windows") {
                     "assumes an elevated process; creation reports if not"
+                } else if cfg!(target_os = "freebsd") {
+                    "running as root"
                 } else {
                     "CAP_NET_ADMIN held"
                 };
@@ -4255,11 +4257,18 @@ fn host_section(observed: &Observed) -> report::Section {
                 // The note is the command and nothing else: a paragraph of
                 // explanation belongs in the runtime error, not in a column
                 // the eye is meant to scan.
-                host.push(
-                    Row::new(Health::Degraded, "privileges", "CAP_NET_ADMIN not held").with_note(
+                let (detail, note) = if cfg!(target_os = "freebsd") {
+                    (
+                        "root privileges required",
+                        "start the tsunagi service as root".into(),
+                    )
+                } else {
+                    (
+                        "CAP_NET_ADMIN not held",
                         format!("sudo setcap cap_net_admin,cap_net_bind_service+p {program}"),
-                    ),
-                );
+                    )
+                };
+                host.push(Row::new(Health::Degraded, "privileges", detail).with_note(note));
                 host.push(Row::new(
                     Health::Degraded,
                     "interface",

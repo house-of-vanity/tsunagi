@@ -22,6 +22,8 @@ default = []
 # enabling this only pulls what the target it is built for actually uses.
 tun-device = [
     "dep:tun",
+    "dep:tokio-tun",
+    "dep:nix",
     "dep:rtnetlink",
     "dep:caps",
     "dep:futures-util",
@@ -77,7 +79,6 @@ netwatch = "0.19.3"
 netdev = "0.46"
 mainline = "8.0"
 futures-lite = "2.6"
-tun = { version = "0.8", features = ["async"], optional = true }
 # Only for the `testing` harness, which a protocol crate's tests use too.
 tempfile = { version = "3.24", optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
@@ -107,7 +108,12 @@ socket2 = { version = "0.6", features = ["all"] }
 [target.'cfg(not(any(target_os = "macos", target_os = "freebsd")))'.dependencies]
 directories = "6.0"
 
+[target.'cfg(not(target_os = "freebsd"))'.dependencies]
+tun = { version = "0.8", features = ["async"], optional = true }
+
 [target.'cfg(target_os = "freebsd")'.dependencies]
+nix = { version = "0.31", features = ["user"], optional = true }
+tokio-tun = { version = "1.0", optional = true }
 tokio = { workspace = true, features = ["process", "io-util"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

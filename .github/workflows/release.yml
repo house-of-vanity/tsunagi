@@ -383,7 +383,10 @@ jobs:
             cargo test --locked -p tsunagi-core --features tun-device --lib \
               pf_installs_and_clears_generated_rules -- --ignored
             cargo build --locked --release -p tsunagi --bin tsng
-            "$CARGO_TARGET_DIR/release/tsng" --version
+            install -m 755 "$CARGO_TARGET_DIR/release/tsng" /usr/local/bin/tsng
+            install -m 755 dist/freebsd/tsunagi /usr/local/etc/rc.d/tsunagi
+            tsng --version
+            sh dist/freebsd/test-service.sh
             stage="tsunagi-freebsd-${{ matrix.asset_arch }}"
             tag="$GITHUB_REF_NAME"
             mkdir -p "dist/pkg/$stage"

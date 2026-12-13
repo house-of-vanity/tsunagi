@@ -353,10 +353,10 @@ impl TunFactory for MemoryTunFactory {
     }
 }
 
-#[cfg(feature = "tun-device")]
+#[cfg(all(feature = "tun-device", not(target_os = "freebsd")))]
 pub(crate) use system::open_tun;
 
-#[cfg(feature = "tun-device")]
+#[cfg(all(feature = "tun-device", not(target_os = "freebsd")))]
 mod system {
     use std::sync::Arc;
 

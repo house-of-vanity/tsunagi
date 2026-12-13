@@ -382,6 +382,6 @@ mod tests {
 }
 
 #[cfg(all(feature = "tun-device", target_os = "freebsd"))]
-mod freebsd;
+pub(crate) mod freebsd;
 #[cfg(all(feature = "tun-device", target_os = "freebsd"))]
 pub use freebsd::FreeBsdHostRules;

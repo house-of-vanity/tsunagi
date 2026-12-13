@@ -9,10 +9,10 @@ use bytes::Bytes;
 
 use netdev::ipnet::IpNet;
 use tokio::process::Command;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 
 use super::super::config::Cidr;
-use super::super::tun::{TunDevice, TunRequest, open_tun};
+use super::super::tun::TunDevice;
 use super::{Changes, InterfacePlan, InterfaceProvisioner, Provisioned};
 use crate::{BoxFuture, overlay::OverlayError};
 
@@ -22,7 +22,8 @@ struct OwnedTun {
     mtu: Option<u32>,
     up: bool,
     addresses: BTreeSet<Cidr>,
-    routes: BTreeMap<IpNet, Cidr>,
+    fib: u32,
+    routes: BTreeMap<(u32, IpNet), Cidr>,
 }
 
 // The overlay still holds a device reference when factory.destroy runs.
@@ -31,7 +32,7 @@ struct OwnedTun {
 struct FreeBsdTun {
     name: String,
     mtu: u32,
-    device: Mutex<Option<Arc<dyn TunDevice>>>,
+    device: watch::Sender<Option<Arc<tokio_tun::Tun>>>,
 }
 
 impl TunDevice for FreeBsdTun {
@@ -45,20 +46,35 @@ impl TunDevice for FreeBsdTun {
 
     fn recv(&self) -> BoxFuture<'_, Option<Bytes>> {
         Box::pin(async move {
-            let device = self.device.lock().await.clone()?;
-            device.recv().await
+            let mut live = self.device.subscribe();
+            let device = live.borrow_and_update().clone()?;
+            let mut buffer = vec![0; self.mtu as usize + 64];
+            let count = tokio::select! {
+                _ = live.changed() => return None,
+                result = device.recv(&mut buffer) => match result {
+                    Ok(packet) => packet.len(),
+                    Err(error) => {
+                        tracing::debug!(%error, "FreeBSD TUN read failed");
+                        return None;
+                    }
+                },
+            };
+            buffer.truncate(count);
+            Some(buffer.into())
         })
     }
 
     fn send<'a>(&'a self, packet: Bytes) -> BoxFuture<'a, Result<(), OverlayError>> {
         Box::pin(async move {
-            let device = self
-                .device
-                .lock()
-                .await
+            let mut live = self.device.subscribe();
+            let device = live
+                .borrow_and_update()
                 .clone()
                 .ok_or_else(|| OverlayError::Unavailable("TUN device is closed".into()))?;
-            device.send(packet).await
+            tokio::select! {
+                _ = live.changed() => Err(OverlayError::Unavailable("TUN device is closed".into())),
+                result = device.send(packet.as_ref()) => result.map_err(|error| OverlayError::Other(format!("FreeBSD TUN write: {error}"))),
+            }
         })
     }
 }
@@ -109,7 +125,9 @@ async fn configure(
         if cidr.prefix_len < family(cidr).2 {
             let subnet = IpNet::new(cidr.addr, cidr.prefix_len)
                 .map_err(|err| OverlayError::Unavailable(err.to_string()))?;
-            routes.entry(subnet.trunc()).or_insert(cidr);
+            for fib in [0, owned.fib] {
+                routes.entry((fib, subnet.trunc())).or_insert(cidr);
+            }
         }
     }
 
@@ -119,8 +137,8 @@ async fn configure(
         owned.mtu = Some(plan.mtu);
         changes.set_mtu = owned.mtu;
     }
-    for (subnet, source) in owned.routes.clone() {
-        if routes.get(&subnet) != Some(&source) {
+    for ((fib, subnet), source) in owned.routes.clone() {
+        if routes.get(&(fib, subnet)) != Some(&source) {
             command(
                 "/sbin/route",
                 &[
@@ -130,10 +148,12 @@ async fn configure(
                     &subnet.to_string(),
                     "-interface",
                     name,
+                    "-fib",
+                    &fib.to_string(),
                 ],
             )
             .await?;
-            owned.routes.remove(&subnet);
+            owned.routes.remove(&(fib, subnet));
         }
     }
     for cidr in owned
@@ -167,8 +187,8 @@ async fn configure(
         owned.up = true;
         changes.bring_up = true;
     }
-    for (subnet, source) in routes {
-        if owned.routes.contains_key(&subnet) {
+    for ((fib, subnet), source) in routes {
+        if owned.routes.contains_key(&(fib, subnet)) {
             continue;
         }
         command(
@@ -182,10 +202,12 @@ async fn configure(
                 name,
                 "-ifa",
                 &source.addr.to_string(),
+                "-fib",
+                &fib.to_string(),
             ],
         )
         .await?;
-        owned.routes.insert(subnet, source);
+        owned.routes.insert((fib, subnet), source);
     }
     Ok(changes)
 }
@@ -208,21 +230,35 @@ impl InterfaceProvisioner for FreeBsdProvisioner {
                 });
             }
 
+            let fib = super::super::hostrules::freebsd::process_fib()
+                .await
+                .map_err(OverlayError::Unavailable)?;
             let name = command("/sbin/ifconfig", &["tun", "create"]).await?;
             if !tun_name(&name) {
                 return Err(OverlayError::Unavailable(format!(
                     "unexpected TUN clone name: {name}"
                 )));
             }
-            let mut state = OwnedTun::default();
+            let mut state = OwnedTun {
+                fib,
+                ..OwnedTun::default()
+            };
             let result = async {
-                let device = open_tun(&TunRequest::bare(name.clone(), plan.mtu))?;
+                // Open only the clone we just created. tokio-tun enables
+                // TUNSIFHEAD and translates the kernel's address-family prefix.
+                let device =
+                    tokio_tun::Tun::builder()
+                        .name(&name)
+                        .build_one()
+                        .map_err(|error| {
+                            OverlayError::Unavailable(format!("open /dev/{name}: {error}"))
+                        })?;
                 let mut changes = configure(&name, plan, &mut state).await?;
                 changes.create_link = true;
                 let device = Arc::new(FreeBsdTun {
                     name: name.clone(),
                     mtu: plan.mtu,
-                    device: Mutex::new(Some(device)),
+                    device: watch::channel(Some(Arc::new(device))).0,
                 });
                 state.device = Some(Arc::clone(&device));
                 Ok(Provisioned {
@@ -246,7 +282,7 @@ impl InterfaceProvisioner for FreeBsdProvisioner {
             let mut owned = self.owned.lock().await;
             if let Some(state) = owned.get_mut(name) {
                 if let Some(device) = state.device.take() {
-                    device.device.lock().await.take();
+                    device.device.send_replace(None);
                 }
                 command("/sbin/ifconfig", &[name, "destroy"]).await?;
                 owned.remove(name);
@@ -301,6 +337,31 @@ mod tests {
             Ok::<_, std::io::Error>(false)
         };
         let observed = tokio::time::timeout(Duration::from_secs(2), packet).await;
+        // Reflect a real UDP datagram back into the kernel. Swapping the two
+        // IPv6 addresses and UDP ports preserves the IPv6 UDP checksum.
+        let ipv6 = async {
+            let socket = tokio::net::UdpSocket::bind("[fd75:7375:1::1]:0").await?;
+            socket
+                .send_to(b"freebsd-ipv6", "[fd75:7375:1::2]:30000")
+                .await?;
+            while let Some(packet) = device.recv().await {
+                if packet.ends_with(b"freebsd-ipv6") {
+                    assert_eq!(packet[0] >> 4, 6);
+                    assert_eq!(packet[6], 17);
+                    let mut reply = packet.to_vec();
+                    reply[8..40].rotate_left(16);
+                    reply[40..44].rotate_left(2);
+                    device.send(reply.into()).await.unwrap();
+                    let mut payload = [0; 32];
+                    let (size, sender) = socket.recv_from(&mut payload).await?;
+                    assert_eq!(sender, "[fd75:7375:1::2]:30000".parse().unwrap());
+                    assert_eq!(&payload[..size], b"freebsd-ipv6");
+                    return Ok(());
+                }
+            }
+            Err(std::io::Error::other("TUN closed during IPv6 exchange"))
+        };
+        let ipv6 = tokio::time::timeout(Duration::from_secs(4), ipv6).await;
         let removed = provisioner.remove(name).await;
         removed.unwrap();
         assert!(unchanged.unwrap().changes.is_empty());
@@ -308,6 +369,7 @@ mod tests {
         assert!(addresses.contains("198.18.51.1"));
         assert!(addresses.contains("fd75:7375:1::1"));
         assert!(observed.unwrap().unwrap());
+        ipv6.unwrap().unwrap();
         assert!(command("/sbin/ifconfig", &[name]).await.is_err());
     }
 }

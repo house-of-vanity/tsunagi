@@ -6093,9 +6093,9 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.53.1"
+version = "1.54.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "202caea871b69668250d242070849eb495be178ed697a3e98aebce5bc81a0bed"
+checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
 dependencies = [
  "bytes",
  "libc",
@@ -6139,6 +6139,16 @@ dependencies = [
  "pin-project-lite",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "tokio-tun"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b5a376ac808b88a5c2665029159c7842a29806faecc3060a1b4d9b983e0a6ce1"
+dependencies = [
+ "libc",
+ "tokio",
 ]
 
 [[package]]
@@ -6504,6 +6514,7 @@ dependencies = [
  "n0-watcher",
  "netdev 0.46.3",
  "netwatch",
+ "nix 0.31.3",
  "noq-udp",
  "postcard",
  "rand 0.10.3",
@@ -6520,6 +6531,7 @@ dependencies = [
  "tld",
  "tokio",
  "tokio-stream",
+ "tokio-tun",
  "tracing",
  "tracing-subscriber",
  "tsunagi-core",

@@ -69,6 +69,7 @@ Grab a build from the [latest release](https://github.com/house-of-vanity/tsunag
 | **macOS**             | `brew tap house-of-vanity/tap`, then `brew install --cask tsunagi-gui` for the tray, or `brew install tsunagi` for the agent. |
 | **Debian / Ubuntu**   | `sudo apt install ./tsunagi-gui_<version>_amd64.deb` (`tsunagi_…` for no tray)   |
 | **Arch**              | With the [package repository](dist/arch/README.md#automatic-package-repository) configured, install `tsunagi` for the agent, `tsunagi-gui` for the x86_64 tray and Airs using `sudo pacman -Syu <package>`. |
+| **FreeBSD 15.1 amd64** | Build or install the terminal agent and enable its rc.d service. [FreeBSD setup, PF, exit nodes and DNS](dist/freebsd/README.md). |
 | **NixOS**             | [Flake and module](#nixos) below                                                 |
 | **Any other Linux**   | Unpack the tarball, then `sudo ./install.sh && sudo systemctl enable --now tsunagi` |
 
