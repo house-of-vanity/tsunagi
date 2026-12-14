@@ -939,6 +939,7 @@ fn both_shells_can_mount_and_remove_a_third_application() {
     static PHOTOS: Manifest = Manifest {
         id: "photos",
         name: "Photos",
+        description: "A shared photo library.",
         tools: &[],
     };
     let mut extensions = Extensions::default();
@@ -956,4 +957,65 @@ fn both_shells_can_mount_and_remove_a_third_application() {
     );
     extensions.unregister("photos");
     assert!(extensions.mounted(off, &mut airs, &mut vpn).is_empty());
+}
+
+#[test]
+fn about_shows_the_private_group_and_local_subscriptions() {
+    use crate::{Extensions, about, client::Snapshot};
+    use tsunagi::identity::{DeviceGroup, GroupDevice, Plugins};
+    let ctx = Context::default();
+    ctx.set_fonts(crate::app_fonts());
+    let mut group = DeviceGroup {
+        plugins: Plugins {
+            vpn: false,
+            airs: true,
+        },
+        ..Default::default()
+    };
+    let mut snapshot = Snapshot {
+        status: Some(Ok(tsunagi::ipc::StatusReport {
+            hostname: "Atlas".into(),
+            networks: vec![NetworkReport {
+                peers: vec![PeerReport::default()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+        .into())),
+        ..Default::default()
+    };
+    let frame = |snapshot: &Snapshot| {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(340., 650.))),
+                ..Default::default()
+            },
+            |ctx| about::show(ctx, None, snapshot, &Extensions::default()),
+        )
+    };
+    snapshot.group = Some(Ok(group.clone().into()));
+    let solo = frame(&snapshot);
+    for text in [
+        "Atlas",
+        "This device only",
+        "VPN",
+        "Disabled",
+        "Airs",
+        "Enabled",
+    ] {
+        assert!(label(&solo, text).is_some(), "Missing {text}");
+    }
+    group.members.push(GroupDevice {
+        id: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+            .parse()
+            .unwrap(),
+        name: "Sora".into(),
+        online: false,
+    });
+    snapshot.group = Some(Ok(group.into()));
+    assert!(label(&frame(&snapshot), "1 of 2 devices online").is_some());
+    snapshot.status = Some(Err("Agent stopped".into()));
+    let offline = frame(&snapshot);
+    assert!(label(&offline, "Agent unavailable").is_some());
+    assert!(label(&offline, "Enabled").is_none());
 }

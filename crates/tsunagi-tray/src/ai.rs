@@ -124,14 +124,6 @@ impl AiUi {
             self.request(ctx, id, Command::List, None);
         }
     }
-    pub(crate) fn status(&self, profile: &str) -> Option<tsunagi_ui::about::AirsStatus> {
-        let nets = self.nets.lock().ok()?;
-        let state = nets.get(&format!("profile.{profile}"))?;
-        if state.error.is_some() {
-            return None;
-        }
-        state.view.as_deref().map(Into::into)
-    }
     pub(crate) fn access(&self, profile: Option<&str>) -> Result<(), String> {
         let profile = profile.ok_or("Connect to the agent to use Airs")?;
         let nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
@@ -142,7 +134,7 @@ impl AiUi {
             return Err(e.clone());
         }
         let view = state.view.as_ref().ok_or("Checking AI endpoints…")?;
-        if !tsunagi_ui::about::chat_available(view) {
+        if !tsunagi_ui::airs::chat_available(view) {
             return Err("No AI endpoints. Open Endpoints to configure one.".into());
         }
         Ok(())

@@ -112,7 +112,7 @@ impl eframe::App for App {
             ),
         );
         self.agent.ai.windows(ctx);
-        Self::show_about_window(ctx, &self.agent, state, &snapshot);
+        Self::show_about_window(ctx, &self.agent, state, &snapshot, &self.windows.extensions);
         // A secret the worker fetched for the clipboard: copy it here, on the
         // UI thread that owns the clipboard, exactly once.
         if let Some(secret) = self.agent.take_pending_copy() {
@@ -128,27 +128,23 @@ impl App {
         agent: &AgentClient,
         state: &mut UiState,
         snapshot: &crate::agent::Snapshot,
+        extensions: &tsunagi_ui::Extensions,
     ) {
         if !state.about_open {
             return;
         }
         let builder = egui::ViewportBuilder::default()
-            .with_title("About tsunagi")
+            .with_title("About Tsunagi")
             .with_app_id(crate::icon::APP_ID)
             .with_icon(crate::icon::window())
-            .with_inner_size([490.0, 350.0])
-            .with_min_inner_size([380.0, 280.0]);
+            .with_inner_size([480.0, 500.0])
+            .with_min_inner_size([320.0, 240.0]);
         let socket = agent.socket();
         let keep = ctx.show_viewport_immediate(
             egui::ViewportId::from_hash_of("about"),
             builder,
             |vctx, _class| {
-                let airs = snapshot
-                    .profiles
-                    .as_ref()
-                    .and_then(|p| p.as_ref().ok())
-                    .and_then(|p| agent.ai.status(&p.active.to_string()));
-                about::show(vctx, Some(&socket), snapshot, airs);
+                about::show(vctx, Some(&socket), snapshot, extensions);
                 !vctx.input(|i| i.viewport().close_requested())
             },
         );

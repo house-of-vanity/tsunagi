@@ -4,8 +4,17 @@ use tsunagi_ui_kit::deck::{PluginUi, Screen, Tiles};
 pub const MANIFEST: tsunagi_ui_kit::deck::Manifest = tsunagi_ui_kit::deck::Manifest {
     id: "airs",
     name: "Airs",
+    description: "Chat with models served by your devices or shared with you.",
     tools: &[],
 };
+/// Owned endpoints remain configurable offline. Shared chat needs an online text route.
+pub fn chat_available(view: &tsunagi_ai::Snapshot) -> bool {
+    !view.mine.is_empty()
+        || view
+            .rows
+            .iter()
+            .any(|r| r.online && r.models.iter().any(|m| m.kind == "llm"))
+}
 /// Live catalog and a platform adapter for the chat and management gateway.
 pub struct Panel<'a> {
     /// Current endpoint snapshot.

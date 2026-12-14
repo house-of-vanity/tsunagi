@@ -33,6 +33,8 @@ pub struct Manifest {
     pub id: &'static str,
     /// Name in the Plugins menu.
     pub name: &'static str,
+    /// One sentence describing what this plugin adds to a device.
+    pub description: &'static str,
     /// Commands, in presentation order.
     pub tools: &'static [Tool],
 }

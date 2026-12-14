@@ -106,7 +106,6 @@ pub struct Phone {
     page: Page,
     chat: Option<tsunagi_ui::chat::Chat>,
     chat_error: Option<String>,
-    airs_status: Option<tsunagi_ui::about::AirsStatus>,
     settings: crate::settings::Settings,
     monitor: Option<crate::monitor::Monitor>,
     cache_dir: Option<std::path::PathBuf>,
@@ -120,7 +119,6 @@ pub struct Phone {
     pick_exit: bool,
     before_picker: Option<Page>,
     pairing: tsunagi_ui::pairing::GroupMenu,
-    group: Option<tsunagi::identity::DeviceGroup>,
     group_pending: Option<Response>,
     group_action: Option<tsunagi::identity::GroupAction>,
     group_checked: Option<std::time::Instant>,
@@ -170,10 +168,7 @@ impl Phone {
         &mut self,
         submit: impl FnOnce(crate::settings::Action) -> crate::settings::Response,
     ) {
-        if !matches!(
-            self.page,
-            Page::Home | Page::About | Page::AiSettings | Page::Devices(_)
-        ) {
+        if !matches!(self.page, Page::Home | Page::AiSettings | Page::Devices(_)) {
             return;
         }
         self.settings.poll(submit);
@@ -198,7 +193,6 @@ impl Phone {
             .snapshot
             .as_ref()
             .map(|s| Ok(std::sync::Arc::new(s.profiles.clone())));
-        self.airs_status = self.settings.snapshot.as_ref().map(|s| (&s.ai).into());
     }
     /// Accept text returned by the camera or clipboard only on the pairing page.
     pub fn pairing_input(&mut self, text: &str) {
@@ -213,8 +207,11 @@ impl Phone {
     ) {
         if let Some(rx) = &mut self.group_pending {
             match rx.try_recv() {
-                Ok(Ok(Outcome::Group(g))) => self.group = Some(g),
-                Ok(Err(e)) => self.error = Some(e),
+                Ok(Ok(Outcome::Group(g))) => self.snapshot.group = Some(Ok(g.into())),
+                Ok(Err(e)) => {
+                    self.snapshot.group = Some(Err(e.clone()));
+                    self.error = Some(e);
+                }
                 Err(tokio::sync::oneshot::error::TryRecvError::Empty) => return,
                 _ => self.error = Some("Agent stopped".into()),
             }
@@ -467,13 +464,18 @@ impl Phone {
                 self.home();
             }
             self.deck = Default::default();
-            self.group = None;
             self.group_pending = None;
             self.group_checked = None;
             self.group_action = None;
-            self.snapshot = Snapshot::default();
+            self.snapshot = Snapshot {
+                status: match state {
+                    State::Off => Some(Err("Agent stopped".into())),
+                    State::Error(e) => Some(Err(e.clone())),
+                    _ => None,
+                },
+                ..Default::default()
+            };
             self.settings = Default::default();
-            self.airs_status = None;
             self.traffic = Traffic::default();
             None
         };
@@ -495,13 +497,18 @@ impl Phone {
                 .unwrap_or_default(),
             busy: self.pending.is_some(),
         };
-        let plugins = self.group.as_ref().map(|g| g.plugins).unwrap_or_default();
+        let roster = self
+            .snapshot
+            .group
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .cloned();
+        let group = roster.as_deref();
+        let plugins = group.map(|g| g.plugins).unwrap_or_default();
         let mut system = None;
-        if let Some(action) = tsunagi_ui::pairing::approval_banner(
-            ctx,
-            self.group.as_ref(),
-            self.group_action.is_some(),
-        ) {
+        if let Some(action) =
+            tsunagi_ui::pairing::approval_banner(ctx, group, self.group_action.is_some())
+        {
             self.group_action = Some(action);
         }
         let plugin_screen = self.deck.active().map(|(_, screen)| screen.title.clone());
@@ -563,7 +570,7 @@ impl Phone {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if let Some(action) = tsunagi_ui::pairing::plugin_menu(
                             ui,
-                            self.group.as_ref(),
+                            group,
                             self.group_pending.is_some() || self.group_action.is_some(),
                         ) {
                             self.group_action = Some(action);
@@ -585,8 +592,8 @@ impl Phone {
         {
             let view = self.settings.catalog.view.clone();
             let error = self.settings.error().map(str::to_owned);
-            let unavailable = match self.airs_status {
-                Some(status) if status.chat_available => None,
+            let unavailable = match self.settings.snapshot.as_ref() {
+                Some(s) if tsunagi_ui::airs::chat_available(&s.ai) => None,
                 Some(_) => Some("Configure an AI endpoint to open Airs"),
                 None => Some("Checking AI endpoints…"),
             };
@@ -687,10 +694,10 @@ impl Phone {
                         });
                     }
                 }
-                (Page::About, _) => about::show(ctx, None, &self.snapshot, self.airs_status),
+                (Page::About, _) => about::show(ctx, None, &self.snapshot, &self.extensions),
                 (Page::Pairing, _) => {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        if let Some(g) = &self.group {
+                        if let Some(g) = group {
                             ui.add_enabled_ui(self.group_action.is_none(), |ui| {
                                 if let Some(action) = self.pairing.contents(ui, g) {
                                     self.group_action = Some(action);
@@ -700,7 +707,7 @@ impl Phone {
                             ui.spinner();
                         }
                     });
-                    tsunagi_ui::pairing::qr_window(ctx, self.group.as_ref(), None);
+                    tsunagi_ui::pairing::qr_window(ctx, group, None);
                     system = self.pairing.pairing.take_input().map(|r| match r {
                         tsunagi_ui::pairing::Input::Paste => SystemAction::PastePair,
                         tsunagi_ui::pairing::Input::Scan => SystemAction::ScanPair,

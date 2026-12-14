@@ -1,4 +1,7 @@
 //! Icons with the same meaning and input behavior across both clients.
+mod identity;
+pub use identity::{copy_field, short};
+
 use egui::{Response, Sense, Ui, WidgetInfo, WidgetType};
 use egui_phosphor::regular as icon;
 

@@ -24,7 +24,7 @@ pub(super) fn home_height(chrome: f32, pitch: f32, screen: Option<f32>) -> f32 {
 #[derive(Default)]
 pub(crate) struct Windows {
     deck: tsunagi_ui::deck::Deck,
-    extensions: tsunagi_ui::Extensions,
+    pub(super) extensions: tsunagi_ui::Extensions,
     chat: Option<tsunagi_ui::chat::Chat>,
     monitor: Option<crate::monitor::Monitor>,
 }

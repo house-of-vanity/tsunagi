@@ -58,6 +58,21 @@ impl Extensions {
         }
         mounted
     }
+    /// Describe the installed UI and the activation state reported by this device.
+    pub fn inventory(
+        &self,
+        subscriptions: Option<tsunagi::identity::Plugins>,
+    ) -> impl Iterator<Item = (&'static deck::Manifest, Option<bool>)> + '_ {
+        INSTALLED
+            .iter()
+            .map(move |(id, manifest)| (*manifest, subscriptions.map(|s| s.enabled(*id))))
+            .chain(
+                self.extras
+                    .iter()
+                    .map(move |(manifest, _)| (*manifest, subscriptions.map(|_| true))),
+            )
+    }
+
     /// Paint toolbar commands in the same slots on desktop and Android.
     pub fn toolbar(
         &self,

@@ -1,6 +1,6 @@
 [package]
 name = "tsunagi-ui-kit"
-version = "1.0.25"
+version = "1.0.26-rc.1"
 description = "Shared egui plugin contract and widgets."
 edition.workspace = true
 rust-version.workspace = true

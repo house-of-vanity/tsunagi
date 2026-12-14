@@ -7,6 +7,7 @@ use tsunagi_ui_kit::deck::{PluginUi, Screen, Tiles};
 pub const MANIFEST: tsunagi_ui_kit::deck::Manifest = tsunagi_ui_kit::deck::Manifest {
     id: "vpn",
     name: "VPN",
+    description: "Connect devices on private IP networks and share exit nodes.",
     tools: &[
         tsunagi_ui_kit::deck::Tool {
             icon: egui_phosphor::regular::PULSE,
