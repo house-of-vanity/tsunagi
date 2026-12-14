@@ -30,7 +30,6 @@ if [ ! -d "$sdk" ]; then
 fi
 export TSUNAGI_FREEBSD_TARGET="$arch-unknown-freebsd15.1" TSUNAGI_FREEBSD_SDK="$sdk"
 export CARGO_TARGET_DIR="$cache/target" CARGO_INCREMENTAL=0
-export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 # The local host toolchain compiles build scripts and proc macros for amd64.
 # Only target C/C++ invocations and the final link receive the release sysroot.
 if ! rustup target list --installed | grep -Fx "$target" >/dev/null; then
