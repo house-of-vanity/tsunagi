@@ -24,7 +24,7 @@ android {
         targetSdk 35
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         versionCode providers.gradleProperty('tsunagiVersionCode').getOrElse('1').toInteger()
-        versionName providers.gradleProperty('tsunagiVersionName').getOrElse('1.0.26-rc.1')
+        versionName providers.gradleProperty('tsunagiVersionName').getOrElse('2.0.0')
         ndk { abiFilters abi }
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "tsunagi-vpn-ui"
-version = "1.0.26-rc.1"
+version = "2.0.0"
 description = "VPN plugin interface for Tsunagi."
 edition.workspace = true
 rust-version.workspace = true

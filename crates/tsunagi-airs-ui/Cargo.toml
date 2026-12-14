@@ -1,6 +1,6 @@
 [package]
 name = "tsunagi-airs-ui"
-version = "1.0.26-rc.1"
+version = "2.0.0"
 description = "Airs plugin interface for Tsunagi."
 edition.workspace = true
 rust-version.workspace = true
