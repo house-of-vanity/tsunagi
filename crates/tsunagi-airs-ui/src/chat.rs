@@ -50,7 +50,6 @@ struct State {
     closed_tabs: std::collections::BTreeSet<ChatRef>,
     first: bool,
     rename: Option<String>,
-    profile_actions: crate::profiles::Actions,
     delete: bool,
     error: Option<String>,
     anchor: Option<(String, egui::Align)>,
@@ -250,7 +249,8 @@ impl Chat {
             ..Default::default()
         };
     }
-    fn switch_profile(&mut self, target: &ProfileInfo) {
+    /// Switch context for hosts managing legacy profile selections.
+    pub fn switch_profile(&mut self, target: &ProfileInfo) {
         if self.s.switching || self.s.flight.is_some() || self.s.profile == Some(target.id) {
             return;
         }

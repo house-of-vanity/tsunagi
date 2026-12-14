@@ -21,7 +21,6 @@ mod icon;
 use tsunagi_ui::stats;
 mod tray;
 mod ui;
-use tsunagi_ui::vip;
 mod watch;
 
 use eframe::egui;
@@ -111,8 +110,8 @@ fn window() -> Result<(), Box<dyn std::error::Error>> {
             .with_title("tsunagi")
             .with_app_id(icon::APP_ID)
             .with_icon(icon::window())
-            .with_inner_size([350.0, 276.0])
-            .with_min_inner_size([296.0, 144.0])
+            .with_inner_size([400.0, 365.0])
+            .with_min_inner_size([310.0, 160.0])
             .with_resizable(true),
         ..Default::default()
     };

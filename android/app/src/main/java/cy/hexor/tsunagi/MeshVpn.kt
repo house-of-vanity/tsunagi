@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit
 class MeshVpn : VpnService() {
     companion object {
         const val STOP_VPN = "cy.hexor.tsunagi.STOP_VPN"
+        const val RESTART_AGENT = "cy.hexor.tsunagi.RESTART_AGENT"
         const val RESTORE_EXIT = "cy.hexor.tsunagi.RESTORE_EXIT"
         private const val DISCONNECT_EXIT = "cy.hexor.tsunagi.DISCONNECT_EXIT"
         private const val NOTIFICATION_ID = 1
@@ -104,7 +105,8 @@ class MeshVpn : VpnService() {
             }
         }
         if (started) {
-            if (Native.failed(instance)) {
+            if (intent?.action == RESTART_AGENT || Native.failed(instance)) {
+                ExitTile.reset(this)
                 Native.stop(instance)
                 instance = 0
                 upstream?.let(::useUnderlay)

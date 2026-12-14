@@ -98,27 +98,20 @@ stopping a suspended network cancels its automatic resume.
 
 Machines are called `tsunagi-<id>` until you rename them: `tsng id hostname laptop`.
 
-### Desktop profiles
+### Pairing devices and choosing plugins
 
-The selector beside the device ID shows the active profile. Select another
-name to switch its signing identity and configured networks. Choose **+**,
-enter a name and press Enter to create and switch. Each device starts with **Default**,
-including networks configured before the upgrade. The device keeps its Peer ID
-across switches. The agent remembers the selected profile and each network's
-start setting after a restart.
+On your first device, open **My devices** and create an invitation. On the new
+device, choose **Enter code**, paste the invitation or scan its QR on Android,
+and select VPN, Airs, both or neither. Press **Accept** on the first device.
+The code works once and expires in five minutes. The devices can start with
+empty VPN network lists. Each keeps its own transport key.
 
-Below the profile list, choose **My devices → Invite**. On the other
-device select **Enter code** and paste the code, or scan the QR with the
-Android camera. Both devices must be on the same Tsunagi network or known
-from an earlier pairing. **Show QR** opens a large desktop window. The
-five-minute code works once. The circular arrow beside its countdown cancels it early.
-Select **Review** on the invitation, then **Join group**.
-After acceptance, all paired devices share one list of profiles, signing keys
-and network join credentials. Matching names include the original hostname,
-with a short profile ID if hostnames also match. Create a profile from any device. To delete one everywhere,
-click the trash icon beside its name and confirm. A device using the deleted
-profile switches to a remaining one. Offline devices catch up on reconnect.
-Keep at least one profile. Each device chooses its active profile independently.
+The group keeps its workspace in sync, including after a device has been
+offline. Open **Plugins** on either device to change its local subscriptions.
+VPN contributes a tile for each network. Airs shows available models and opens
+the chat or endpoint settings. Older named profiles remain accessible through
+`tsng profile`.
+
 To remove a device, select its unlink icon.
 It keeps the credentials it already received. Choose **Revoke access…**, select
 the networks that need fresh credentials and confirm with **Revoke**. Group members synchronize

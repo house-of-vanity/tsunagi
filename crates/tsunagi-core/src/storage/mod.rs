@@ -117,7 +117,7 @@ pub struct Storage {
 
 #[derive(Debug)]
 struct Inner {
-    state: Mutex<StateStore>,
+    state: Mutex<Option<StateStore>>,
     cache: Mutex<Option<CacheStore>>,
     cache_outcome: CacheOutcome,
     paths: StoragePaths,
@@ -156,7 +156,7 @@ impl Storage {
 
         Ok(Self {
             inner: Arc::new(Inner {
-                state: Mutex::new(state),
+                state: Mutex::new(Some(state)),
                 cache: Mutex::new(Some(cache)),
                 cache_outcome,
                 paths: paths.clone(),
@@ -175,7 +175,7 @@ impl Storage {
         &self.inner.paths
     }
 
-    fn lock_state(&self) -> MutexGuard<'_, StateStore> {
+    fn lock_state(&self) -> MutexGuard<'_, Option<StateStore>> {
         match self.inner.state.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -201,7 +201,7 @@ impl Storage {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            f(&guard)
+            f(guard.as_ref().ok_or(Error::Stopped)?)
         })
         .await
         .map_err(|err| Error::Storage(format!("state task failed: {err}")))?
@@ -455,6 +455,14 @@ impl Storage {
     }
 
     /// Reads cached address hints. Returns an empty list if the cache is gone.
+    pub(crate) async fn group_contact(&self, peer: iroh::EndpointId) -> Option<Vec<u8>> {
+        self.with_cache(None, move |c| c.group_contact(peer)).await
+    }
+    pub(crate) async fn cache_group_contact(&self, peer: iroh::EndpointId, data: Vec<u8>) {
+        self.with_cache((), move |c| c.cache_group_contact(peer, &data))
+            .await
+    }
+    /// Reads cached address hints for this network.
     pub async fn hints_for_network(&self, network_id: NetworkId) -> Vec<AddressHint> {
         self.with_cache(Vec::new(), move |cache| cache.hints_for_network(network_id))
             .await
@@ -462,12 +470,24 @@ impl Storage {
 
     /// Synchronously reads the hostname. Used only during startup.
     pub(crate) fn hostname_blocking(&self) -> Result<Option<String>> {
-        self.lock_state().hostname()
+        self.lock_state().as_ref().ok_or(Error::Stopped)?.hostname()
     }
 
     /// Whether the cache is currently usable.
     pub fn cache_healthy(&self) -> bool {
         self.lock_cache().is_some()
+    }
+
+    /// Drain database users and close both handles before a restarted agent
+    /// opens the same state directory. Windows cannot unlink open SQLite files.
+    pub(crate) async fn close(&self) {
+        let storage = self.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            storage.lock_state().take();
+            storage.lock_cache().take();
+            storage.release_ownership_lock();
+        })
+        .await;
     }
 
     /// Releases the state directory ownership lock.

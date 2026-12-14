@@ -28,27 +28,14 @@ impl Monitor {
         });
         Self { view, task }
     }
-    pub fn show(&mut self, ctx: &egui::Context, snapshot: &crate::agent::Snapshot) -> bool {
-        let builder = egui::ViewportBuilder::default()
-            .with_title("tsunagi · Traffic monitor")
-            .with_app_id(crate::icon::APP_ID)
-            .with_icon(crate::icon::window())
-            .with_inner_size([920., 580.])
-            .with_min_inner_size([340., 320.]);
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("traffic-monitor"),
-            builder,
-            |ctx, _| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    self.view.show(
-                        ui,
-                        snapshot.status.as_ref().and_then(|r| r.as_deref().ok()),
-                        snapshot.generation,
-                    );
-                });
-                !ctx.input(|i| i.viewport().close_requested())
-            },
-        )
+    pub fn show(&mut self, ctx: &egui::Context, snapshot: &crate::agent::Snapshot) {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            self.view.show(
+                ui,
+                snapshot.status.as_ref().and_then(|r| r.as_deref().ok()),
+                snapshot.generation,
+            );
+        });
     }
 }
 impl Drop for Monitor {

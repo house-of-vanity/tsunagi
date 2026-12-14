@@ -1,0 +1,29 @@
+[package]
+name = "tsunagi-airs-ui"
+version = "1.0.25"
+description = "Airs plugin interface for Tsunagi."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+tsunagi-ai = { path = "../tsunagi-ai" }
+serde.workspace = true
+serde_json = "1"
+tokio.workspace = true
+hex.workspace = true
+rand = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+tempfile.workspace = true
+egui = "0.31"
+egui-phosphor = "0.9"
+zeroize = "1.9"
+tsunagi-core = { path = "../tsunagi-core" }
+pulldown-cmark = { version = "0.13", default-features = false }
+tsunagi-ui-kit = { path = "../tsunagi-ui-kit" }
+
+[lints]
+workspace = true

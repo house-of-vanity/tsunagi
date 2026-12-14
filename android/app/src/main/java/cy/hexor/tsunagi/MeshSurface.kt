@@ -76,11 +76,12 @@ class MeshSurface(private val activity: MainActivity) : GLSurfaceView(activity),
 
     fun startAgent() { post { activity.requestAgent() } }
     fun stopAgent() { post { activity.stopAgent() } }
+    fun restartAgent() { post { activity.restartAgent() } }
     fun scanPair() { post { activity.scanPair() } }
     fun pastePair() { post {
         val clip = activity.getSystemService(ClipboardManager::class.java).primaryClip
         val code = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
-        if (code != null && code.length <= 64) input(7, code.toString())
+        if (code != null && code.length <= Native.INVITATION_LIMIT) input(7, code.toString())
         else input(5, "Clipboard does not contain a pairing code")
     } }
     fun requestExitNotifications() { post { activity.requestExitNotifications() } }

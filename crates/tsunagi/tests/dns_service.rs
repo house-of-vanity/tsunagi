@@ -186,6 +186,14 @@ fn spawn_child(
     if let Some(port) = dns_port {
         command.args(["--dns-port", &port.to_string()]);
     }
+    for protocol in tsunagi_runtime::PROTOCOLS
+        .iter()
+        .filter(|p| p.options.iter().any(|o| o.key == "port"))
+    {
+        command
+            .arg("--protocol-option")
+            .arg(format!("{}:port=0", protocol.name));
+    }
     if let Some(flag) = dns_flag {
         command.arg(flag);
     }

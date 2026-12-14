@@ -920,3 +920,40 @@ fn protocol_groups_toggle_in_one_command_and_fit_on_a_phone() {
     assert!(label(&draw(5.5, vec![]), "Details for VLESS + XHTTP").is_some());
     assert!(edits.0.borrow().is_empty());
 }
+
+#[test]
+fn both_shells_can_mount_and_remove_a_third_application() {
+    use crate::{Extensions, deck::*};
+    struct Demo(&'static str);
+    impl PluginUi for Demo {
+        fn id(&self) -> &'static str {
+            self.0
+        }
+        fn home(&mut self, tiles: &mut Tiles<'_>) {
+            tiles.tile("timeline", |ui| ui.label("Timeline"));
+        }
+        fn screen(&mut self, _: &egui::Context, _: &Screen) -> bool {
+            true
+        }
+    }
+    static PHOTOS: Manifest = Manifest {
+        id: "photos",
+        name: "Photos",
+        tools: &[],
+    };
+    let mut extensions = Extensions::default();
+    assert!(extensions.register(&PHOTOS, Box::new(Demo("photos"))));
+    assert!(!extensions.register(&PHOTOS, Box::new(Demo("photos"))));
+    let off = tsunagi::identity::Plugins {
+        vpn: false,
+        airs: false,
+    };
+    let mut vpn = Demo("vpn");
+    let mut airs = Demo("airs");
+    assert_eq!(
+        extensions.mounted(off, &mut airs, &mut vpn)[0].id(),
+        "photos"
+    );
+    extensions.unregister("photos");
+    assert!(extensions.mounted(off, &mut airs, &mut vpn).is_empty());
+}

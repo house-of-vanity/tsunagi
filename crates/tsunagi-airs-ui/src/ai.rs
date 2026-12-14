@@ -88,3 +88,28 @@ pub fn indicators(ui: &mut egui::Ui, status: Option<CliStatus>) {
 
 mod catalog;
 pub use catalog::show;
+/// Compact live catalog for the home tile. The same model can be served by several devices.
+pub fn model_summary(ui: &mut egui::Ui, view: &tsunagi_ai::Snapshot) {
+    let mut routes = std::collections::BTreeMap::new();
+    for row in view.mine.iter().chain(&view.rows).filter(|r| r.online) {
+        for model in row.models.iter().filter(|m| m.kind == "llm") {
+            routes.entry((&model.id, &row.peer, &row.id)).or_insert(row);
+        }
+    }
+    if routes.is_empty() {
+        ui.weak("No available models");
+    } else {
+        for ((model, _, _), row) in routes.iter().take(3) {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&row.peer_name).small().weak()).truncate(),
+                );
+                ui.add(egui::Label::new(model.as_str()).truncate())
+                    .on_hover_text(format!("{} · {}", row.name, model));
+            });
+        }
+        if routes.len() > 3 {
+            ui.weak(format!("+{} more in Endpoints", routes.len() - 3));
+        }
+    }
+}

@@ -8,7 +8,6 @@
 //! in-progress hostname edit) lives in [`UiState`].
 
 pub(crate) use tsunagi_ui::home::UiState;
-use tsunagi_ui::home::{draw_join, draw_network};
 
 use eframe::egui;
 use egui_phosphor::regular as icon;
@@ -17,11 +16,18 @@ use crate::agent::{AgentClient, Snapshot};
 use crate::devices;
 use crate::stats::Traffic;
 
-pub(super) fn home_height(rows: usize, chrome: f32, pitch: f32, screen: Option<f32>) -> f32 {
+pub(super) fn home_height(chrome: f32, pitch: f32, screen: Option<f32>) -> f32 {
     let limit = screen.map_or(650., |h| h - 80.).max(144.);
-    (chrome + rows.clamp(1, 12) as f32 * pitch).clamp(144., limit)
+    (chrome + 4. * pitch).clamp(144., limit)
 }
 
+#[derive(Default)]
+pub(crate) struct Windows {
+    deck: tsunagi_ui::deck::Deck,
+    extensions: tsunagi_ui::Extensions,
+    chat: Option<tsunagi_ui::chat::Chat>,
+    monitor: Option<crate::monitor::Monitor>,
+}
 /// Draws the main window.
 pub(crate) fn draw(
     ctx: &egui::Context,
@@ -29,13 +35,29 @@ pub(crate) fn draw(
     state: &mut UiState,
     snapshot: &Snapshot,
     traffic: &Traffic,
+    windows: &mut Windows,
+    runtime: &tokio::runtime::Handle,
 ) {
+    let Windows {
+        deck,
+        extensions,
+        chat,
+        monitor,
+    } = windows;
     let profile = snapshot
         .profiles
         .as_ref()
         .and_then(|r| r.as_ref().ok())
         .map(|p| p.active.to_string());
+    let group = snapshot.group.as_ref().and_then(|r| r.as_ref().ok());
+    let plugins = group.map(|g| g.plugins).unwrap_or_default();
     let access = agent.ai.access(profile.as_deref());
+    if let Some(action) =
+        tsunagi_ui::pairing::approval_banner(ctx, group.map(AsRef::as_ref), snapshot.busy)
+    {
+        agent.change_group(action);
+    }
+
     egui::TopBottomPanel::top("top").show(ctx, |ui| {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -49,58 +71,25 @@ pub(crate) fn draw(
                 if tsunagi_ui::widgets::icon_button(ui, icon::INFO, "About Tsunagi").clicked() {
                     state.about_open = true;
                 }
-                if matches!(&snapshot.status, Some(Ok(_)))
-                    && tsunagi_ui::widgets::icon_button(ui, icon::PULSE, "Traffic monitor")
-                        .clicked()
-                {
-                    state.monitor_open = true;
-                }
                 if snapshot.busy {
                     ui.add(egui::Spinner::new());
                 }
-                ui.separator();
-                ui.menu_button(icon::PLUS, |ui| {
-                    ui.set_width(238.);
-                    egui::ScrollArea::vertical()
-                        .max_height((ctx.screen_rect().height() - 38.).max(60.))
-                        .show(ui, |ui| {
-                            if draw_join(ui, agent, &mut state.join) {
-                                ui.close_menu();
-                            }
-                            ui.separator();
-                            if let Some(profile) = &profile
-                                && ui.button("Configure AI endpoints…").clicked()
-                            {
-                                agent.ai.manage(&format!("profile.{profile}"));
-                                ui.close_menu();
-                            }
-                        });
-                })
-                .response
-                .on_hover_text("Join or create a network");
+                if let Some(action) =
+                    tsunagi_ui::pairing::plugin_menu(ui, group.map(AsRef::as_ref), snapshot.busy)
+                {
+                    agent.change_group(action);
+                }
+                if matches!(&snapshot.status, Some(Ok(_))) {
+                    extensions.toolbar(ui, plugins, deck);
+                }
             });
         });
-        if tsunagi_ui::widgets::airs_launcher(ui, access.as_ref().err().map(String::as_str))
-            .clicked()
-            && let Err(error) = crate::tray::open_chat()
-        {
-            agent.notify(Err(error));
-        }
     });
 
     egui::CentralPanel::default().show(ctx, |ui| {
         let report = snapshot.status.as_ref().and_then(|r| r.as_ref().ok());
         tsunagi_ui::widgets::menu_row(ui, |ui| {
-            if let Some(p) = &profile {
-                agent.ai.profile_card(ui, &format!("profile.{p}"), &access);
-            } else {
-                ui.add_enabled(false, egui::Button::new(icon::CPU).small())
-                    .on_disabled_hover_text("Connect to a profile to manage AI endpoints");
-            }
-            if let Some(action) = crate::profiles::selector(ui, snapshot, |a| agent.change_group(a))
-            {
-                agent.change_profile(action);
-            }
+            crate::profiles::devices(ui, snapshot, |a| agent.change_group(a));
             tsunagi_ui::widgets::row_start(ui, |ui| {
                 let Some(report) = report else {
                     ui.add_enabled(false, egui::Button::new(icon::DESKTOP_TOWER).small())
@@ -160,9 +149,8 @@ pub(crate) fn draw(
                         + 10.
                         + 2. * ui.spacing().item_spacing.y;
                     let h = home_height(
-                        report.networks.len(),
-                        ui.cursor().top() + 8.,
-                        pitch,
+                        ui.cursor().top() + 36.,
+                        pitch.max(64.),
                         ctx.input(|i| i.viewport().monitor_size.map(|s| s.y)),
                     );
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
@@ -171,17 +159,50 @@ pub(crate) fn draw(
                     )));
                     ctx.data_mut(|d| d.insert_temp(fit, true));
                 }
+                let (view, error) = if plugins.airs {
+                    agent.ai.catalog(ctx, profile.as_deref())
+                } else {
+                    (None, None)
+                };
+                let mut draw = |ctx: &egui::Context, screen: &tsunagi_ui::deck::Screen| {
+                    agent
+                        .ai
+                        .plugin_screen(ctx, screen, profile.as_deref(), chat)
+                };
+                let mut airs = tsunagi_ui::airs::Panel {
+                    view: view.as_deref(),
+                    unavailable: access.as_ref().err().map(String::as_str),
+                    error: error.as_deref(),
+                    draw: &mut draw,
+                };
+                let mut vpn = tsunagi_ui::vpn::Panel {
+                    client: agent,
+                    state,
+                    report,
+                    traffic,
+                    snapshot,
+                    platform: &mut |action| {
+                        if let tsunagi_ui::vpn::PlatformAction::Monitor(ctx) = action {
+                            monitor
+                                .get_or_insert_with(|| {
+                                    crate::monitor::Monitor::new(runtime, agent.socket())
+                                })
+                                .show(ctx, snapshot);
+                        }
+                    },
+                    offer_exit: true,
+                };
+                let mut extensions = extensions.mounted(plugins, &mut airs, &mut vpn);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if report.networks.is_empty() {
-                            ui.add_space(6.0);
-                            ui.weak("No networks yet. Use + to join or create one.");
-                        }
-                        for network in &report.networks {
-                            draw_network(ui, agent, state, traffic, network, report, true);
-                        }
-                    });
+                    .show(ui, |ui| deck.home(ui, &mut extensions));
+                deck.windows(ctx, false, &mut extensions);
+                if !deck.contains("vpn", "monitor") {
+                    *monitor = None;
+                }
+                if !deck.contains("airs", "chat") {
+                    *chat = None;
+                }
             }
         }
     });

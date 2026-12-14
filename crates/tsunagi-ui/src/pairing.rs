@@ -20,6 +20,7 @@ pub enum Input {
 /// Transient state for manual entry, the clipboard and Android camera.
 #[derive(Clone, Default)]
 pub struct Form {
+    plugins: tsunagi::identity::Plugins,
     draft: zeroize::Zeroizing<String>,
     error: Option<String>,
     requested: Option<Input>,
@@ -64,7 +65,7 @@ impl Form {
                         .hint_text("Pairing code")
                         .font(egui::TextStyle::Monospace)
                         .desired_width(ui.available_width())
-                        .char_limit(64),
+                        .char_limit(PairingCode::MAX_LEN),
                 );
                 if field.changed() {
                     self.error = None;
@@ -88,13 +89,36 @@ impl Form {
             match PairingCode::parse(&self.draft) {
                 Ok(code) => {
                     self.draft.zeroize();
-                    return Some(GroupAction::UseCode(code));
+                    return Some(if code.is_invitation() {
+                        GroupAction::JoinInvitation(code, self.plugins)
+                    } else {
+                        GroupAction::UseCode(code)
+                    });
                 }
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
         None
     }
+}
+
+/// Edit one local subscription at a time; the next agent snapshot acknowledges the change.
+pub fn plugin_menu(ui: &mut Ui, group: Option<&DeviceGroup>, busy: bool) -> Option<GroupAction> {
+    let mut action = None;
+    ui.menu_button("Plugins", |ui| {
+        ui.set_min_width(170.);
+        let plugins = group.map(|g| g.plugins).unwrap_or_default();
+        ui.add_enabled_ui(group.is_some() && !busy, |ui| {
+            for &(plugin, manifest) in crate::INSTALLED {
+                let mut enabled = plugins.enabled(plugin);
+                let name = manifest.name;
+                if ui.checkbox(&mut enabled, name).changed() {
+                    action = Some(GroupAction::SetPlugin(plugin, enabled));
+                }
+            }
+        });
+    });
+    action
 }
 
 fn issued(ui: &mut Ui, code: &PairingCode) {
@@ -190,4 +214,48 @@ pub fn qr_window(
     if !open {
         ctx.data_mut(|d| d.remove::<bool>(id));
     }
+}
+
+/// Show a pending admission above the current screen until the issuer decides.
+pub fn approval_banner(
+    ctx: &Context,
+    group: Option<&DeviceGroup>,
+    busy: bool,
+) -> Option<GroupAction> {
+    let inset = egui::Id::new("notice top inset");
+    let Some(invite) = group.and_then(|g| g.invites.iter().find(|i| i.incoming)) else {
+        ctx.data_mut(|d| d.remove::<f32>(inset));
+        return None;
+    };
+    let mut action = None;
+    let key = invite.device.id.to_string();
+    let result = egui::TopBottomPanel::top("device admission").show(ctx, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(icon::DEVICES);
+            ui.add(egui::Label::new(egui::RichText::new("Pair device?").strong()).truncate());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add_enabled(!busy, egui::Button::new("Accept")).clicked() {
+                    action = Some(GroupAction::Accept(invite.device.id, invite.nonce));
+                }
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Decline"))
+                    .clicked()
+                {
+                    action = Some(GroupAction::Dismiss(invite.device.id, invite.nonce));
+                }
+            });
+        });
+        let name = if invite.device.name.is_empty() {
+            "Device"
+        } else {
+            &invite.device.name
+        };
+        ui.add(
+            egui::Label::new(egui::RichText::new(format!("{name} · {}", &key[..10])).small())
+                .truncate(),
+        )
+        .on_hover_text(key);
+    });
+    ctx.data_mut(|d| d.insert_temp(inset, result.response.rect.bottom() + 4.));
+    action
 }

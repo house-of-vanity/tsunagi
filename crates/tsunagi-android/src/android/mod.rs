@@ -402,6 +402,22 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_tileExit(
         .and_then(|e| env.new_string(e).ok())
         .map_or(std::ptr::null_mut(), JString::into_raw)
 }
+// A session becomes ready after its first successful agent status snapshot.
+#[unsafe(no_mangle)]
+extern "system" fn Java_cy_hexor_tsunagi_Native_readySession(mut env: JNIEnv, _: JObject) -> jlong {
+    let slot = current();
+    let Some(session) = slot.as_ref() else {
+        return 0;
+    };
+    match &*session.state.borrow() {
+        State::Ready(_, _) => session.id,
+        State::Error(reason) => {
+            let _ = env.throw_new("java/lang/IllegalStateException", reason);
+            0
+        }
+        State::Off | State::Starting => 0,
+    }
+}
 #[unsafe(no_mangle)]
 extern "system" fn Java_cy_hexor_tsunagi_Native_failed(
     _: JNIEnv,

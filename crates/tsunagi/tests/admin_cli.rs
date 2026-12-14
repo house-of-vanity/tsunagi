@@ -185,7 +185,7 @@ async fn console_manages_profiles_endpoints_api_and_sync_membership() {
     b.json(&["group", "join", code["code"][0].as_str().unwrap()]);
     let invitation = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            let view = b.json(&["group"]);
+            let view = a.json(&["group"]);
             if let Some(invite) = view["invites"]
                 .as_array()
                 .unwrap()
@@ -199,12 +199,18 @@ async fn console_manages_profiles_endpoints_api_and_sync_membership() {
     })
     .await
     .unwrap();
-    b.json(&[
+    a.json(&[
         "group",
         "accept",
         invitation["device"]["id"].as_str().unwrap(),
     ]);
-    assert!(!b.json(&["group"])["members"].as_array().unwrap().is_empty());
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while b.json(&["group"])["members"].as_array().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
     b.json(&["group", "leave"]);
     assert!(
         b.json(&["group"])["members"]

@@ -645,6 +645,9 @@ impl Service {
         n: Option<NetworkId>,
         cmd: Command,
     ) -> Result<Snapshot, String> {
+        if !self.agent.plugins().airs {
+            return Err("Airs is disabled on this device".into());
+        }
         let scope = Scope {
             profile: self
                 .agent

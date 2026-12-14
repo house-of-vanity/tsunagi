@@ -35,6 +35,19 @@ class AgentStartupTest {
             settings.edit().remove("auto_start").commit()
             activity = launch()
             awaitRunning(true)
+            fun awaitInstance(previous: Long): Long {
+                val deadline = SystemClock.elapsedRealtime() + 60000
+                while (true) {
+                    val current = Native.readySession()
+                    if (current != 0L && current != previous) return current
+                    check(SystemClock.elapsedRealtime() < deadline) { "Agent instance did not change" }
+                    SystemClock.sleep(25)
+                }
+            }
+            val first = awaitInstance(0L)
+            test.runOnMainSync { activity!!.restartAgent() }
+            awaitInstance(first)
+            check(settings.getBoolean("auto_start", true))
             test.runOnMainSync { activity!!.stopAgent(); activity!!.finish() }
             awaitRunning(false)
             activity = launch()

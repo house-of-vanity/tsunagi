@@ -4,15 +4,48 @@ use serde::{Deserialize, Serialize};
 
 /// Short-lived local pairing credential. Debug output never contains the code.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize, zeroize::ZeroizeOnDrop)]
-pub struct PairingCode(#[serde(deserialize_with = "crate::identity::group_bounds::name")] String);
+pub struct PairingCode(#[serde(deserialize_with = "read_code")] String);
+fn read_code<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = <&str>::deserialize(d)?;
+    if s.len() > PairingCode::MAX_LEN || s.chars().any(char::is_control) {
+        return Err(serde::de::Error::custom("Invalid invitation"));
+    }
+    Ok(s.into())
+}
 impl std::fmt::Debug for PairingCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("PairingCode(<redacted>)")
     }
 }
 impl PairingCode {
+    /// Maximum size of a clipboard invitation, including connection hints.
+    pub const MAX_LEN: usize = 1536;
+    /// True for a self-contained invitation that works without network membership.
+    pub fn is_invitation(&self) -> bool {
+        self.0.starts_with(Self::PREFIX)
+    }
+    pub(crate) const PREFIX: &'static str = "tsng1-";
+    pub(crate) fn ticket(raw: &[u8]) -> crate::Result<Self> {
+        Self::parse(&format!(
+            "{}{}",
+            Self::PREFIX,
+            data_encoding::BASE64URL_NOPAD.encode(raw)
+        ))
+    }
     /// Validate typed, pasted or scanned text and normalize its formatting.
     pub fn parse(text: &str) -> crate::Result<Self> {
+        if text.len() <= Self::MAX_LEN
+            && let Some(data) = text.trim().strip_prefix(Self::PREFIX)
+        {
+            if data.is_empty()
+                || data_encoding::BASE64URL_NOPAD
+                    .decode(data.as_bytes())
+                    .is_err()
+            {
+                return Err(super::group_book::reject("Invalid invitation"));
+            }
+            return Ok(Self(text.trim().to_owned()));
+        }
         if text.len() > 64 {
             return Err(super::group_book::reject("Invalid pairing code"));
         }
@@ -87,6 +120,12 @@ pub struct GroupInvite {
 /// Local management view, including the ephemeral code issued by this device.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceGroup {
+    /// Device-local subscriptions to plugin state.
+    #[serde(default)]
+    pub plugins: Plugins,
+    /// Stable identifier of the signed group origin.
+    #[serde(default)]
+    pub identity: String,
     /// Other devices in the same group, including those currently offline.
     pub members: Vec<GroupDevice>,
     /// Pending incoming and outgoing invitations.
@@ -122,4 +161,46 @@ pub enum GroupAction {
     CancelCode,
     /// Request a group invitation from a known device using a code.
     UseCode(PairingCode),
+    /// Issue a directly dialable invitation to this device group.
+    CreateInvitation,
+    /// Request admission and select the plugin subscriptions for this device.
+    JoinInvitation(PairingCode, Plugins),
+    /// Change one local subscription without affecting the other devices.
+    SetPlugin(Plugin, bool),
+}
+
+/// Built-in services with device-local activation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Plugin {
+    /// Overlay IP and VPN network settings.
+    Vpn,
+    /// AI endpoints and conversations.
+    Airs,
+}
+
+/// Subscriptions survive restarts and are never copied over another device's choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plugins {
+    /// Subscribe to VPN configuration.
+    pub vpn: bool,
+    /// Subscribe to Airs endpoints and conversations.
+    pub airs: bool,
+}
+impl Default for Plugins {
+    fn default() -> Self {
+        Self {
+            vpn: true,
+            airs: true,
+        }
+    }
+}
+
+impl Plugins {
+    /// Local subscription to an installed service.
+    pub fn enabled(self, plugin: Plugin) -> bool {
+        match plugin {
+            Plugin::Vpn => self.vpn,
+            Plugin::Airs => self.airs,
+        }
+    }
 }

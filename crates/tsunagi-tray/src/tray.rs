@@ -11,7 +11,7 @@ use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{TrayIcon, TrayIconBuilder};
 
 use crate::icon;
-use crate::watch::{self, Health};
+use crate::watch::{self, Health, TrayStatus};
 
 pub(crate) fn background(cmd: &mut std::process::Command) {
     #[cfg(windows)]
@@ -94,7 +94,9 @@ impl Window {
 struct Built {
     icon: TrayIcon,
     open: MenuId,
-    chat: MenuId,
+    chat: MenuItem,
+    menu: Menu,
+    chat_window: Arc<Window>,
     quit: MenuId,
 }
 
@@ -103,7 +105,6 @@ fn build() -> Result<Built, String> {
     let chat = MenuItem::new("Airs", true, None);
     let quit = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
-    menu.append(&chat).map_err(|err| err.to_string())?;
     menu.append(&open).map_err(|err| err.to_string())?;
     menu.append(&PredefinedMenuItem::separator())
         .map_err(|err| err.to_string())?;
@@ -111,14 +112,16 @@ fn build() -> Result<Built, String> {
 
     let icon = TrayIconBuilder::new()
         .with_tooltip(Health::Disconnected.label())
-        .with_menu(Box::new(menu))
+        .with_menu(Box::new(menu.clone()))
         .with_icon(icon::tray(Health::Disconnected).ok_or("cannot draw the tray icon")?)
         .build()
         .map_err(|err| err.to_string())?;
     Ok(Built {
         icon,
         open: open.id().clone(),
-        chat: chat.id().clone(),
+        chat,
+        menu,
+        chat_window: Arc::default(),
         quit: quit.id().clone(),
     })
 }
@@ -144,19 +147,31 @@ fn build_checked() -> Result<Built, String> {
 }
 
 /// Shows a state on the icon, if it is a different one than is showing.
-fn show(icon: &TrayIcon, shown: &mut Option<Health>, health: Health) {
-    if *shown == Some(health) {
+fn show(built: &Built, shown: &mut Option<TrayStatus>, status: TrayStatus, window: &Window) {
+    if *shown == Some(status) {
         return;
     }
-    *shown = Some(health);
-    let _ = icon.set_icon(icon::tray(health));
-    let _ = icon.set_tooltip(Some(health.label()));
+    if shown.as_ref().is_none_or(|old| old.health != status.health) {
+        let _ = built.icon.set_icon(icon::tray(status.health));
+        let _ = built.icon.set_tooltip(Some(status.health.label()));
+    }
+    if shown.as_ref().is_some_and(|old| old.airs) != status.airs {
+        if status.airs {
+            let _ = built.menu.insert(&built.chat, 0);
+        } else {
+            let _ = built.menu.remove(&built.chat);
+        }
+    }
+    if status.request.is_some() && shown.as_ref().and_then(|old| old.request) != status.request {
+        window.open(Some(built.chat_window.clone()));
+    }
+    *shown = Some(status);
 }
 
 /// Acts on menu choices as the platform's loop delivers them.
 fn handle_menu(built: &Built, window: Arc<Window>) {
-    let chat = Arc::new(Window::default());
-    let chat_menu = built.chat.clone();
+    let chat = built.chat_window.clone();
+    let chat_menu = built.chat.id().clone();
     // A desktop launcher may request the same owned window as the Open menu.
     if std::env::args_os().any(|arg| arg == "--open") {
         window.open(Some(chat.clone()));
@@ -175,17 +190,6 @@ fn handle_menu(built: &Built, window: Arc<Window>) {
     }));
 }
 
-pub(crate) fn open_chat() -> Result<(), String> {
-    if std::env::args_os().any(|a| a == crate::TRAY_WINDOW_ARG) {
-        use std::io::Write;
-        writeln!(std::io::stdout().lock(), "chat-open").map_err(|e| e.to_string())
-    } else {
-        static CHAT: std::sync::OnceLock<Window> = std::sync::OnceLock::new();
-        CHAT.get_or_init(Window::default).open(None);
-        Ok(())
-    }
-}
-
 /// Shows the icon and runs until Quit.
 ///
 /// Linux: the tray needs GTK, which nothing else here initialises, so this
@@ -194,12 +198,8 @@ pub(crate) fn open_chat() -> Result<(), String> {
 pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     gtk::init().map_err(|err| format!("cannot initialise GTK: {err}"))?;
     let built = build_checked()?;
-    handle_menu(
-        &built,
-        Arc::new(Window {
-            child: Mutex::new(None),
-        }),
-    );
+    let window = Arc::new(Window::default());
+    handle_menu(&built, window.clone());
 
     // The icon belongs to this thread, so the answers come to it: the poller
     // queues them and the loop here takes them off once a second.
@@ -207,11 +207,10 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     watch::spawn(move |health| {
         let _ = tx.send(health);
     });
-    let icon = built.icon;
     let mut shown = None;
     gtk::glib::timeout_add_seconds_local(1, move || {
         while let Ok(health) = rx.try_recv() {
-            show(&icon, &mut shown, health);
+            show(&built, &mut shown, health, &window);
         }
         gtk::glib::ControlFlow::Continue
     });
@@ -233,14 +232,14 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     struct Pump {
         window: Arc<Window>,
-        icon: Option<TrayIcon>,
-        shown: Option<Health>,
+        icon: Option<Built>,
+        shown: Option<TrayStatus>,
     }
 
-    impl ApplicationHandler<Health> for Pump {
-        fn user_event(&mut self, _event_loop: &ActiveEventLoop, health: Health) {
+    impl ApplicationHandler<TrayStatus> for Pump {
+        fn user_event(&mut self, _event_loop: &ActiveEventLoop, health: TrayStatus) {
             if let Some(icon) = &self.icon {
-                show(icon, &mut self.shown, health);
+                show(icon, &mut self.shown, health, &self.window);
             }
         }
 
@@ -251,7 +250,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
             match build() {
                 Ok(built) => {
                     handle_menu(&built, Arc::clone(&self.window));
-                    self.icon = Some(built.icon);
+                    self.icon = Some(built);
                 }
                 Err(err) => {
                     eprintln!("cannot create the tray icon: {err}");
@@ -263,7 +262,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
         fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
     }
 
-    let mut builder = EventLoop::<Health>::with_user_event();
+    let mut builder = EventLoop::<TrayStatus>::with_user_event();
     // macOS: live in the menu bar with no Dock icon.
     #[cfg(target_os = "macos")]
     {

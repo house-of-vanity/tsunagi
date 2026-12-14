@@ -141,7 +141,7 @@ pub(super) async fn profile(args: ProfileArgs) -> Result<()> {
 
 #[derive(Debug, Args)]
 #[command(
-    after_help = "Pairing requires a shared Tsunagi network or a previously known device.\nOn one device: tsng group code\nOn the other: tsng group join CODE\nInspect the incoming invitation with tsng group, then tsng group accept DEVICE.\nCodes expire after five minutes. Ordinary status never prints a code."
+    after_help = "On the existing device: tsng group code\nOn the new device: tsng group join INVITATION\nOn the existing device: tsng group, then tsng group accept DEVICE.\nInvitations expire after five minutes. No shared VPN is required."
 )]
 pub(super) struct GroupArgs {
     #[command(flatten)]
@@ -157,14 +157,25 @@ enum GroupCommand {
     Code,
     /// Cancel this device's pairing code.
     CancelCode,
-    /// Request an invitation using a pairing code. Accept it separately after review.
+    /// Request pairing. The device that issued the invitation accepts the request.
     Join {
         #[arg(value_parser=parse_code, conflicts_with="code_file", required_unless_present="code_file")]
         code: Option<PairingCode>,
         /// Read the code from a file instead of the process command line.
         #[arg(long)]
         code_file: Option<PathBuf>,
+        /// Subscribe this device to vpn, airs, both (default), or none.
+        #[arg(long,value_parser=parse_plugins)]
+        plugins: Option<tsunagi::identity::Plugins>,
     },
+    /// Change a persistent subscription on this device.
+    Plugin {
+        #[arg(value_enum)]
+        plugin: PluginName,
+        #[arg(value_enum)]
+        state: Toggle,
+    },
+
     /// Invite an authenticated candidate device to synchronize.
     Invite { device: String },
     /// Trust and accept an incoming invitation shown by group list.
@@ -181,6 +192,33 @@ enum GroupCommand {
     },
     /// Leave the synchronization group.
     Leave,
+}
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum PluginName {
+    Vpn,
+    Airs,
+}
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum Toggle {
+    On,
+    Off,
+}
+fn parse_plugins(s: &str) -> std::result::Result<tsunagi::identity::Plugins, String> {
+    let mut plugins = tsunagi::identity::Plugins {
+        vpn: false,
+        airs: false,
+    };
+    if s == "none" {
+        return Ok(plugins);
+    }
+    for name in s.split(',') {
+        match name {
+            "vpn" => plugins.vpn = true,
+            "airs" => plugins.airs = true,
+            _ => return Err("Use vpn, airs, vpn,airs, or none".into()),
+        }
+    }
+    Ok(plugins)
 }
 #[derive(Debug, Args)]
 struct Invitation {
@@ -251,16 +289,31 @@ pub(super) async fn group(args: GroupArgs) -> Result<()> {
     let reveal = matches!(command, GroupCommand::Code);
     let action = match command {
         GroupCommand::List => None,
-        GroupCommand::Code => Some(GroupAction::CreateCode),
+        GroupCommand::Code => Some(GroupAction::CreateInvitation),
         GroupCommand::CancelCode => Some(GroupAction::CancelCode),
-        GroupCommand::Join { code, code_file } => {
+        GroupCommand::Join {
+            code,
+            code_file,
+            plugins,
+        } => {
             let code = match (code, code_file) {
                 (Some(code), _) => code,
-                (_, Some(path)) => parse_code(&read_secret(&path, 64)?)?,
+                (_, Some(path)) => parse_code(&read_secret(&path, PairingCode::MAX_LEN)?)?,
                 _ => return Err("A pairing code is required".into()),
             };
-            Some(GroupAction::UseCode(code))
+            Some(match plugins {
+                Some(plugins) if code.is_invitation() => GroupAction::JoinInvitation(code, plugins),
+                Some(_) => return Err("Plugin selection requires a new invitation".into()),
+                None => GroupAction::UseCode(code),
+            })
         }
+        GroupCommand::Plugin { plugin, state } => Some(GroupAction::SetPlugin(
+            match plugin {
+                PluginName::Vpn => tsunagi::identity::Plugin::Vpn,
+                PluginName::Airs => tsunagi::identity::Plugin::Airs,
+            },
+            matches!(state, Toggle::On),
+        )),
         GroupCommand::Invite { device } => {
             let rows = view
                 .candidates

@@ -36,8 +36,6 @@ pub(crate) struct Settings {
     checked: Option<Instant>,
     error: Option<String>,
     pub(crate) catalog: tsunagi_ui::ai::Catalog,
-    new_profile: String,
-    profile_actions: tsunagi_ui::profiles::Actions,
     saving: bool,
     scanning: bool,
     checking: Option<String>,
@@ -144,86 +142,6 @@ impl Settings {
 
     fn busy(&self) -> bool {
         self.pending.is_some() || self.action.is_some()
-    }
-
-    pub(crate) fn profile_menu(&mut self, ui: &mut egui::Ui) {
-        let label = self
-            .snapshot
-            .as_ref()
-            .and_then(|s| {
-                s.profiles
-                    .entries
-                    .iter()
-                    .find(|p| p.id == s.profiles.active)
-            })
-            .map_or("Profiles".into(), |p| p.name.clone());
-        ui.add_enabled_ui(!self.busy() && self.snapshot.is_some(), |ui| {
-            egui::menu::menu_custom_button(
-                ui,
-                egui::Button::new(format!(
-                    "{}  {label}  {}",
-                    egui_phosphor::regular::USER_CIRCLE,
-                    egui_phosphor::regular::CARET_DOWN
-                ))
-                .truncate(),
-                |ui| {
-                    ui.set_width((ui.ctx().screen_rect().width() - 48.).clamp(160., 280.));
-                    ui.spacing_mut().interact_size.y = 36.;
-                    ui.strong("Active profile");
-                    if let Some(snapshot) = &self.snapshot {
-                        for profile in &snapshot.profiles.entries {
-                            tsunagi_ui::widgets::menu_row(ui, |ui| {
-                                let (editing, action) = self.profile_actions.row(
-                                    ui,
-                                    profile,
-                                    snapshot.profiles.entries.len() > 1,
-                                );
-                                if let Some(action) = action {
-                                    self.action = Some(Action::Profile(action));
-                                }
-                                if !editing {
-                                    tsunagi_ui::widgets::row_start(ui, |ui| {
-                                        if ui
-                                            .selectable_label(
-                                                profile.id == snapshot.profiles.active,
-                                                &profile.name,
-                                            )
-                                            .clicked()
-                                        {
-                                            self.action = Some(Action::Profile(
-                                                ProfileAction::Select(profile.id),
-                                            ));
-                                            ui.close_menu();
-                                        }
-                                    });
-                                }
-                            });
-                        }
-                    }
-                    ui.separator();
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.new_profile)
-                            .hint_text("New profile name")
-                            .char_limit(96),
-                    );
-                    if ui
-                        .add_enabled(
-                            !self.new_profile.trim().is_empty(),
-                            egui::Button::new("Create profile"),
-                        )
-                        .clicked()
-                    {
-                        self.action = Some(Action::Profile(ProfileAction::Create(
-                            self.new_profile.trim().into(),
-                        )));
-                        self.new_profile.clear();
-                        ui.close_menu();
-                    }
-                },
-            )
-            .response
-            .on_hover_text(format!("Switch active profile · {label}"));
-        });
     }
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui) {

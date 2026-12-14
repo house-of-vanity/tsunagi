@@ -89,11 +89,15 @@ class MainActivity : Activity() {
         settings.edit().putBoolean("auto_start", false).apply()
         startService(Intent(this, MeshVpn::class.java).setAction(MeshVpn.STOP_VPN))
     }
+    internal fun restartAgent() {
+        if (MeshVpn.started) startService(Intent(this, MeshVpn::class.java).setAction(MeshVpn.RESTART_AGENT))
+        else requestAgent()
+    }
     @Deprecated("Platform consent result")
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request, result, data)
         if (request == 3 && result == RESULT_OK) {
-            data?.getStringExtra("SCAN_RESULT")?.takeIf { it.length <= 64 }?.let { surface.input(7, it) }
+            data?.getStringExtra("SCAN_RESULT")?.takeIf { it.length <= Native.INVITATION_LIMIT }?.let { surface.input(7, it) }
         }
         if (request == 1) {
             consentPending = false

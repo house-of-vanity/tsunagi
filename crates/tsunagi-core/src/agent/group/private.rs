@@ -44,7 +44,7 @@ impl Agent {
     ) -> Result<(Connection, SendStream, RecvStream)> {
         let conn = self
             .endpoint()
-            .connect(peer, PRIVATE_ALPN)
+            .connect(self.group_address(peer).await, PRIVATE_ALPN)
             .await
             .map_err(|_| reject("Profile device unavailable"))?;
         let (mut send, mut recv) = conn

@@ -6453,6 +6453,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsunagi-airs-ui"
+version = "1.0.25"
+dependencies = [
+ "egui",
+ "egui-phosphor",
+ "hex",
+ "image",
+ "pulldown-cmark",
+ "rand 0.10.3",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tsunagi-ai",
+ "tsunagi-core",
+ "tsunagi-ui-kit",
+ "zeroize",
+]
+
+[[package]]
 name = "tsunagi-android"
 version = "1.0.25"
 dependencies = [
@@ -6653,21 +6674,24 @@ version = "1.0.25"
 dependencies = [
  "egui",
  "egui-phosphor",
- "hex",
- "image",
- "postcard",
- "pulldown-cmark",
  "qrcodegen",
- "rand 0.10.3",
- "reqwest",
- "rusqlite",
- "serde",
  "serde_json",
- "tempfile",
  "tokio",
  "tsunagi-ai",
+ "tsunagi-airs-ui",
  "tsunagi-core",
+ "tsunagi-ui-kit",
+ "tsunagi-vpn-ui",
  "zeroize",
+]
+
+[[package]]
+name = "tsunagi-ui-kit"
+version = "1.0.25"
+dependencies = [
+ "egui",
+ "egui-phosphor",
+ "tokio",
 ]
 
 [[package]]
@@ -6687,6 +6711,24 @@ dependencies = [
  "tsunagi-core",
  "tsunagi-shoes",
  "tsunagi-tcp-tls",
+ "zeroize",
+]
+
+[[package]]
+name = "tsunagi-vpn-ui"
+version = "1.0.25"
+dependencies = [
+ "egui",
+ "egui-phosphor",
+ "hex",
+ "postcard",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tsunagi-core",
+ "tsunagi-ui-kit",
  "zeroize",
 ]
 

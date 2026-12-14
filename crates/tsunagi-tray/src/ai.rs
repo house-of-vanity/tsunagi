@@ -143,42 +143,50 @@ impl AiUi {
         }
         let view = state.view.as_ref().ok_or("Checking AI endpoints…")?;
         if !tsunagi_ui::about::chat_available(view) {
-            return Err(
-                "No AI endpoints. Use + to configure one or join a network that shares one.".into(),
-            );
+            return Err("No AI endpoints. Open Endpoints to configure one.".into());
         }
         Ok(())
     }
 
-    pub(crate) fn manage(&self, id: &str) {
+    pub(crate) fn catalog(
+        &self,
+        ctx: &egui::Context,
+        profile: Option<&str>,
+    ) -> (Option<Arc<Snapshot>>, Option<String>) {
+        let Some(profile) = profile else {
+            return (None, None);
+        };
+        let id = format!("profile.{profile}");
         let mut nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
-        let state = nets.entry(id.into()).or_default();
-        state.manage = true;
-        state.open = true;
-        state.filter = None;
+        let state = nets.entry(id.clone()).or_default();
+        self.refresh_catalog(ctx, &id, state);
+        ctx.request_repaint_after(Duration::from_secs(2));
+        (state.view.clone(), state.error.clone())
     }
-    pub(crate) fn profile_card(&self, ui: &mut egui::Ui, id: &str, access: &Result<(), String>) {
-        let mut nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
-        let state = nets.entry(id.into()).or_default();
-        let r = ui.add_enabled(
-            access.is_ok(),
-            egui::Button::new(egui_phosphor::regular::CPU).small(),
-        );
-        if tsunagi_ui::widgets::hint(
-            r,
-            access
-                .as_ref()
-                .err()
-                .map_or("AI endpoints and network sharing", String::as_str),
-        )
-        .clicked()
-        {
-            state.manage = true;
-            state.open = true;
-            state.filter = None;
+    pub(crate) fn plugin_screen(
+        &self,
+        ctx: &egui::Context,
+        screen: &tsunagi_ui::deck::Screen,
+        profile: Option<&str>,
+        chat: &mut Option<tsunagi_ui::chat::Chat>,
+    ) -> bool {
+        match screen.kind {
+            "chat" => chat
+                .get_or_insert_with(|| crate::chat::screen(ctx, &self.runtime))
+                .show(ctx),
+            "endpoints" => {
+                let Some(profile) = profile else { return false };
+                let id = format!("profile.{profile}");
+                {
+                    let mut nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
+                    let state = nets.entry(id.clone()).or_default();
+                    state.manage = true;
+                }
+                self.catalog_screen(ctx, &id);
+            }
+            _ => return false,
         }
-        self.refresh_catalog(ui.ctx(), id, state);
-        ui.ctx().request_repaint_after(Duration::from_secs(2));
+        true
     }
     pub(crate) fn windows(&self, ctx: &egui::Context) {
         let ids = self
@@ -199,81 +207,79 @@ impl AiUi {
                     .with_inner_size([710., 380.])
                     .with_min_inner_size([350., 300.]),
                 |ctx, _| {
-                    let mut nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
-                    let state = nets.entry(id.clone()).or_default();
-                    if ctx.input(|i| i.viewport().close_requested()) {
-                        state.open = false;
-                        return;
-                    }
-                    let command = egui::CentralPanel::default()
-                        .show(ctx, |ui| {
-                            tsunagi_ui::ai::show(ui, state, !id.starts_with("profile."))
-                        })
-                        .inner;
-                    if state.manage
-                        && let Some(edit) = &mut state.editor
-                        && edit.codex
-                        && state
-                            .view
-                            .as_ref()
-                            .is_some_and(|v| edit.host.is_empty() || edit.host == v.device)
-                    {
-                        edit.picker
-                            .update(ctx, &mut edit.executable, &self.runtime, edit.cli);
-                    }
-                    if !state.busy
-                        && let Some(cmd) = command
-                    {
-                        if let Command::Test {
-                            peer,
-                            endpoint,
-                            model,
-                        } = &cmd
-                        {
-                            state.testing = Some((peer.clone(), endpoint.clone(), model.clone()));
-                        }
-                        state.busy = true;
-                        let host = state.editor.as_ref().map(|e| e.host.clone()).or_else(|| {
-                            state
-                                .view
-                                .as_ref()?
-                                .mine
-                                .iter()
-                                .find(|r| Some(&r.url) == state.selected.as_ref())
-                                .map(|r| r.peer.clone())
-                        });
-                        let cmd = if matches!(
-                            &cmd,
-                            Command::Save { .. }
-                                | Command::Delete { .. }
-                                | Command::CodexStatus { .. }
-                                | Command::Publish { .. }
-                                | Command::Share { .. }
-                                | Command::ScanClaude
-                                | Command::ScanCodex
-                        ) && let Some(peer) = host.filter(|h| {
-                            !h.is_empty() && state.view.as_ref().is_some_and(|v| h != &v.device)
-                        }) {
-                            Command::OnDevice {
-                                peer,
-                                command: Box::new(cmd),
-                            }
-                        } else {
-                            cmd
-                        };
-                        self.request(
-                            ctx,
-                            &id,
-                            cmd,
-                            state.view.as_ref().map(|v| v.profile.clone()),
-                        );
-                    }
-                    if !id.starts_with("profile.") {
-                        self.refresh_catalog(ctx, &id, state);
-                        ctx.request_repaint_after(Duration::from_secs(3));
-                    }
+                    self.catalog_screen(ctx, &id);
                 },
             );
+        }
+    }
+    fn catalog_screen(&self, ctx: &egui::Context, id: &str) {
+        let mut nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
+        let state = nets.entry(id.to_owned()).or_default();
+        if ctx.input(|i| i.viewport().close_requested()) {
+            state.open = false;
+            return;
+        }
+        let command = egui::CentralPanel::default()
+            .show(ctx, |ui| {
+                tsunagi_ui::ai::show(ui, state, !id.starts_with("profile."))
+            })
+            .inner;
+        if state.manage
+            && let Some(edit) = &mut state.editor
+            && edit.codex
+            && state
+                .view
+                .as_ref()
+                .is_some_and(|v| edit.host.is_empty() || edit.host == v.device)
+        {
+            edit.picker
+                .update(ctx, &mut edit.executable, &self.runtime, edit.cli);
+        }
+        if !state.busy
+            && let Some(cmd) = command
+        {
+            if let Command::Test {
+                peer,
+                endpoint,
+                model,
+            } = &cmd
+            {
+                state.testing = Some((peer.clone(), endpoint.clone(), model.clone()));
+            }
+            state.busy = true;
+            let host = state.editor.as_ref().map(|e| e.host.clone()).or_else(|| {
+                state
+                    .view
+                    .as_ref()?
+                    .mine
+                    .iter()
+                    .find(|r| Some(&r.url) == state.selected.as_ref())
+                    .map(|r| r.peer.clone())
+            });
+            let cmd = if matches!(
+                &cmd,
+                Command::Save { .. }
+                    | Command::Delete { .. }
+                    | Command::CodexStatus { .. }
+                    | Command::Publish { .. }
+                    | Command::Share { .. }
+                    | Command::ScanClaude
+                    | Command::ScanCodex
+            ) && let Some(peer) = host
+                .filter(|h| !h.is_empty() && state.view.as_ref().is_some_and(|v| h != &v.device))
+            {
+                Command::OnDevice {
+                    peer,
+                    command: Box::new(cmd),
+                }
+            } else {
+                cmd
+            };
+            self.request(ctx, id, cmd, state.view.as_ref().map(|v| v.profile.clone()));
+        }
+        if !id.starts_with("profile.") {
+            self.refresh_catalog(ctx, id, state);
+            ctx.request_repaint_after(Duration::from_secs(3));
         }
     }
 }

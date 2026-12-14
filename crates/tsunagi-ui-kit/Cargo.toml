@@ -1,0 +1,18 @@
+[package]
+name = "tsunagi-ui-kit"
+version = "1.0.25"
+description = "Shared egui plugin contract and widgets."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+tokio.workspace = true
+egui = "0.31"
+egui-phosphor = "0.9"
+
+
+[lints]
+workspace = true

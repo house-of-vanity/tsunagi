@@ -20,6 +20,8 @@ pub(crate) enum Health {
     /// Nobody is connected, or the agent cannot be reached, or the exit node
     /// this device uses is gone, which blocks its traffic.
     Disconnected,
+    /// Agent is healthy and can accept its first peer.
+    Ready,
     /// Connected, nothing out of the ordinary.
     Connected,
     /// The shared host interface could not apply its addresses or routes.
@@ -47,12 +49,12 @@ impl Health {
         {
             return Self::RangeConflict;
         }
-        if !report
+        if report
             .networks
             .iter()
-            .any(|network| !network.peers.is_empty())
+            .all(|network| network.peers.is_empty() && network.exit.via.is_none())
         {
-            return Self::Disconnected;
+            return Self::Ready;
         }
         match report
             .networks
@@ -68,17 +70,25 @@ impl Health {
     /// The tooltip of the icon.
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Disconnected => "tsunagi: not connected",
-            Self::Connected => "tsunagi: connected",
-            Self::InterfaceError => "tsunagi: overlay interface configuration failed",
-            Self::RangeConflict => "tsunagi: network range conflict; open to switch networks",
-            Self::ExitNode => "tsunagi: using an exit node",
+            Self::Disconnected => "Tsunagi: disconnected",
+            Self::Ready => "Tsunagi: ready",
+            Self::Connected => "Tsunagi: connected",
+            Self::InterfaceError => "Tsunagi: overlay interface configuration failed",
+            Self::RangeConflict => "Tsunagi: network range conflict; open to switch networks",
+            Self::ExitNode => "Tsunagi: using an exit node",
         }
     }
 }
 
 /// Starts asking the agent, and calls `notify` with every answer.
-pub(crate) fn spawn(notify: impl Fn(Health) + Send + 'static) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TrayStatus {
+    pub(crate) health: Health,
+    pub(crate) airs: bool,
+    pub(crate) request: Option<[u8; 16]>,
+}
+
+pub(crate) fn spawn(notify: impl Fn(TrayStatus) + Send + 'static) {
     let spawned = std::thread::Builder::new()
         .name("tray-status".into())
         .spawn(move || {
@@ -89,13 +99,41 @@ pub(crate) fn spawn(notify: impl Fn(Health) + Send + 'static) {
                 return;
             };
             loop {
-                let report = runtime.block_on(async {
-                    tokio::time::timeout(INTERVAL, ipc::request_status(resolve_socket()))
-                        .await
-                        .ok()
-                        .and_then(Result::ok)
+                let (report, group) = runtime.block_on(async {
+                    let socket = resolve_socket();
+                    tokio::join!(
+                        async {
+                            tokio::time::timeout(INTERVAL, ipc::request_status(resolve_socket()))
+                                .await
+                                .ok()
+                                .and_then(Result::ok)
+                        },
+                        async {
+                            tokio::time::timeout(
+                                INTERVAL,
+                                ipc::device_group(&socket, tsunagi::identity::GroupAction::List),
+                            )
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                        }
+                    )
                 });
-                notify(Health::of(report.as_ref()));
+                let mut health = Health::of(report.as_ref());
+                if health == Health::Ready
+                    && group
+                        .as_ref()
+                        .is_some_and(|g| g.members.iter().any(|d| d.online))
+                {
+                    health = Health::Connected;
+                }
+                notify(TrayStatus {
+                    health,
+                    airs: group.as_ref().is_some_and(|g| g.plugins.airs),
+                    request: group
+                        .as_ref()
+                        .and_then(|g| g.invites.iter().find(|i| i.incoming).map(|i| i.nonce)),
+                });
                 std::thread::sleep(INTERVAL);
             }
         });
@@ -152,12 +190,12 @@ mod tests {
     }
 
     #[test]
-    fn no_agent_or_nobody_connected_is_the_red_state() {
+    fn a_running_singleton_is_ready_and_an_unreachable_agent_is_disconnected() {
         assert_eq!(Health::of(None), Health::Disconnected);
-        assert_eq!(Health::of(Some(&report(vec![]))), Health::Disconnected);
+        assert_eq!(Health::of(Some(&report(vec![]))), Health::Ready);
         assert_eq!(
             Health::of(Some(&report(vec![network(0, ExitReport::default())]))),
-            Health::Disconnected
+            Health::Ready
         );
     }
 

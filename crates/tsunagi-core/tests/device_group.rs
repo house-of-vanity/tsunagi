@@ -9,6 +9,253 @@ use tsunagi::{
 };
 
 #[tokio::test]
+async fn invitation_pairs_fresh_devices_and_syncs_only_selected_plugins() {
+    let a = TestAgent::spawn(&SharedMemoryDiscovery::new())
+        .await
+        .unwrap();
+    let b = TestAgent::spawn(&SharedMemoryDiscovery::new())
+        .await
+        .unwrap();
+    let stranger = TestAgent::spawn(&SharedMemoryDiscovery::new())
+        .await
+        .unwrap();
+    let owner = a.agent.profiles().await.unwrap().active;
+    let (name, secret) = network("after admission");
+    let net = a.agent.join_network(&name, &secret).await.unwrap();
+    let invite = a
+        .agent
+        .device_group(GroupAction::CreateInvitation)
+        .await
+        .unwrap()
+        .code
+        .unwrap()
+        .0;
+    b.agent
+        .device_group(GroupAction::JoinInvitation(
+            invite.clone(),
+            tsunagi::identity::Plugins {
+                vpn: false,
+                airs: true,
+            },
+        ))
+        .await
+        .unwrap();
+    assert!(
+        stranger
+            .agent
+            .device_group(GroupAction::UseCode(invite))
+            .await
+            .is_err()
+    );
+    assert!(!b.agent.is_active(net).await);
+    let request = a
+        .agent
+        .device_group(GroupAction::List)
+        .await
+        .unwrap()
+        .invites
+        .remove(0);
+    assert!(request.incoming);
+    assert_eq!(request.device.id, b.agent.endpoint_id());
+    a.agent
+        .device_group(GroupAction::Accept(request.device.id, request.nonce))
+        .await
+        .unwrap();
+    member(&a.agent, b.agent.endpoint_id(), true).await;
+    member(&b.agent, a.agent.endpoint_id(), true).await;
+    wait_until("shared workspace without VPN membership", || async {
+        (b.agent.profiles().await.ok()?.active == owner).then_some(())
+    })
+    .await;
+    assert!(b.agent.list_networks().await.unwrap().is_empty());
+    b.agent
+        .device_group(GroupAction::SetPlugin(tsunagi::identity::Plugin::Vpn, true))
+        .await
+        .unwrap();
+    wait_until("VPN catches up after subscribing", || async {
+        b.agent.is_active(net).await.then_some(())
+    })
+    .await;
+    assert_ne!(a.agent.endpoint_id(), b.agent.endpoint_id());
+    wait_until(
+        "paired contacts still authenticate VPN membership",
+        || async {
+            b.agent
+                .network_status(net)
+                .await
+                .ok()?
+                .peers
+                .iter()
+                .any(|p| p.endpoint_id == a.agent.endpoint_id())
+                .then_some(())
+        },
+    )
+    .await;
+    b.agent.shutdown().await;
+    stranger.agent.shutdown().await;
+    a.agent.shutdown().await;
+}
+
+#[tokio::test]
+async fn declining_a_direct_request_clears_the_joiner_without_user_action() {
+    let a = TestAgent::spawn(&SharedMemoryDiscovery::new())
+        .await
+        .unwrap();
+    let b = TestAgent::spawn(&SharedMemoryDiscovery::new())
+        .await
+        .unwrap();
+    let invite = a
+        .agent
+        .device_group(GroupAction::CreateInvitation)
+        .await
+        .unwrap()
+        .code
+        .unwrap()
+        .0;
+    b.agent
+        .device_group(GroupAction::UseCode(invite))
+        .await
+        .unwrap();
+    let request = a
+        .agent
+        .device_group(GroupAction::List)
+        .await
+        .unwrap()
+        .invites
+        .remove(0);
+    a.agent
+        .device_group(GroupAction::Dismiss(request.device.id, request.nonce))
+        .await
+        .unwrap();
+    wait_until("request declined", || async {
+        let view = b.agent.device_group(GroupAction::List).await.ok()?;
+        (view.invites.is_empty() && view.members.is_empty()).then_some(())
+    })
+    .await;
+    assert_eq!(b.agent.profiles().await.unwrap().entries.len(), 1);
+    a.agent.shutdown().await;
+    b.agent.shutdown().await;
+}
+
+#[tokio::test]
+async fn three_fresh_devices_reach_one_another_without_a_common_vpn() {
+    let a = TestAgent::spawn(&SharedMemoryDiscovery::new())
+        .await
+        .unwrap();
+    let b = TestAgent::spawn(&SharedMemoryDiscovery::new())
+        .await
+        .unwrap();
+    let c = TestAgent::spawn(&SharedMemoryDiscovery::new())
+        .await
+        .unwrap();
+    for new_device in [&b, &c] {
+        let code = a
+            .agent
+            .device_group(GroupAction::CreateInvitation)
+            .await
+            .unwrap()
+            .code
+            .unwrap()
+            .0;
+        new_device
+            .agent
+            .device_group(GroupAction::JoinInvitation(
+                code,
+                tsunagi::identity::Plugins {
+                    vpn: false,
+                    airs: false,
+                },
+            ))
+            .await
+            .unwrap();
+        let pending = a
+            .agent
+            .device_group(GroupAction::List)
+            .await
+            .unwrap()
+            .invites
+            .remove(0);
+        a.agent
+            .device_group(GroupAction::Accept(pending.device.id, pending.nonce))
+            .await
+            .unwrap();
+        member(&new_device.agent, a.agent.endpoint_id(), true).await;
+    }
+    wait_until(
+        "siblings learn an authenticated direct connection",
+        || async {
+            b.agent
+                .device_group(GroupAction::List)
+                .await
+                .ok()?
+                .members
+                .iter()
+                .any(|d| d.id == c.agent.endpoint_id() && d.online)
+                .then_some(())
+        },
+    )
+    .await;
+    #[derive(Debug)]
+    struct Inventory;
+    impl tsunagi::mesh::GroupService for Inventory {
+        fn protocol(&self) -> &'static str {
+            "inventory"
+        }
+        fn wire_version(&self) -> u16 {
+            1
+        }
+        fn receive<'a>(
+            &'a self,
+            peer: tsunagi::mesh::GroupPeer,
+            bytes: &'a [u8],
+        ) -> tsunagi::BoxFuture<'a, tsunagi::Result<Vec<u8>>> {
+            Box::pin(async move {
+                let mut data = peer.device.as_bytes().to_vec();
+                data.extend_from_slice(bytes);
+                Ok(data)
+            })
+        }
+    }
+    b.agent
+        .register_group_service(std::sync::Arc::new(Inventory))
+        .unwrap();
+    c.agent
+        .register_group_service(std::sync::Arc::new(Inventory))
+        .unwrap();
+    let answer = c
+        .agent
+        .call_group_service(b.agent.endpoint_id(), "inventory", b"item")
+        .await
+        .unwrap();
+    assert_eq!(&answer[..32], c.agent.endpoint_id().as_bytes());
+    assert_eq!(&answer[32..], b"item");
+    assert!(
+        a.agent
+            .call_group_service(b.agent.endpoint_id(), "inventory", b"item")
+            .await
+            .is_err()
+    );
+    let stranger = TestAgent::spawn(&SharedMemoryDiscovery::new())
+        .await
+        .unwrap();
+    stranger
+        .agent
+        .register_group_service(std::sync::Arc::new(Inventory))
+        .unwrap();
+    assert!(
+        stranger
+            .agent
+            .call_group_service(b.agent.endpoint_id(), "inventory", b"item")
+            .await
+            .is_err()
+    );
+    stranger.agent.shutdown().await;
+    for node in [a, b, c] {
+        node.agent.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn profile_renames_sync_without_switching_and_reach_a_returning_device() {
     let d = SharedMemoryDiscovery::new();
     let a = TestAgent::spawn(&d).await.unwrap();

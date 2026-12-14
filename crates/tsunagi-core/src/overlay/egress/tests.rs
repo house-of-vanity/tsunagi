@@ -101,7 +101,8 @@ async fn refused_tcp_returns_a_reset_to_the_originating_client() {
     let checksum = crate::vip::packet::checksum(&syn[..20]);
     syn[10..12].copy_from_slice(&checksum.to_be_bytes());
     assert!(gateway.forward(route, crate::vip::packet::rewrite(&syn, flow).unwrap()));
-    let answer = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+    // Windows retries a refused TCP connection before reporting the RST.
+    let answer = tokio::time::timeout(Duration::from_secs(8), rx.recv())
         .await
         .unwrap()
         .unwrap();

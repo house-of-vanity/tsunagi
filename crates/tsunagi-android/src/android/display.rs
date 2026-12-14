@@ -147,11 +147,14 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_draw(
             action = d.ui.draw(ctx, &state, super::send).or(action);
         });
         d.ui.poll_monitor(|| super::submit(crate::service::Request::WatchTraffic));
-        d.ui.poll_group(super::submit);
+        if matches!(state, crate::service::State::Ready(..)) {
+            d.ui.poll_group(super::submit);
+        }
         if let Some(action) = action {
             let method = match action {
                 SystemAction::Start => "startAgent",
                 SystemAction::Stop => "stopAgent",
+                SystemAction::Restart => "restartAgent",
                 SystemAction::PasteSecret => "pasteSecret",
                 SystemAction::PastePair => "pastePair",
                 SystemAction::ScanPair => "scanPair",

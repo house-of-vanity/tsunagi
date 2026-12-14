@@ -12,7 +12,7 @@ mod group;
 pub(crate) mod group_book;
 pub(crate) mod group_bounds;
 mod network;
-pub use group::{DeviceGroup, GroupAction, GroupDevice, GroupInvite, PairingCode};
+pub use group::{DeviceGroup, GroupAction, GroupDevice, GroupInvite, PairingCode, Plugin, Plugins};
 pub(crate) mod profile;
 pub use profile::{ProfileAction, ProfileBinding, ProfileInfo, Profiles};
 

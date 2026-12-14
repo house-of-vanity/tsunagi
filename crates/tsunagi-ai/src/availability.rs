@@ -58,7 +58,9 @@ pub(crate) fn start(service: &Arc<Service>) {
     tokio::spawn(async move {
         loop {
             let Some(s) = weak.upgrade() else { break };
-            if let Ok(p) = s.active_profile().await {
+            if s.agent.plugins().airs
+                && let Ok(p) = s.active_profile().await
+            {
                 refresh(&s, p).await;
             }
             drop(s);

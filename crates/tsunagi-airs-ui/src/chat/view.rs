@@ -116,7 +116,6 @@ impl Chat {
         ui.horizontal(|ui| {
             // Reserve controls before allocating tabs so they remain reachable on phones.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                self.profile_menu(ui, ui.available_width() > 650.);
                 ui.menu_button(icon::DOTS_THREE, |ui| {
                     ui.set_min_width(180.);
                     self.connection_icon(ui);
@@ -319,62 +318,6 @@ impl Chat {
                         }
                     });
             });
-    }
-    fn profile_menu(&mut self, ui: &mut egui::Ui, named: bool) {
-        ui.visuals_mut().button_frame = false;
-        let label = if named {
-            format!(
-                "{}  {}  {}",
-                icon::USER_CIRCLE,
-                self.s.name.chars().take(17).collect::<String>(),
-                icon::CARET_DOWN
-            )
-        } else {
-            icon::USER_CIRCLE.to_string()
-        };
-        let mut selected = None;
-        let mut action = None;
-        ui.menu_button(label, |ui| {
-            ui.set_min_width(210.);
-            if ui.ctx().os() == egui::os::OperatingSystem::Android {
-                ui.spacing_mut().interact_size.y = 36.;
-            }
-            for entry in &self.s.profiles {
-                crate::widgets::menu_row(ui, |ui| {
-                    let (editing, pending) =
-                        self.s
-                            .profile_actions
-                            .row(ui, entry, self.s.profiles.len() > 1);
-                    if pending.is_some() {
-                        action = pending;
-                    }
-                    if !editing {
-                        crate::widgets::row_start(ui, |ui| {
-                            if ui
-                                .selectable_label(Some(entry.id) == self.s.profile, &entry.name)
-                                .clicked()
-                            {
-                                selected = Some(entry.clone());
-                                ui.close_menu();
-                            }
-                        });
-                    }
-                });
-            }
-        })
-        .response
-        .on_hover_text("Switch active profile");
-        if let Some(action) = action {
-            if self.s.flight.is_none() && self.client.switch.try_send(action).is_ok() {
-                self.s.switching = true;
-            } else {
-                self.s
-                    .report("Wait for the current request before changing a profile.".into());
-            }
-        }
-        if let Some(profile) = selected {
-            self.switch_profile(&profile);
-        }
     }
     fn composer(&mut self, ui: &mut egui::Ui) {
         let mut submit = false;

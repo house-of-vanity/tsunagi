@@ -617,6 +617,8 @@ pub(crate) const MAX_TRAFFIC_READERS: usize = 4;
 /// Maximum number of signed membership edits in a local device group.
 pub(crate) const GROUP_HISTORY_LIMIT: usize = 256;
 /// Maximum number of devices in a group.
+pub(crate) const GROUP_SERVICE_LIMIT: usize = 32;
+pub(crate) const GROUP_SERVICE_BYTES: usize = 256 * 1024;
 pub(crate) const GROUP_MEMBER_LIMIT: usize = 32;
 /// Bound the portable network catalogue, including dormant profiles.
 pub(crate) const GROUP_NETWORK_LIMIT: usize = 512;

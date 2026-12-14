@@ -98,8 +98,14 @@ impl GroupMenu {
         self.header(ui, group, page, &mut action);
 
         let mobile = ui.ctx().os() == egui::os::OperatingSystem::Android;
-        let slots =
-            (1 + group.members.len() + group.invites.len()).clamp(1, if mobile { 8 } else { 3 });
+        let slots = (1 + group.members.len() + group.invites.len()).clamp(
+            if matches!(page, Page::Enter | Page::Review(..)) {
+                2
+            } else {
+                1
+            },
+            if mobile { 8 } else { 3 },
+        );
         let row = ui.spacing().interact_size.y;
         let gap = ui.spacing().item_spacing.y;
         let height = slots as f32 * (row + gap) - gap;
@@ -148,7 +154,7 @@ impl GroupMenu {
                             self.page = Page::Code;
                         } else {
                             self.reveal_code = true;
-                            *action = Some(GroupAction::CreateCode);
+                            *action = Some(GroupAction::CreateInvitation);
                         }
                     }
                     heading(
@@ -238,6 +244,11 @@ impl GroupMenu {
                 }
             }
             Page::Enter => {
+                ui.horizontal(|ui| {
+                    ui.label("Subscribe");
+                    ui.checkbox(&mut self.pairing.plugins.vpn, "VPN");
+                    ui.checkbox(&mut self.pairing.plugins.airs, "Airs");
+                });
                 if let Some(claim) = self.pairing.entry(ui) {
                     *action = Some(claim);
                     self.page = Page::Devices;
@@ -422,17 +433,25 @@ impl GroupMenu {
 
     fn review(&mut self, ui: &mut Ui, invite: &GroupInvite, action: &mut Option<GroupAction>) {
         menu_row(ui, |ui| {
-            if ui.small_button("Join group").clicked() {
+            if ui.small_button("Accept").clicked() {
                 *action = Some(GroupAction::Accept(invite.device.id, invite.nonce));
                 self.page = Page::Devices;
             }
-            row_start(ui, |ui| identity(ui, &invite.device));
+            row_start(ui, |ui| {
+                ui.monospace(&invite.device.id.to_string()[..12])
+                    .on_hover_text(invite.device.id.to_string());
+                identity(ui, &invite.device);
+            });
         });
         menu_row(ui, |ui| {
             row_start(ui, |ui| {
                 warning(
                     ui,
-                    "Share profile and network keys with:",
+                    if invite.recipients.is_empty() {
+                        "Allow this device to synchronize"
+                    } else {
+                        "Share settings with these devices"
+                    },
                     "All of the following devices will receive your profile signing keys and network join credentials.",
                 );
             })

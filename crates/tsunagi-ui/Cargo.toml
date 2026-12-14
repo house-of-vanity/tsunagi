@@ -1,8 +1,8 @@
 [package]
-name = "tsunagi-ui"
 build = "build.rs"
+name = "tsunagi-ui"
 version = "1.0.25"
-description = "Shared egui widgets for the tray and Android clients."
+description = "Shared Tsunagi application shell."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -11,22 +11,16 @@ publish = false
 
 [dependencies]
 tsunagi-ai = { path = "../tsunagi-ai" }
-serde.workspace = true
 serde_json = "1"
 tokio.workspace = true
-hex.workspace = true
-rand = "0.10"
-reqwest = { version = "0.13", default-features = false, features = ["json"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
-postcard.workspace = true
-rusqlite = { version = "0.40", features = ["bundled", "functions"] }
-tempfile.workspace = true
 egui = "0.31"
 egui-phosphor = "0.9"
 zeroize = "1.9"
 tsunagi-core = { path = "../tsunagi-core" }
 qrcodegen = "1.8.0"
-pulldown-cmark = { version = "0.13", default-features = false }
+tsunagi-ui-kit = { path = "../tsunagi-ui-kit" }
+tsunagi-vpn-ui = { path = "../tsunagi-vpn-ui" }
+tsunagi-airs-ui = { path = "../tsunagi-airs-ui" }
 
 [lints]
 workspace = true

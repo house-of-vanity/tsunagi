@@ -44,6 +44,7 @@ pub mod dns;
 pub mod error;
 pub mod identity;
 pub mod ipc;
+pub mod mesh;
 pub mod net;
 pub mod overlay;
 pub mod proto;

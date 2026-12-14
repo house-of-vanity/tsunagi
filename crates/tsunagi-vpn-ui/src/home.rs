@@ -146,16 +146,28 @@ pub fn draw_network(
             .inner_margin(egui::Margin::symmetric(6, 3))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                let open = state.expanded_networks.contains(&network.network_id);
-                if overview(ui, network, report, state, open, traffic) {
-                    state.toggle_network(&network.network_id, !open);
-                }
-                if state.expanded_networks.contains(&network.network_id) {
-                    ui.separator();
-                    draw_network_details(ui, agent, state, traffic, network, report, offer_exit);
-                }
+                network_contents(ui, agent, state, traffic, network, report, offer_exit);
             });
     });
+}
+
+pub(crate) fn network_contents(
+    ui: &mut egui::Ui,
+    agent: &dyn Client,
+    state: &mut UiState,
+    traffic: &Traffic,
+    network: &NetworkReport,
+    report: &StatusReport,
+    offer_exit: bool,
+) {
+    let open = state.expanded_networks.contains(&network.network_id);
+    if overview(ui, network, report, state, open, traffic) {
+        state.toggle_network(&network.network_id, !open);
+    }
+    if state.expanded_networks.contains(&network.network_id) {
+        ui.separator();
+        draw_network_details(ui, agent, state, traffic, network, report, offer_exit);
+    }
 }
 
 impl UiState {

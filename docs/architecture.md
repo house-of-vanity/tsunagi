@@ -4,6 +4,40 @@ Scope and non-scope are in [../README.md](../README.md). Rules for changing the
 code are in [../AGENTS.md](../AGENTS.md). The wire format is in
 [protocol.md](protocol.md).
 
+## A device group and its applications
+
+Each agent keeps its iroh key. A private group has a stable identity derived
+from the genesis of its signed membership book. A group with one device is
+fully operational. A VPN peer only becomes a group member through a separate
+admission. Publishing an Airs endpoint to a VPN network grants that network
+access to the published endpoint. It grants no access to the private group.
+
+The issuer creates a single-use invitation. A fresh device submits it and
+chooses which plugins to enable. The issuer sees the device name and a short
+key fingerprint and accepts or declines. The authenticated invitation
+connection works before either device has joined a VPN. Accepted devices
+reconcile the signed roster and learn contact hints. Each new connection
+authenticates its peer independently of the source of those hints.
+
+A compiled-in service can implement `mesh::GroupService` and register with
+`Agent::register_group_service`. The core checks the current group, peer key
+and service wire version before dispatching a bounded opaque request.
+`GroupPeer` identifies both the endpoint and its owner group. A service can use
+its reconciliation hook to catch up after an absence. Each service defines
+the signed records, merge rules and deletions for its own data. VPN and Airs
+use their existing configuration and signed-object formats. Plugin activation
+is local and survives a restart. Devices that enable Airs can use it with VPN
+disabled.
+
+The UI shell uses the same `tsunagi-ui-kit::deck::PluginUi` contract on
+desktop and Android. A plugin supplies namespaced tiles, toolbar actions and
+resource screens. The shell owns placement, scrolling, navigation and window
+lifetime. Desktop opens a viewport for each resource. Android opens the same
+renderer in its content area. VPN and Airs own their screens in
+`tsunagi-vpn-ui` and `tsunagi-airs-ui`. Additional compiled-in UIs can mount a
+manifest and renderer in `tsunagi_ui::Extensions` at the shared composition
+root. Native services can supply platform adapters.
+
 ## Two independent planes
 
 **Control plane.** iroh provides connections between agents and carries control
@@ -68,9 +102,9 @@ can participate with an unknown profile. The local management API lists
 public keys and display names.
 
 The **My devices** group is separate from network membership. A device
-publishes pairing support as an optional announcement field. An invitation
-must be accepted on the intended device before the agents exchange private
-profile keys and network join credentials. Their transport keys remain local.
+publishes pairing support as an optional announcement field. Direct invitations are approved on the issuing device before the agents
+exchange private workspace keys and subscribed network join credentials.
+Older peer-addressed offers retain their recipient confirmation flow. Their transport keys remain local.
 The agents use a separate device-authenticated QUIC connection. The tray
 receives public roster information and sends explicit management actions.
 

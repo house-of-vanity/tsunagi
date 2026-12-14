@@ -79,6 +79,11 @@ pub(crate) struct Vault {
     deleted: Vec<Deletion>,
 }
 type Records = BTreeMap<(EndpointId, NetworkId), Signed>;
+impl Vault {
+    pub(crate) fn omit_networks(&mut self) {
+        self.records.clear();
+    }
+}
 fn db(e: rusqlite::Error) -> Error {
     Error::Storage(format!("device group storage: {e}"))
 }

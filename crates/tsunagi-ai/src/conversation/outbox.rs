@@ -144,6 +144,11 @@ pub(super) fn start(service: &Arc<Service>) {
             }
             let Some(s) = weak.upgrade() else { break };
             delay = Duration::from_secs(3);
+            if !s.agent.plugins().airs {
+                jobs.abort_all();
+                running.clear();
+                continue;
+            }
             let Ok(p) = s.active_profile().await else {
                 continue;
             };

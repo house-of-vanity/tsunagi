@@ -43,11 +43,17 @@ impl tsunagi_ui::chat::Host for Desktop {
             .map_err(|e| e.to_string())
     }
 }
+pub(crate) fn screen(
+    ctx: &egui::Context,
+    handle: &tokio::runtime::Handle,
+) -> tsunagi_ui::chat::Chat {
+    tsunagi_ui::chat::Chat::new(ctx, handle, Desktop)
+}
 pub(crate) struct Chat(tsunagi_ui::chat::Chat);
 impl Chat {
     pub(crate) fn new(cc: &eframe::CreationContext<'_>, handle: &tokio::runtime::Handle) -> Self {
         cc.egui_ctx.set_fonts(tsunagi_ui::app_fonts());
-        Self(tsunagi_ui::chat::Chat::new(&cc.egui_ctx, handle, Desktop))
+        Self(screen(&cc.egui_ctx, handle))
     }
 }
 impl eframe::App for Chat {

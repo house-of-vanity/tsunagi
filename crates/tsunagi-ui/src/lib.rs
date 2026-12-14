@@ -1,77 +1,83 @@
-//! Shared presentation for the egui clients.
+//! Composition root of the desktop and Android interfaces.
+pub use tsunagi_airs_ui::{ai, chat, panel as airs};
+pub use tsunagi_ui_kit::{app_fonts, deck, notifications, widgets};
+pub use tsunagi_vpn_ui::{
+    client, devices, format, home, listeners, monitor, panel as vpn, stats, vip,
+};
 pub mod about;
-pub mod ai;
-pub mod chat;
-pub mod client;
-pub mod devices;
-mod exit;
-pub mod format;
-pub mod home;
-pub mod listeners;
-pub mod monitor;
-pub mod notifications;
 pub mod pairing;
 #[cfg(test)]
 mod presentation_tests;
 pub mod profiles;
-pub mod stats;
-mod table;
-pub mod vip;
-mod vip_status;
-pub mod widgets;
 
-/// Bundled text fallbacks, icons and bold titles shared by desktop and Android.
-/// No system fonts or runtime downloads are needed.
-pub fn app_fonts() -> egui::FontDefinitions {
-    let mut fonts = egui::FontDefinitions::default();
-    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-    for (name, data) in [
-        (
-            "Noto Sans",
-            include_bytes!("../fonts/NotoSans-Regular.ttf").as_slice(),
-        ),
-        (
-            "Noto Sans CJK JP",
-            include_bytes!("../fonts/NotoSansCJKjp-Regular.otf").as_slice(),
-        ),
-        (
-            "Noto Sans Armenian",
-            include_bytes!("../fonts/NotoSansArmenian-Regular.ttf").as_slice(),
-        ),
-        (
-            "Noto Sans Georgian",
-            include_bytes!("../fonts/NotoSansGeorgian-Regular.ttf").as_slice(),
-        ),
-        (
-            "Noto Symbols",
-            include_bytes!("../fonts/NotoSansSymbols2-Regular.ttf").as_slice(),
-        ),
-        (
-            "Noto Emoji",
-            include_bytes!("../fonts/NotoEmoji.ttf").as_slice(),
-        ),
-    ] {
-        fonts
-            .font_data
-            .insert(name.into(), egui::FontData::from_static(data).into());
-        for family in fonts.families.values_mut() {
-            family.push(name.into());
+/// Persistent, compiled-in UI extensions shared by the desktop and phone shells.
+#[derive(Default)]
+pub struct Extensions {
+    extras: Vec<(
+        &'static deck::Manifest,
+        Box<dyn deck::PluginUi + Send + Sync>,
+    )>,
+}
+
+impl Extensions {
+    /// Mount an enabled extension once. Namespaces must be unique.
+    pub fn register(
+        &mut self,
+        manifest: &'static deck::Manifest,
+        view: Box<dyn deck::PluginUi + Send + Sync>,
+    ) -> bool {
+        if manifest.id.is_empty()
+            || view.id() != manifest.id
+            || INSTALLED.iter().any(|(_, m)| m.id == manifest.id)
+            || self.extras.iter().any(|(m, _)| m.id == manifest.id)
+        {
+            return false;
+        }
+        self.extras.push((manifest, view));
+        true
+    }
+
+    /// Remove an extension and its toolbar commands. Its windows close on the next frame.
+    pub fn unregister(&mut self, id: &str) {
+        self.extras.retain(|(m, _)| m.id != id);
+    }
+
+    /// Built-in platform adapters borrow the current frame. Other plugins retain their state.
+    pub fn mounted<'a>(
+        &'a mut self,
+        subscriptions: tsunagi::identity::Plugins,
+        airs: &'a mut dyn deck::PluginUi,
+        vpn: &'a mut dyn deck::PluginUi,
+    ) -> Vec<&'a mut dyn deck::PluginUi> {
+        let mut mounted: Vec<_> = [(subscriptions.airs, airs), (subscriptions.vpn, vpn)]
+            .into_iter()
+            .filter_map(|(enabled, view)| enabled.then_some(view))
+            .collect();
+        for (_, view) in &mut self.extras {
+            mounted.push(view.as_mut());
+        }
+        mounted
+    }
+    /// Paint toolbar commands in the same slots on desktop and Android.
+    pub fn toolbar(
+        &self,
+        ui: &mut egui::Ui,
+        plugins: tsunagi::identity::Plugins,
+        deck: &mut deck::Deck,
+    ) {
+        for (id, manifest) in INSTALLED {
+            if plugins.enabled(*id) {
+                deck.toolbar(ui, manifest);
+            }
+        }
+        for (manifest, _) in &self.extras {
+            deck.toolbar(ui, manifest);
         }
     }
-    // The bundled monospace face also contains common arrows and math symbols.
-    fonts
-        .families
-        .entry(egui::FontFamily::Proportional)
-        .or_default()
-        .push("Hack".into());
-    let mut bold = fonts.families[&egui::FontFamily::Proportional].clone();
-    bold.insert(0, "Source Sans Pro Bold".into());
-    fonts.font_data.insert(
-        "Source Sans Pro Bold".into(),
-        egui::FontData::from_static(include_bytes!("../fonts/SourceSansPro-Bold.ttf")).into(),
-    );
-    fonts
-        .families
-        .insert(egui::FontFamily::Name("Bold".into()), bold);
-    fonts
 }
+
+/// Built-in plugin manifests and their runtime subscription switches.
+pub const INSTALLED: &[(tsunagi::identity::Plugin, &deck::Manifest)] = &[
+    (tsunagi::identity::Plugin::Vpn, &vpn::MANIFEST),
+    (tsunagi::identity::Plugin::Airs, &airs::MANIFEST),
+];

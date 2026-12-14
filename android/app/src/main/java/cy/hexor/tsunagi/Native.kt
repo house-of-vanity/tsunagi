@@ -4,9 +4,11 @@ import android.content.Context
 
 /** OS entry points. Network commands and all views live in the Rust library. */
 internal object Native {
+    const val INVITATION_LIMIT = 1536
     init { System.loadLibrary("tsunagi_android") }
     external fun trust(context: Context)
     external fun start(service: MeshVpn, context: Context, state: String, cache: String, addresses: String, metered: Boolean): Long
+    external fun readySession(): Long
     external fun failed(instance: Long): Boolean
     external fun stop(instance: Long)
     external fun disconnectExit(instance: Long, network: String, peer: String): Boolean

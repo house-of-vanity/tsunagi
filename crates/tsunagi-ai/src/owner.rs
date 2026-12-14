@@ -203,6 +203,9 @@ impl Service {
         call: AiCall,
         chat: Option<[u8; 16]>,
     ) -> Result<AiReply, String> {
+        if !self.agent.plugins().airs {
+            return Err("Airs is disabled on this device".into());
+        }
         let result = match (&call, endpoint.meta.badge) {
             (AiCall::Models { .. }, EndpointBadge::Local) => {
                 provider::call_session(&self.registry.http, endpoint, call.clone(), chat).await
@@ -248,6 +251,9 @@ impl Service {
     }
     /// Handle a local tray worker message on the protected agent IPC socket.
     pub fn worker_message(&self, raw: &str) -> Result<String, String> {
+        if !self.agent.plugins().airs {
+            return Err("Airs is disabled on this device".into());
+        }
         let msg = serde_json::from_str(raw).map_err(|_| "Invalid worker request")?;
         serde_json::to_string(&self.broker.message(msg)?)
             .map_err(|_| "Invalid worker response".into())

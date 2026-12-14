@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{Error, Result};
 use crate::identity::NetworkId;
@@ -122,6 +122,7 @@ impl CacheStore {
             .map_err(|err| format!("cache schema is unusable: {err}"))?;
         }
 
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS group_contacts(peer BLOB PRIMARY KEY, contact BLOB NOT NULL)").map_err(|e| e.to_string())?;
         Ok(Self {
             conn,
             path: path.to_path_buf(),
@@ -139,6 +140,28 @@ impl CacheStore {
     /// Path of the underlying file.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub(super) fn group_contact(&self, peer: iroh::EndpointId) -> Result<Option<Vec<u8>>> {
+        self.conn
+            .query_row(
+                "SELECT contact FROM group_contacts WHERE peer=?1",
+                [peer.as_bytes().as_slice()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| Error::Storage(e.to_string()))
+    }
+
+    pub(super) fn cache_group_contact(&self, peer: iroh::EndpointId, data: &[u8]) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO group_contacts VALUES(?1,?2)",
+                params![peer.as_bytes().as_slice(), data],
+            )
+            .map_err(|e| Error::Storage(e.to_string()))?;
+        self.conn.execute("DELETE FROM group_contacts WHERE rowid IN (SELECT rowid FROM group_contacts ORDER BY rowid DESC LIMIT -1 OFFSET ?1)",[crate::config::GROUP_HISTORY_LIMIT as i64]).map_err(|e| Error::Storage(e.to_string()))?;
+        Ok(())
     }
 
     /// Records an address hint, keeping at most `max_per_peer` newest entries.

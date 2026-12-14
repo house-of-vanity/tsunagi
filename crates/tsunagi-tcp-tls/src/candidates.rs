@@ -83,8 +83,17 @@ pub fn listen(port: u16) -> std::io::Result<tokio::net::TcpListener> {
         socket.listen(128)?;
         Ok(socket.into())
     };
-    let socket =
-        ipv6().or_else(|_| std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, port)))?;
+    let socket = ipv6().or_else(|error| {
+        // A busy dual-stack port belongs to another listener. Only fall
+        // back to IPv4 if the host cannot provide IPv6 on this socket.
+        if matches!(
+            error.kind(),
+            std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
+        ) {
+            return Err(error);
+        }
+        std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, port))
+    })?;
     socket.set_nonblocking(true)?;
     tokio::net::TcpListener::from_std(socket)
 }

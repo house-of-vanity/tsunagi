@@ -90,6 +90,9 @@ impl Agent {
         call: AiCall,
     ) -> Result<AiReply, String> {
         let (keys, stop, mesh) = {
+            if !self.plugins().airs {
+                return Err("Airs is disabled on this device".into());
+            }
             let networks = self.inner.networks.read().await;
             let handle = networks.get(&network).ok_or("Network is inactive")?;
             (
@@ -211,6 +214,9 @@ pub(super) async fn read_reply(
 }
 
 async fn admitted(inner: &Inner, network: NetworkId, call: AiCall) -> Result<AiReply, String> {
+    if !inner.plugins().airs {
+        return Err("Airs is disabled on this device".into());
+    }
     let host = inner.ai_host.get().ok_or("No published endpoints")?;
     let profile = inner
         .storage

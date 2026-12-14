@@ -2955,6 +2955,9 @@ impl Runtime {
                 .agent
                 .upgrade()
                 .and_then(|agent| {
+                    if !agent.plugins().airs {
+                        return None;
+                    }
                     agent.ai_host.get().and_then(|host| {
                         self.params
                             .profile

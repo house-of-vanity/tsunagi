@@ -78,7 +78,7 @@ fn rgba(color: [u8; 3]) -> Vec<u8> {
 fn colour_of(health: Health) -> [u8; 3] {
     match health {
         Health::Disconnected => DARK_RED,
-        Health::Connected => BLUE,
+        Health::Connected | Health::Ready => BLUE,
         Health::RangeConflict | Health::InterfaceError => [0xd9, 0x91, 0x20],
         Health::ExitNode => GREEN,
     }

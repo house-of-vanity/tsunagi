@@ -25,10 +25,17 @@ use std::{
 };
 use tokio::sync::{Mutex, Notify, Semaphore};
 use zeroize::Zeroizing;
+mod invitation;
 mod private;
+mod services;
+pub(crate) const SERVICE_ALPN: &[u8] = services::ALPN;
+use crate::identity::{Plugin, Plugins};
+pub(super) use invitation::discovery;
 pub(super) use private::accept_private;
+pub(super) use services::accept as accept_service;
 
 pub(crate) const ALPN: &[u8] = b"tsunagi/device-group/2";
+pub(crate) const INVITATION_ALPN: &[u8] = b"tsunagi/invite/1";
 const EXCHANGE: Duration = Duration::from_secs(30);
 fn now() -> u64 {
     SystemTime::now()
@@ -53,6 +60,8 @@ pub(crate) struct Local {
     previous: Option<Book>,
     pending: Vec<Pending>,
     names: BTreeMap<EndpointId, String>,
+    #[serde(skip)]
+    extra: invitation::Settings,
 }
 impl Local {
     fn offer(&mut self, peer: EndpointId, name: String) -> Result<Pending> {
@@ -79,7 +88,12 @@ impl Local {
         self.book.knew(peer) || self.previous.as_ref().is_some_and(|b| b.knew(peer))
     }
     pub(crate) fn save(&self, store: &StateStore) -> Result<()> {
-        store.set_setting("device_group_v1", &hex::encode(bytes(self)?))
+        let value = if self.extra.is_default() {
+            hex::encode(bytes(self)?)
+        } else {
+            format!("v2:{}", hex::encode(bytes(&(self, &self.extra))?))
+        };
+        store.set_setting("device_group_v1", &value)
     }
     fn fresh(id: EndpointId) -> Self {
         Self {
@@ -87,6 +101,7 @@ impl Local {
             previous: None,
             pending: Vec::new(),
             names: Default::default(),
+            extra: Default::default(),
         }
     }
     fn single(&self) -> Result<bool> {
@@ -97,8 +112,10 @@ impl Local {
             self.previous = Some(std::mem::replace(&mut self.book, Book::solo(me)));
             self.pending.clear();
             self.names.clear();
+            self.extra.clear_admissions();
         }
         self.pending.retain(|p| p.expires > now());
+        self.extra.prune(self.book.digest()?, now());
         Ok(())
     }
 }
@@ -107,15 +124,30 @@ pub(super) struct Runtime {
     local: Mutex<Local>,
     pub(super) wake: Notify,
     permits: Arc<Semaphore>,
+    bootstrap_permits: Arc<Semaphore>,
+    services: services::Services,
+    service_permits: Arc<Semaphore>,
+    join_operation: Mutex<()>,
     ai_pushes: Arc<Semaphore>,
     exported: Mutex<Option<(i64, Hash)>>,
     live_profiles: Mutex<BTreeMap<EndpointId, (EndpointId, std::time::Instant)>>,
     code: Mutex<Option<(PairingCode, u64, Hash)>>,
+    subscriptions: tokio::sync::watch::Sender<Plugins>,
+    online: Mutex<BTreeMap<EndpointId, std::time::Instant>>,
 }
 impl Runtime {
     pub(super) async fn load(storage: &Storage, id: EndpointId) -> Result<Self> {
         let mut local = storage
             .with_state(move |s| match s.get_setting("device_group_v1")? {
+                Some(raw) if raw.starts_with("v2:") => {
+                    let data =
+                        hex::decode(&raw[3..]).map_err(|_| reject("Invalid device group store"))?;
+                    let (mut local, extra): (Local, invitation::Settings) =
+                        postcard::from_bytes(&data)
+                            .map_err(|_| reject("Unreadable device group store"))?;
+                    local.extra = extra;
+                    Ok(local)
+                }
                 Some(raw) => postcard::from_bytes(
                     &hex::decode(raw).map_err(|_| reject("Invalid device group store"))?,
                 )
@@ -129,9 +161,15 @@ impl Runtime {
             .await?;
         local.normalize(id)?;
         Ok(Self {
+            subscriptions: tokio::sync::watch::channel(local.extra.plugins).0,
+            online: Default::default(),
             local: Mutex::new(local),
             wake: Notify::new(),
             permits: Arc::new(Semaphore::new(8)),
+            join_operation: Mutex::new(()),
+            services: Default::default(),
+            service_permits: Arc::new(Semaphore::new(8)),
+            bootstrap_permits: Arc::new(Semaphore::new(4)),
             ai_pushes: Arc::new(Semaphore::new(8)),
             exported: Default::default(),
             live_profiles: Default::default(),
@@ -167,6 +205,24 @@ enum Query {
         head: Hash,
         names: ProfileNames,
     },
+    Redeem {
+        code: PairingCode,
+        signature: Signature,
+        #[serde(deserialize_with = "crate::identity::group_bounds::name")]
+        name: String,
+        contact: invitation::Contact,
+    },
+    Receipt(Nonce),
+    SyncSettings {
+        head: Hash,
+        known: Option<Hash>,
+        vpn: bool,
+    },
+    CancelRequest(Nonce),
+    Directory {
+        head: Hash,
+        contact: invitation::Contact,
+    },
 }
 #[derive(Serialize, Deserialize)]
 enum ObjectRequest {
@@ -195,6 +251,15 @@ enum Reply {
     ),
     Object(ProfileObject),
     ProfileNames(Hash, ProfileNames),
+    Admission(Book, EndpointId),
+    PendingApproval,
+    Declined,
+    Directory(
+        #[serde(
+            deserialize_with = "crate::identity::group_bounds::list::<_,_,{crate::config::GROUP_MEMBER_LIMIT}>"
+        )]
+        Vec<invitation::Contact>,
+    ),
 }
 
 impl Agent {
@@ -208,6 +273,9 @@ impl Agent {
             .collect()
     }
     pub(crate) async fn ai_group_head(&self, peer: EndpointId) -> Result<Hash> {
+        if !self.plugins().airs {
+            return Err(reject("Airs is disabled on this device"));
+        }
         let l = self.inner.group.local.lock().await;
         if !l.book.members()?.contains_key(&peer) {
             return Err(reject("Device is outside this group"));
@@ -431,6 +499,14 @@ impl Agent {
         let me = self.endpoint_id();
         match action {
             GroupAction::List => {}
+            GroupAction::CreateInvitation => self.create_invitation().await?,
+            GroupAction::JoinInvitation(code, plugins) => {
+                self.join_invitation(code, plugins).await?
+            }
+            GroupAction::SetPlugin(plugin, enabled) => self.set_plugin(plugin, enabled).await?,
+            GroupAction::UseCode(code) if code.expose().starts_with(PairingCode::PREFIX) => {
+                self.join_invitation(code, self.plugins()).await?;
+            }
             GroupAction::CreateCode => {
                 let head = self.inner.group.local.lock().await.book.digest()?;
                 *self.inner.group.code.lock().await =
@@ -486,30 +562,43 @@ impl Agent {
                 }
             }
             GroupAction::Accept(peer, nonce) => {
-                let pending = self
-                    .edit_group(move |l, _, _| {
-                        if !l.single()? || l.pending.iter().any(|p| p.accepted && p.nonce != nonce)
-                        {
-                            return Err(reject("Leave your current group before accepting"));
-                        }
-                        let p = l
-                            .pending
-                            .iter_mut()
-                            .find(|p| p.incoming && p.peer == peer && p.nonce == nonce)
-                            .ok_or_else(|| reject("Invitation expired"))?;
-                        p.accepted = true;
-                        Ok(p.clone())
-                    })
-                    .await?;
-                self.exchange_invite(&pending).await?;
+                if self.approve_invitation(peer, nonce).await? {
+                    self.inner.group.wake.notify_one();
+                } else {
+                    let pending = self
+                        .edit_group(move |l, _, _| {
+                            if !l.single()?
+                                || l.pending.iter().any(|p| p.accepted && p.nonce != nonce)
+                            {
+                                return Err(reject("Leave your current group before accepting"));
+                            }
+                            let p = l
+                                .pending
+                                .iter_mut()
+                                .find(|p| p.incoming && p.peer == peer && p.nonce == nonce)
+                                .ok_or_else(|| reject("Invitation expired"))?;
+                            p.accepted = true;
+                            Ok(p.clone())
+                        })
+                        .await?;
+                    self.exchange_invite(&pending).await?;
+                }
             }
             GroupAction::Dismiss(peer, nonce) => {
-                self.edit_group(move |l, _, _| {
-                    l.pending.retain(|p| p.peer != peer || p.nonce != nonce);
-                    Ok(())
-                })
-                .await?;
-                let _ = self.group_rpc(peer, &Query::Dismiss(nonce)).await;
+                let (legacy, outgoing) = self
+                    .edit_group(move |l, _, _| {
+                        let legacy = l.pending.iter().any(|p| p.peer == peer && p.nonce == nonce);
+                        let outgoing = l.extra.joining(peer, nonce);
+                        l.pending.retain(|p| p.peer != peer || p.nonce != nonce);
+                        l.extra.dismiss(peer, nonce);
+                        Ok((legacy, outgoing))
+                    })
+                    .await?;
+                if legacy {
+                    let _ = self.group_rpc(peer, &Query::Dismiss(nonce)).await;
+                } else if outgoing {
+                    let _ = self.group_rpc(peer, &Query::CancelRequest(nonce)).await;
+                }
             }
             GroupAction::Leave => {
                 self.unlink_device(me, vec![]).await?;
@@ -532,17 +621,21 @@ impl Agent {
         }
         let local = self.inner.group.local.lock().await;
         let roster = local.book.members()?;
+        let online = self.inner.group.online.lock().await.clone();
         let device = |id: EndpointId, fallback: Option<&String>| GroupDevice {
             id,
             name: peers.get(&id).or(fallback).cloned().unwrap_or_default(),
-            online: peers.contains_key(&id),
+            online: peers.contains_key(&id)
+                || online
+                    .get(&id)
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(15)),
         };
         let members = roster
             .keys()
             .filter(|id| **id != me)
             .map(|id| device(*id, local.names.get(id)))
             .collect();
-        let invites: Vec<_> = local
+        let mut invites: Vec<_> = local
             .pending
             .iter()
             .filter(|p| p.expires > now())
@@ -560,6 +653,8 @@ impl Agent {
                 })
             })
             .collect::<Result<_>>()?;
+        invites.extend(local.extra.invites(&local.book)?);
+        let identity = hex::encode(Sha256::digest(bytes(&local.book.origin)?));
         let known: BTreeSet<_> = peers
             .keys()
             .copied()
@@ -585,6 +680,8 @@ impl Agent {
             .map(|(code, expiry, _)| (code.clone(), *expiry));
         drop(issued);
         Ok(DeviceGroup {
+            plugins: self.plugins(),
+            identity,
             code,
             members,
             candidates,
@@ -636,10 +733,22 @@ impl Agent {
         Ok(())
     }
     async fn group_rpc(&self, peer: EndpointId, query: &Query) -> Result<Reply> {
+        let addr = self.group_address(peer).await;
+        self.group_rpc_at(addr, query).await
+    }
+    async fn group_rpc_at(&self, addr: iroh::EndpointAddr, query: &Query) -> Result<Reply> {
+        let alpn = if matches!(
+            query,
+            Query::Redeem { .. } | Query::Receipt(_) | Query::CancelRequest(_)
+        ) {
+            INVITATION_ALPN
+        } else {
+            ALPN
+        };
         let result = tokio::time::timeout(EXCHANGE, async {
             let conn = self
                 .endpoint()
-                .connect(peer, ALPN)
+                .connect(addr, alpn)
                 .await
                 .map_err(|_| reject("Device is unreachable or does not support pairing"))?;
             let (mut s, mut r) = conn
@@ -660,6 +769,48 @@ impl Agent {
     }
     async fn group_query(&self, peer: EndpointId, q: Query) -> Result<Reply> {
         match q {
+            Query::Redeem {
+                code,
+                signature,
+                name,
+                contact,
+            } => {
+                self.redeem_invitation(peer, code, signature, name, contact)
+                    .await
+            }
+            Query::Directory { head, contact } => self.contact_directory(peer, head, contact).await,
+            Query::CancelRequest(nonce) => {
+                if self
+                    .inner
+                    .group
+                    .local
+                    .lock()
+                    .await
+                    .extra
+                    .awaiting(peer, nonce)
+                {
+                    self.edit_group(move |l, _, _| {
+                        l.extra.dismiss(peer, nonce);
+                        Ok(())
+                    })
+                    .await?;
+                }
+                Ok(Reply::Ok)
+            }
+            Query::Receipt(nonce) => {
+                let l = self.inner.group.local.lock().await;
+                if l.book.members()?.get(&peer) != Some(&nonce) {
+                    return Ok(if l.extra.awaiting(peer, nonce) {
+                        Reply::PendingApproval
+                    } else {
+                        Reply::Declined
+                    });
+                }
+                Ok(Reply::Admission(
+                    l.book.clone(),
+                    self.profiles().await?.active,
+                ))
+            }
             Query::ProfileNames { head, names } => {
                 let local = self.inner.group.local.lock().await;
                 if local.book.digest()? != head || !local.book.members()?.contains_key(&peer) {
@@ -679,6 +830,9 @@ impl Agent {
                 Ok(Reply::ProfileNames(head, names))
             }
             Query::ClaimCode(code, name) => {
+                if code.expose().starts_with(PairingCode::PREFIX) {
+                    return Err(reject("Use the invitation approval flow"));
+                }
                 use subtle::ConstantTimeEq;
                 let mut issued = self.inner.group.code.lock().await;
                 let head = issued
@@ -773,12 +927,14 @@ impl Agent {
             Query::Dismiss(nonce) => {
                 self.edit_group(move |l, _, _| {
                     l.pending.retain(|p| p.peer != peer || p.nonce != nonce);
+                    l.extra.dismiss(peer, nonce);
                     Ok(Reply::Ok)
                 })
                 .await
             }
             Query::Roster(book) => self.merge_roster(peer, book).await.map(Reply::Roster),
-            Query::Pull { head, known } => {
+            Query::Pull { head, known } | Query::SyncSettings { head, known, .. } => {
+                let vpn = !matches!(q, Query::SyncSettings { vpn: false, .. });
                 let guard = self.inner.group.local.lock().await;
                 if guard.book.digest()? != head || !guard.book.members()?.contains_key(&peer) {
                     return Err(reject("Device is outside the current group"));
@@ -791,13 +947,17 @@ impl Agent {
                     .storage
                     .with_state(move |s| {
                         let version = s.group_data_version()?;
-                        if let Some((v, h)) = previous
+                        if vpn
+                            && let Some((v, h)) = previous
                             && v == version
                             && Some(h) == known
                         {
                             return Ok((v, h, None));
                         }
-                        let vault = s.export_vault(id)?;
+                        let mut vault = s.export_vault(id)?;
+                        if !vpn {
+                            vault.omit_networks();
+                        }
                         let hash = Sha256::digest(Zeroizing::new(bytes(&vault)?).as_slice()).into();
                         Ok((
                             s.group_data_version()?,
@@ -806,7 +966,9 @@ impl Agent {
                         ))
                     })
                     .await?;
-                *cache = Some((version, hash));
+                if vpn {
+                    *cache = Some((version, hash));
+                }
                 Ok(vault.map_or(Reply::Unchanged, |v| Reply::Vault(head, v)))
             }
         }
@@ -923,9 +1085,28 @@ impl Agent {
             return Ok(None);
         }
         let head = merged.digest()?;
-        let result = match self.group_rpc(peer, &Query::Pull { head, known }).await? {
+        let plugins = self.plugins();
+        let v2 = self
+            .inner
+            .group
+            .local
+            .lock()
+            .await
+            .extra
+            .shared_workspace
+            .is_some();
+        let query = if !plugins.vpn || v2 {
+            Query::SyncSettings {
+                head,
+                known,
+                vpn: plugins.vpn,
+            }
+        } else {
+            Query::Pull { head, known }
+        };
+        let result = match self.group_rpc(peer, &query).await? {
             Reply::Unchanged => Ok(known),
-            Reply::Vault(scope, vault) if scope == head => {
+            Reply::Vault(scope, mut vault) if scope == head => {
                 let hash = Sha256::digest(Zeroizing::new(bytes(&vault)?).as_slice()).into();
                 let _life = self.inner.lifecycle.lock().await;
                 let local = self.inner.group.local.lock().await;
@@ -934,13 +1115,27 @@ impl Agent {
                 }
                 let id = self.endpoint_id();
                 let retired = local.book.replacements();
+                if plugins.vpn != self.plugins().vpn {
+                    return Ok(None);
+                }
+                if !self.plugins().vpn {
+                    vault.omit_networks();
+                }
+                let workspace = local.extra.shared_workspace;
                 let (changed, rebind) = self
                     .inner
                     .storage
                     .with_state(move |s| {
                         let before = s.profiles()?.active;
                         let changed = s.import_vault(id, vault, retired)?;
-                        Ok((changed, changed && s.profiles()?.active != before))
+                        if let Some(p) = workspace
+                            && before != p
+                            && s.profiles()?.entries.iter().any(|entry| entry.id == p)
+                        {
+                            s.select_profile(&crate::identity::ProfileAction::Select(p))?;
+                        }
+                        let rebind = s.profiles()?.active != before;
+                        Ok((changed || rebind, rebind))
                     })
                     .await?;
                 drop(local);
@@ -955,6 +1150,7 @@ impl Agent {
         // roster exchange must continue; retry on later rounds after upgrades.
         let _ =
             tokio::time::timeout(Duration::from_secs(3), self.sync_profile_names(peer, head)).await;
+        let _ = tokio::time::timeout(Duration::from_secs(3), self.sync_contacts(peer, head)).await;
         Ok(result)
     }
     async fn sync_profile_names(&self, peer: EndpointId, head: Hash) -> Result<()> {
@@ -992,66 +1188,101 @@ pub(super) fn start(agent: &Agent) {
 }
 async fn run(weak: Weak<Inner>) {
     let mut seen = BTreeMap::new();
+    let mut catalogues = tokio::task::JoinSet::new();
+    let mut fetching = BTreeSet::new();
     let mut replication = tokio::task::JoinSet::new();
     let mut syncing = BTreeSet::new();
+    let mut invitations = tokio::task::JoinSet::new();
+    let mut exchanging = BTreeSet::new();
+    let mut receipt = tokio::task::JoinSet::new();
     loop {
         let Some(inner) = weak.upgrade() else { return };
         let agent = Agent { inner };
+        let local = agent.inner.group.local.lock().await.clone();
+        let members = local.book.members().unwrap_or_default();
+        seen.retain(|id, _| members.contains_key(id));
         while let Some(Ok(peer)) = replication.try_join_next() {
             syncing.remove(&peer);
         }
-        let work = async {
-            let local = agent.inner.group.local.lock().await.clone();
-            for p in local.pending.iter().filter(|p| p.expires > now()) {
-                let _ = agent.exchange_invite(p).await;
+        // A dial to an offline peer may take the entire exchange timeout. Each
+        // live member must still be able to finish and start its own next round.
+        while let Some(Ok((peer, result))) = catalogues.try_join_next() {
+            fetching.remove(&peer);
+            if !members.contains_key(&peer) {
+                continue;
             }
-            let book = agent.inner.group.local.lock().await.book.clone();
-            if let Ok(members) = book.members() {
-                let mut tasks = tokio::task::JoinSet::new();
-                for id in members
-                    .keys()
-                    .copied()
-                    .filter(|p| *p != agent.endpoint_id())
-                {
-                    let agent = agent.clone();
-                    let group = book.clone();
-                    let known = seen.get(&id).copied();
-                    tasks.spawn(async move {
-                        let result = agent.sync_device(id, group, known).await;
-                        (id, result)
-                    });
-                }
-                while let Some(result) = tasks.join_next().await {
-                    if let Ok((id, Ok(value))) = result {
-                        if let Some(hash) = value {
-                            seen.insert(id, hash);
-                            if replication.len() < GROUP_MEMBER_LIMIT && syncing.insert(id) {
-                                let agent = agent.clone();
-                                replication.spawn(async move {
-                                    if let Ok(head) = agent.ai_group_head(id).await {
-                                        let _ = tokio::time::timeout(
-                                            Duration::from_secs(90),
-                                            agent.sync_ai_objects(id, head),
-                                        )
-                                        .await;
-                                    }
-                                    id
-                                });
-                            }
-                        } else {
-                            seen.remove(&id);
-                        }
+            match result {
+                Ok(Some(hash)) => {
+                    seen.insert(peer, hash);
+                    agent
+                        .inner
+                        .group
+                        .online
+                        .lock()
+                        .await
+                        .insert(peer, std::time::Instant::now());
+                    if syncing.len() < GROUP_MEMBER_LIMIT && syncing.insert(peer) {
+                        let agent = agent.clone();
+                        replication.spawn(async move {
+                            agent.sync_services(peer).await;
+                            peer
+                        });
                     }
                 }
-                seen.retain(|id, _| members.contains_key(id));
+                Ok(None) => {
+                    seen.remove(&peer);
+                }
+                Err(_) => {}
             }
-        };
-        tokio::select! {_ = agent.inner.shutdown.wait()=>return,_=work=>{}}
-        tokio::select! {_=agent.inner.shutdown.wait()=>return,_=agent.inner.group.wake.notified()=>{},_=tokio::time::sleep(Duration::from_secs(3))=>{}}
+        }
+        for peer in members
+            .keys()
+            .copied()
+            .filter(|p| *p != agent.endpoint_id())
+        {
+            if fetching.len() >= GROUP_MEMBER_LIMIT || !fetching.insert(peer) {
+                continue;
+            }
+            let agent = agent.clone();
+            let book = local.book.clone();
+            let known = seen.get(&peer).copied();
+            catalogues.spawn(async move { (peer, agent.sync_device(peer, book, known).await) });
+        }
+        while let Some(Ok(peer)) = invitations.try_join_next() {
+            exchanging.remove(&peer);
+        }
+        for pending in local.pending.into_iter().filter(|p| p.expires > now()) {
+            if exchanging.len() >= GROUP_MEMBER_LIMIT || !exchanging.insert(pending.peer) {
+                continue;
+            }
+            let agent = agent.clone();
+            invitations.spawn(async move {
+                let _ = agent.exchange_invite(&pending).await;
+                pending.peer
+            });
+        }
+        let _ = receipt.try_join_next();
+        if local.extra.has_join_request() && receipt.is_empty() {
+            let agent = agent.clone();
+            receipt.spawn(async move {
+                let _ = agent.collect_receipt().await;
+            });
+        }
+        tokio::select! {
+            _=agent.inner.shutdown.wait()=>return,
+            _=agent.inner.group.wake.notified()=>{},
+            _=tokio::time::sleep(Duration::from_secs(3))=>{},
+        }
     }
 }
 pub(super) fn accept(inner: &Arc<Inner>, conn: Connection) {
-    let Ok(permit) = inner.group.permits.clone().try_acquire_owned() else {
+    let bootstrap = conn.alpn() == INVITATION_ALPN;
+    let permits = if bootstrap {
+        &inner.group.bootstrap_permits
+    } else {
+        &inner.group.permits
+    };
+    let Ok(permit) = permits.clone().try_acquire_owned() else {
         return;
     };
     let a = Agent {
@@ -1067,14 +1298,27 @@ pub(super) fn accept(inner: &Arc<Inner>, conn: Connection) {
                     || local.pending.iter().any(|p| p.peer == peer)
                     || local.previous.as_ref().is_some_and(|b| b.knew(peer))
             };
-            if !known && !a.group_peers().await.contains_key(&peer) {
+            if !bootstrap && !known && !a.group_peers().await.contains_key(&peer) {
                 return Err(reject("Unknown pairing device"));
             }
             let (mut s, mut r) = conn
                 .accept_bi()
                 .await
                 .map_err(|_| reject("Missing group stream"))?;
-            let q: Query = read(&mut r, a.inner.limits.max_frame_len, GROUP_BUNDLE_LIMIT).await?;
+            let q: Query = read(
+                &mut r,
+                a.inner.limits.max_frame_len,
+                if bootstrap { 4096 } else { GROUP_BUNDLE_LIMIT },
+            )
+            .await?;
+            if bootstrap
+                != matches!(
+                    q,
+                    Query::Redeem { .. } | Query::Receipt(_) | Query::CancelRequest(_)
+                )
+            {
+                return Err(reject("An invitation is required"));
+            }
             let reply = a
                 .group_query(peer, q)
                 .await

@@ -241,6 +241,8 @@ impl EndpointAdapter {
                 crate::ai::ALPN.to_vec(),
                 crate::ai::PRIVATE_ALPN.to_vec(),
                 crate::agent::group::ALPN.to_vec(),
+                crate::agent::group::INVITATION_ALPN.to_vec(),
+                crate::agent::group::SERVICE_ALPN.to_vec(),
             ]);
 
         builder = match config.transport {

@@ -250,18 +250,24 @@ fn dependencies(ui: &mut egui::Ui) {
         for (name, license) in [
             (
                 "Noto Sans, Armenian and Georgian",
-                include_str!("../fonts/NotoSans-OFL.txt"),
+                include_str!("../../tsunagi-ui-kit/fonts/NotoSans-OFL.txt"),
             ),
             (
                 "Noto Sans CJK",
-                include_str!("../fonts/NotoSansCJK-OFL.txt"),
+                include_str!("../../tsunagi-ui-kit/fonts/NotoSansCJK-OFL.txt"),
             ),
             (
                 "Noto Symbols 2",
-                include_str!("../fonts/NotoSansSymbols2-OFL.txt"),
+                include_str!("../../tsunagi-ui-kit/fonts/NotoSansSymbols2-OFL.txt"),
             ),
-            ("Noto Emoji", include_str!("../fonts/NotoEmoji-OFL.txt")),
-            ("Source Sans Pro", include_str!("../fonts/OFL.txt")),
+            (
+                "Noto Emoji",
+                include_str!("../../tsunagi-ui-kit/fonts/NotoEmoji-OFL.txt"),
+            ),
+            (
+                "Source Sans Pro",
+                include_str!("../../tsunagi-ui-kit/fonts/OFL.txt"),
+            ),
         ] {
             ui.collapsing(name, |ui| {
                 ui.add(egui::Label::new(license).wrap());

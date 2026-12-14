@@ -57,7 +57,7 @@ fn click(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
 }
 
 #[test]
-fn main_screen_opens_ai_settings_and_profile_choices_on_portrait_and_landscape() {
+fn airs_tile_opens_its_settings_on_portrait_and_landscape() {
     use crate::{
         service::State,
         view::{Phone, configure},
@@ -90,24 +90,8 @@ fn main_screen_opens_ai_settings_and_profile_choices_on_portrait_and_landscape()
         };
         draw(&mut phone, vec![]);
         let frame = draw(&mut phone, vec![]);
-        let profiles = position(&frame, "Default · phone");
-        let settings = position(&frame, "AI settings");
-        assert!(profiles.x < settings.x && settings.x < width && settings.y < 115.);
-        for pressed in [true, false] {
-            draw(&mut phone, click(profiles, pressed));
-        }
-        let frame = draw(&mut phone, vec![]);
-        assert!(position(&frame, "Create profile").x < width);
-        draw(
-            &mut phone,
-            vec![egui::Event::Key {
-                key: egui::Key::Escape,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Default::default(),
-            }],
-        );
+        let settings = position(&frame, "Endpoints");
+        assert!(settings.x < width && position(&frame, "Plugins").x < width);
         for pressed in [true, false] {
             draw(&mut phone, click(settings, pressed));
         }
@@ -121,7 +105,7 @@ fn main_screen_opens_ai_settings_and_profile_choices_on_portrait_and_landscape()
         assert!(phone.back().is_none());
         draw(&mut phone, vec![]);
         let frame = draw(&mut phone, vec![]);
-        assert!(position(&frame, "AI settings").y < 115.);
+        assert!(position(&frame, "Endpoints").y < height);
     }
 }
 

@@ -130,7 +130,7 @@ impl Inner {
     /// Called under the lifecycle lock after startup: an initially
     /// control-only agent creates its one interface on first enablement.
     async fn ensure_interface(self: &Arc<Self>) {
-        if self.interface.get().is_some() {
+        if !self.plugins().vpn || self.interface.get().is_some() {
             return;
         }
         if let Some(factory) = self.config.tun_factory.clone() {
@@ -204,6 +204,9 @@ impl PacketCarrier for Carrier {
         let Some(inner) = self.0.upgrade() else {
             return false;
         };
+        if !inner.plugins().vpn {
+            return false;
+        }
         // Every routed IP packet enters the same internal cipher, whatever
         // physical carrier currently supplies the logical peer link.
         inner
@@ -228,6 +231,9 @@ impl PacketSink for Sink {
             let Some(inner) = self.0.upgrade() else {
                 return;
             };
+            if !inner.plugins().vpn {
+                return;
+            }
             if speed::receive_packet(&inner, network, peer, &packet) {
                 return;
             }
@@ -299,7 +305,7 @@ impl TransportContext for TransportCtx {
             let Some(inner) = self.0.upgrade() else {
                 return false;
             };
-            if !inner.networks.read().await.contains_key(&network) {
+            if !inner.plugins().vpn || !inner.networks.read().await.contains_key(&network) {
                 return false;
             }
             inner
@@ -419,6 +425,9 @@ impl Agent {
         receive.await.map_err(|_| Error::Stopped)?
     }
     fn effective_protocols(&self, saved: Option<&Vec<String>>) -> Vec<String> {
+        if !self.plugins().vpn {
+            return Vec::new();
+        }
         saved
             .or(self.inner.config.default_protocols.as_ref())
             .cloned()
@@ -467,6 +476,11 @@ impl Agent {
             }
         }
         let _lifecycle = self.inner.lifecycle.lock().await;
+        if !self.plugins().vpn {
+            return Err(Error::Rejected {
+                reason: "Enable the VPN plugin first".into(),
+            });
+        }
         self.inner
             .storage
             .set_protocols(network_id, protocols.clone())
@@ -723,6 +737,9 @@ impl Agent {
     /// One agent, one interface, so this is not asked per network: a packet
     /// on it may belong to any of them.
     pub fn overlay(&self) -> Option<OverlayStatus> {
+        if !self.plugins().vpn {
+            return None;
+        }
         let interface = self.inner.interface.get()?;
         Some(OverlayStatus {
             interface: interface.name().to_string(),
@@ -1040,6 +1057,12 @@ impl Agent {
                 &self.inner.limits,
             )?;
         }
+        let vpn = self.plugins().vpn;
+        let routes = if vpn {
+            self.inner.routes.clone()
+        } else {
+            Arc::new(crate::overlay::RoutingTable::new())
+        };
         let range = self.desired_range(network_id).await?;
         let exit = crate::overlay::ExitPolicy {
             offer: stored.as_ref().is_some_and(|s| s.exit_node),
@@ -1049,7 +1072,7 @@ impl Agent {
                 .and_then(|bytes| EndpointId::from_bytes(&bytes).ok()),
         };
         if let Some(range) = range {
-            let conflicts = self.inner.routes.overlapping_networks(network_id, range);
+            let conflicts = routes.overlapping_networks(network_id, range);
             if !conflicts.is_empty() {
                 return Err(Error::NetworkRangeConflict {
                     network: network_id,
@@ -1058,8 +1081,7 @@ impl Agent {
                 });
             }
         }
-        self.inner
-            .routes
+        routes
             .set_network(
                 network_id,
                 crate::overlay::NetworkRoutes {
@@ -1071,21 +1093,18 @@ impl Agent {
             .map_err(|err| Error::Rejected {
                 reason: err.to_string(),
             })?;
-        let mut backends = Vec::new();
+        let mut backends: Vec<Arc<dyn crate::discovery::NetworkDiscovery>> =
+            vec![group::discovery(self)];
         if let Some(discovery) = &self.inner.config.discovery {
             backends.push(discovery.clone());
         }
         if let Some(dht) = &self.inner.config.dht {
             backends.push(dht.for_network(&keys));
         }
-        let discovery = if backends.is_empty() {
-            None
-        } else {
-            Some(
-                Arc::new(crate::discovery::CompositeDiscovery::new(backends))
-                    as Arc<dyn crate::discovery::NetworkDiscovery>,
-            )
-        };
+        let discovery = Some(
+            Arc::new(crate::discovery::CompositeDiscovery::new(backends))
+                as Arc<dyn crate::discovery::NetworkDiscovery>,
+        );
 
         let broadcast = stored.as_ref().is_none_or(|stored| stored.broadcast);
         let protocols =
@@ -1110,10 +1129,10 @@ impl Agent {
             discovery_interval: self.inner.config.discovery_interval,
             discovery_policy: self.inner.config.discovery_policy.clone(),
             available_carriers: self.inner.config.carriers.clone(),
-            tunnel: self.inner.config.tunnel.clone(),
+            tunnel: self.inner.config.tunnel.clone().filter(|_| vpn),
             carriers: plugins.clone(),
-            routes: Arc::clone(&self.inner.routes),
-            interface: self.inner.interface.get().cloned(),
+            routes,
+            interface: self.inner.interface.get().cloned().filter(|_| vpn),
             hostname: self.inner.read_hostname(),
             transport: self.inner.transport.get().cloned(),
             device_secret: self.inner.identity.signing_key(),
@@ -1129,7 +1148,7 @@ impl Agent {
         for plugin in &plugins {
             plugin.on_network_activated(network_id);
         }
-        if let Some(tunnel) = &self.inner.config.tunnel {
+        if vpn && let Some(tunnel) = &self.inner.config.tunnel {
             tunnel.on_network_activated(network_id);
         }
 
@@ -1557,7 +1576,7 @@ impl Agent {
         }
 
         // Release the directory so another instance can claim it right away.
-        self.inner.storage.release_ownership_lock();
+        self.inner.storage.close().await;
     }
 
     async fn command(&self, network_id: NetworkId, command: NetCommand) -> Result<()> {
@@ -1783,11 +1802,15 @@ async fn handle_incoming(inner: Arc<Inner>, incoming: iroh::endpoint::Incoming) 
         }
     };
     let peer = conn.remote_id();
+    if conn.alpn() == group::SERVICE_ALPN {
+        group::accept_service(&inner, conn);
+        return;
+    }
     if conn.alpn() == crate::ai::PRIVATE_ALPN {
         group::accept_private(&inner, conn);
         return;
     }
-    if conn.alpn() == group::ALPN {
+    if conn.alpn() == group::ALPN || conn.alpn() == group::INVITATION_ALPN {
         group::accept(&inner, conn);
         return;
     }

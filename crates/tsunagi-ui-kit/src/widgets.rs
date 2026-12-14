@@ -83,7 +83,8 @@ pub fn hint(response: Response, description: &str) -> Response {
 }
 
 /// A compact help button. Tapping reveals the same detail as desktop hover.
-pub(crate) fn info(ui: &mut Ui, description: &str) {
+/// Display a help icon.
+pub fn info(ui: &mut Ui, description: &str) {
     let r = ui.link(icon::INFO);
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, description));
     if r.clicked() && ui.ctx().os() == egui::os::OperatingSystem::Android {
@@ -173,7 +174,8 @@ pub fn menu_choice(ui: &mut Ui, label: &str, selected: bool) -> Response {
 }
 
 /// A field caption, or just its icon when the adjacent value is self-explanatory.
-pub(crate) fn field(ui: &mut Ui, glyph: &str, caption: &str, description: &str) {
+/// Display a labeled field.
+pub fn field(ui: &mut Ui, glyph: &str, caption: &str, description: &str) {
     let label = if caption.is_empty() {
         glyph.to_string()
     } else {
@@ -184,13 +186,16 @@ pub(crate) fn field(ui: &mut Ui, glyph: &str, caption: &str, description: &str) 
     hint(r, description);
 }
 
-pub(crate) fn network_id(ui: &mut Ui) {
+/// Display the network identity field label.
+pub fn network_id(ui: &mut Ui) {
     field(ui, icon::HASH, "", "Network ID");
 }
-pub(crate) fn range(ui: &mut Ui) {
+/// Display the address range field label.
+pub fn range(ui: &mut Ui) {
     field(ui, icon::TREE_STRUCTURE, "", "Network range (CIDR)");
 }
-pub(crate) fn device_address(ui: &mut Ui) {
+/// Display the device address label.
+pub fn device_address(ui: &mut Ui) {
     let glyph = if ui.ctx().os() == egui::os::OperatingSystem::Android {
         icon::DEVICE_MOBILE
     } else {
@@ -200,7 +205,8 @@ pub(crate) fn device_address(ui: &mut Ui) {
 }
 
 /// Paint a bounded line in a fixed cell, with an ellipsis for long hostnames.
-pub(crate) fn single_line(
+/// Display an editable single-line field.
+pub fn single_line(
     painter: &egui::Painter,
     cell: egui::Rect,
     align: egui::Align,

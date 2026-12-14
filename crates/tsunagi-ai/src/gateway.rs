@@ -66,6 +66,9 @@ async fn authorize_owner(State(state): State<Shared>, req: Request, next: Next) 
     let Some(s) = state.upgrade() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    if !s.agent.plugins().airs {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let Some(profile) = req
         .uri()
         .path()
@@ -187,6 +190,9 @@ async fn chat_state(
 }
 
 async fn admit_browser(State(state): State<Shared>, req: Request, next: Next) -> Response {
+    if !state.upgrade().is_some_and(|s| s.agent.plugins().airs) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let authority = req
         .headers()
         .get(header::HOST)

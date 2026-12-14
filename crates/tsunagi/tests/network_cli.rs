@@ -80,7 +80,15 @@ fn start_bare_peers(
         .arg(format!("127.0.0.1:{port}"))
         .args(["--log", "error", "--status-interval", "0"])
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        .stderr(std::process::Stdio::inherit());
+    for protocol in tsunagi_runtime::PROTOCOLS
+        .iter()
+        .filter(|p| p.options.iter().any(|o| o.key == "port"))
+    {
+        command
+            .arg("--protocol-option")
+            .arg(format!("{}:port=0", protocol.name));
+    }
     if let Some(range) = range {
         command.args(["--ipv4-range", range]);
     }

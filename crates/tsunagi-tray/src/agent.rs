@@ -48,7 +48,6 @@ pub(crate) struct AgentClient {
 
 enum DesktopCommand {
     Agent(Command),
-    Profile(ProfileAction),
     Group(tsunagi::identity::GroupAction),
 }
 
@@ -78,10 +77,6 @@ impl AgentClient {
         }
     }
 
-    /// Route an action result to the window's notification channel.
-    pub(crate) fn notify(&self, notice: Notice) {
-        let _ = lock(&self.notices).channel().send(notice);
-    }
     pub(crate) fn show_notices(&self, ctx: &egui::Context) {
         lock(&self.notices).show(ctx);
     }
@@ -101,9 +96,6 @@ impl AgentClient {
         self.enqueue(DesktopCommand::Agent(command));
     }
 
-    pub(crate) fn change_profile(&self, action: ProfileAction) {
-        self.enqueue(DesktopCommand::Profile(action));
-    }
     pub(crate) fn change_group(&self, action: tsunagi::identity::GroupAction) {
         self.enqueue(DesktopCommand::Group(action));
     }
@@ -160,10 +152,6 @@ async fn worker(
                 let socket = resolve_socket();
                 match command {
                     DesktopCommand::Agent(command) => run(&socket, command, &shared, &pending_copy, &notices, &ctx).await,
-                    DesktopCommand::Profile(action) => {
-                        let result = ipc::profiles(&socket, action).await;
-                        if let Err(e) = result { let _ = notices.send(Err(e.to_string())); }
-                    }
                     DesktopCommand::Group(action)=>{
                         let result=ipc::device_group(&socket,action).await;
                         if let Err(e) = result { let _ = notices.send(Err(e.to_string())); }
@@ -267,7 +255,7 @@ async fn run(
             .await
             .map(|report| {
                 format!(
-                    "forgot node claim v{}; cleanup queued to {} peers",
+                    "Forgot node claim v{}; cleanup queued to {} peers",
                     report.record_version, report.peers_told
                 )
             })
@@ -314,21 +302,21 @@ async fn run(
             enabled,
         } => ipc::set_broadcast(socket, &network_id, enabled)
             .await
-            .map(|on| format!("broadcast {}", if on { "on" } else { "off" }))
+            .map(|on| format!("Broadcast {}", if on { "on" } else { "off" }))
             .map_err(|err| err.to_string()),
         Command::SetExitOffer {
             network_id,
             enabled,
         } => ipc::set_exit_offer(socket, &network_id, enabled)
             .await
-            .map(|on| format!("exit node {}", if on { "on" } else { "off" }))
+            .map(|on| format!("Exit node {}", if on { "on" } else { "off" }))
             .map_err(|err| err.to_string()),
         Command::SetExitNode { network_id, peer } => {
             ipc::set_exit_node(socket, &network_id, peer.as_deref())
                 .await
                 .map(|peer| match peer {
-                    Some(_) => "now using the exit node".to_string(),
-                    None => "stopped using an exit node".to_string(),
+                    Some(_) => "Now using the exit node".to_string(),
+                    None => "Stopped using the exit node".to_string(),
                 })
                 .map_err(|err| err.to_string())
         }
@@ -358,11 +346,11 @@ async fn run(
             .map_err(|err| err.to_string()),
         Command::Leave { network_id } => ipc::leave_network(socket, &network_id)
             .await
-            .map(|report| format!("left {}", report.name))
+            .map(|report| format!("Left {}", report.name))
             .map_err(|err| err.to_string()),
         Command::SetHostname(name) => ipc::set_hostname(socket, &name)
             .await
-            .map(|accepted| format!("hostname: {accepted}"))
+            .map(|accepted| format!("Hostname: {accepted}"))
             .map_err(|err| err.to_string()),
         Command::CopySecret { network_id } => {
             match ipc::network_secret(socket, &network_id).await {
@@ -370,7 +358,7 @@ async fn run(
                 // banner text or any log line.
                 Ok(secret) => {
                     *lock(pending_copy) = Some(secret);
-                    Ok("secret copied to clipboard".to_string())
+                    Ok("Secret copied to clipboard".to_string())
                 }
                 Err(err) => Err(err.to_string()),
             }

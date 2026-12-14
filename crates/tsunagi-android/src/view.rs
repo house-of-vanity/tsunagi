@@ -23,7 +23,6 @@ enum Page {
     Chat,
     AiSettings,
     Pairing,
-    Monitor,
     Join,
     Devices(String),
     Vips(String),
@@ -44,7 +43,6 @@ impl Page {
             Self::AiSettings => "AI settings",
             Self::About => "About",
             Self::Pairing => "My devices",
-            Self::Monitor => "Traffic monitor",
             Self::Join => "Join a network",
             Self::Devices(_) => "Devices",
             Self::Vips(_) => "VIP",
@@ -61,6 +59,8 @@ pub enum SystemAction {
     Start,
     /// Stop the service while preserving this identity and its networks.
     Stop,
+    /// Restart the native agent in the running Android service.
+    Restart,
     /// Read the clipboard after a user gesture.
     PasteSecret,
     /// Request the Android QR scanner.
@@ -124,6 +124,9 @@ pub struct Phone {
     group_pending: Option<Response>,
     group_action: Option<tsunagi::identity::GroupAction>,
     group_checked: Option<std::time::Instant>,
+    deck: tsunagi_ui::deck::Deck,
+    extensions: tsunagi_ui::Extensions,
+    notices: tsunagi_ui::notifications::Notifications,
 }
 
 /// Keep reads at tray density. Extra hit area is reserved for the navigation bar.
@@ -140,11 +143,13 @@ pub fn configure(ctx: &Context) {
 impl Phone {
     #[cfg(target_os = "android")]
     pub(crate) fn active_chat(&mut self) -> Option<&mut tsunagi_ui::chat::Chat> {
-        self.chat.as_mut().filter(|_| self.page == Page::Chat)
+        self.chat
+            .as_mut()
+            .filter(|_| self.page == Page::Chat || self.deck.contains("airs", "chat"))
     }
     #[cfg(target_os = "android")]
     pub(crate) fn needs_chat(&self) -> bool {
-        self.page == Page::Chat && self.chat.is_none()
+        (self.page == Page::Chat || self.deck.contains("airs", "chat")) && self.chat.is_none()
     }
     #[cfg(any(target_os = "android", test))]
     pub(crate) fn attach_chat(
@@ -201,18 +206,11 @@ impl Phone {
             self.pairing.pairing.receive(text);
         }
     }
-    /// Refresh group membership only while its management screen is visible.
+    /// Refresh pending requests while the agent is running, on every screen.
     pub fn poll_group(
         &mut self,
         submit: impl FnOnce(crate::service::Request) -> Result<Response, String>,
     ) {
-        if self.page != Page::Pairing {
-            self.group = None;
-            self.group_checked = None;
-            self.group_pending = None;
-            self.group_action = None;
-            return;
-        }
         if let Some(rx) = &mut self.group_pending {
             match rx.try_recv() {
                 Ok(Ok(Outcome::Group(g))) => self.group = Some(g),
@@ -275,7 +273,25 @@ impl Phone {
 
     /// System Back and toolbar Back use the same draft and confirmation state.
     pub fn back(&mut self) -> Option<SystemAction> {
-        if self.page == Page::Chat && self.chat.as_mut().is_some_and(|chat| chat.back()) {
+        if (self.page == Page::Chat || self.deck.contains("airs", "chat"))
+            && self.chat.as_mut().is_some_and(|chat| chat.back())
+        {
+            return None;
+        }
+        if let Some(("vpn", screen)) = self.deck.active()
+            && screen.kind == "vip"
+        {
+            if let Some(editor) = self.forms.vip_windows.get_mut(&screen.resource)
+                && editor.dirty()
+            {
+                editor.request_close();
+                return None;
+            }
+            self.forms.vip_windows.remove(&screen.resource);
+        }
+        if self.deck.back() {
+            self.chat = None;
+            self.chat_error = None;
             return None;
         }
         if self.pending.is_some() {
@@ -300,7 +316,7 @@ impl Phone {
     }
     /// Accept a user-initiated paste into the join form.
     pub fn paste_secret(&mut self, value: String) {
-        if self.page == Page::Join {
+        if self.page == Page::Join || self.deck.contains("vpn", "join") {
             self.forms.join.secret.zeroize();
             self.forms.join.secret = Zeroizing::new(value);
         }
@@ -370,68 +386,6 @@ impl Phone {
         if ready && clicked {
             self.open_exit_picker();
         }
-    }
-
-    fn landscape_home(
-        &mut self,
-        ui: &mut egui::Ui,
-        actions: &Actions,
-        report: &tsunagi::ipc::StatusReport,
-    ) {
-        let width = (ui.available_width() / 3.)
-            .clamp(146., 300.)
-            .min(ui.available_width() * 0.45);
-        egui::SidePanel::left("network selector")
-            .resizable(false)
-            .exact_width(width)
-            .show_inside(ui, |ui| {
-                if ui.button("Join or create a network").clicked() {
-                    self.page = Page::Join;
-                }
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .id_salt("network list")
-                    .show(ui, |ui| {
-                        for network in &report.networks {
-                            home::draw_network_selector(
-                                ui,
-                                network,
-                                report,
-                                &mut self.forms,
-                                &self.traffic,
-                            );
-                        }
-                    });
-            });
-        egui::CentralPanel::default().show_inside(ui, |ui| {
-            let selected = report
-                .networks
-                .iter()
-                .find(|n| self.forms.selected_network.as_deref() == Some(&n.network_id));
-            egui::ScrollArea::vertical()
-                .id_salt(("network settings", selected.map(|n| &n.network_id)))
-                .show(ui, |ui| {
-                    if let Some(n) = selected {
-                        ui.heading(&n.name);
-                        ui.push_id(&n.network_id, |ui| {
-                            home::draw_network_details(
-                                ui,
-                                actions,
-                                &mut self.forms,
-                                &self.traffic,
-                                n,
-                                report,
-                                false,
-                            );
-                        });
-                    } else {
-                        ui.heading("This device");
-                        ui.label("Tsunagi Agent is running");
-                        home::draw_header(ui, actions, &mut self.forms, report);
-                    }
-                    ui.add_space(80.);
-                });
-        });
     }
 
     /// Take a secret once for the platform’s sensitive clipboard.
@@ -507,16 +461,16 @@ impl Phone {
             if self.page.network().is_some()
                 || matches!(
                     self.page,
-                    Page::Join
-                        | Page::Monitor
-                        | Page::Exits
-                        | Page::Pairing
-                        | Page::Chat
-                        | Page::AiSettings
+                    Page::Join | Page::Exits | Page::Pairing | Page::Chat | Page::AiSettings
                 )
             {
                 self.home();
             }
+            self.deck = Default::default();
+            self.group = None;
+            self.group_pending = None;
+            self.group_checked = None;
+            self.group_action = None;
             self.snapshot = Snapshot::default();
             self.settings = Default::default();
             self.airs_status = None;
@@ -541,17 +495,30 @@ impl Phone {
                 .unwrap_or_default(),
             busy: self.pending.is_some(),
         };
+        let plugins = self.group.as_ref().map(|g| g.plugins).unwrap_or_default();
         let mut system = None;
+        if let Some(action) = tsunagi_ui::pairing::approval_banner(
+            ctx,
+            self.group.as_ref(),
+            self.group_action.is_some(),
+        ) {
+            self.group_action = Some(action);
+        }
+        let plugin_screen = self.deck.active().map(|(_, screen)| screen.title.clone());
         egui::TopBottomPanel::top("navigation").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().interact_size.y = 32.0;
-                if self.page != Page::Home
+                if (self.page != Page::Home || plugin_screen.is_some())
                     && tsunagi_ui::widgets::icon_button(ui, icon::ARROW_LEFT, "Back").clicked()
                 {
                     system = self.back();
                 }
-                ui.heading(self.page.title());
-                if self.page == Page::Home {
+                ui.heading(
+                    plugin_screen
+                        .as_deref()
+                        .unwrap_or_else(|| self.page.title()),
+                );
+                if self.page == Page::Home && plugin_screen.is_none() {
                     ui.weak(env!("CARGO_PKG_VERSION"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if tsunagi_ui::widgets::icon_button(ui, icon::INFO, "About Tsunagi")
@@ -565,130 +532,202 @@ impl Phone {
                             {
                                 self.page = Page::Pairing;
                             }
-                            if tsunagi_ui::widgets::icon_button(ui, icon::PULSE, "Traffic monitor")
-                                .clicked()
-                            {
-                                self.page = Page::Monitor;
-                            }
                             ui.selectable_value(&mut self.forms.unit, Unit::Bytes, "bytes");
                             ui.selectable_value(&mut self.forms.unit, Unit::Packets, "pkts");
                         }
                     });
-                } else if self.page == Page::About
-                    && !matches!(state, State::Off)
-                    && ui.button("Stop Tsunagi Agent").clicked()
-                {
-                    self.home();
-                    system = Some(SystemAction::Stop);
+                } else if self.page == Page::About {
+                    if matches!(state, State::Off) {
+                        if ui.button("Start agent").clicked() {
+                            system = Some(SystemAction::Start);
+                        }
+                    } else {
+                        if ui
+                            .add_enabled(
+                                !matches!(state, State::Starting),
+                                egui::Button::new("Restart agent"),
+                            )
+                            .clicked()
+                        {
+                            system = Some(SystemAction::Restart);
+                        }
+                        if ui.button("Stop agent").clicked() {
+                            self.home();
+                            system = Some(SystemAction::Stop);
+                        }
+                    }
                 }
             });
-            if self.page == Page::Home && report.is_some() {
+            if self.page == Page::Home && plugin_screen.is_none() && report.is_some() {
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("AI settings").clicked() { self.page = Page::AiSettings; }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            self.settings.profile_menu(ui);
-                        });
+                        if let Some(action) = tsunagi_ui::pairing::plugin_menu(
+                            ui,
+                            self.group.as_ref(),
+                            self.group_pending.is_some() || self.group_action.is_some(),
+                        ) {
+                            self.group_action = Some(action);
+                        }
+                        self.extensions.toolbar(ui, plugins, &mut self.deck);
                     });
                 });
-                if let Some(error) = self.settings.error() { ui.colored_label(BAD, error); }
-            }
-            if self.page == Page::Home
-                && report.is_some()
-                && tsunagi_ui::widgets::airs_launcher(ui, match self.airs_status {
-                    Some(status) if status.chat_available => None,
-                    Some(_) => Some("No AI endpoints. Open AI settings to add one or join a network that shares one."),
-                    None => Some("Checking AI endpoints…"),
-                }).clicked()
-            {
-                self.page = Page::Chat;
-            }
-            if let Some(error) = &self.error {
-                ui.colored_label(BAD, error);
             }
         });
         let selected = self
             .page
             .network()
             .and_then(|id| report?.networks.iter().find(|n| n.network_id == id));
-        if self.page != Page::Monitor {
+        if !self.deck.contains("vpn", "monitor") {
             self.monitor = None;
         }
-        match (&self.page, selected) {
-            (Page::AiSettings, _) => {
+        if self.page == Page::Home
+            && let Some(report) = report
+        {
+            let view = self.settings.catalog.view.clone();
+            let error = self.settings.error().map(str::to_owned);
+            let unavailable = match self.airs_status {
+                Some(status) if status.chat_available => None,
+                Some(_) => Some("Configure an AI endpoint to open Airs"),
+                None => Some("Checking AI endpoints…"),
+            };
+            let mut draw = |ctx: &Context, screen: &tsunagi_ui::deck::Screen| {
+                match screen.kind {
+                    "chat" => {
+                        if let Some(chat) = &mut self.chat {
+                            chat.show(ctx);
+                        } else {
+                            egui::CentralPanel::default().show(ctx, |ui| {
+                                if let Some(e) = &self.chat_error {
+                                    ui.label(e);
+                                } else {
+                                    ui.spinner();
+                                }
+                            });
+                        }
+                    }
+                    "endpoints" => {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            egui::ScrollArea::vertical().show(ui, |ui| self.settings.show(ui))
+                        });
+                    }
+                    _ => return false,
+                }
+                true
+            };
+            let mut airs = tsunagi_ui::airs::Panel {
+                view: view.as_deref(),
+                unavailable,
+                error: error.as_deref(),
+                draw: &mut draw,
+            };
+            if plugin_screen.is_none() {
+                egui::TopBottomPanel::top("identity").show(ctx, |ui| {
+                    home::draw_header(ui, &actions, &mut self.forms, report)
+                });
+            }
+            let mut vpn = tsunagi_ui::vpn::Panel {
+                client: &actions,
+                state: &mut self.forms,
+                report,
+                traffic: &self.traffic,
+                snapshot: &self.snapshot,
+                platform: &mut |action| match action {
+                    tsunagi_ui::vpn::PlatformAction::Monitor(ctx) => {
+                        let monitor = self.monitor.get_or_insert_with(|| {
+                            crate::monitor::Monitor::new(self.cache_dir.clone())
+                        });
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            monitor
+                                .view
+                                .show(ui, Some(report), self.snapshot.generation)
+                        });
+                    }
+                    tsunagi_ui::vpn::PlatformAction::PasteSecret => {
+                        system = Some(SystemAction::PasteSecret)
+                    }
+                },
+                offer_exit: false,
+            };
+            let mut mounted = self.extensions.mounted(plugins, &mut airs, &mut vpn);
+            if plugin_screen.is_some() {
+                self.deck.windows(ctx, true, &mut mounted);
+            } else {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
-                        .show(ui, |ui| self.settings.show(ui));
+                        .show(ui, |ui| {
+                            self.deck.home(ui, &mut mounted);
+                            ui.add_space(64.);
+                        });
                 });
             }
-            (Page::Monitor, _) => {
-                let m = self
-                    .monitor
-                    .get_or_insert_with(|| crate::monitor::Monitor::new(self.cache_dir.clone()));
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    m.view
-                        .show(ui, report.map(|r| r.as_ref()), self.snapshot.generation)
-                });
+            if self.deck.active().is_none() && plugins.vpn && self.forms.exit_confirm.is_none() {
+                self.exit_button(ctx, !actions.busy());
             }
-            (Page::Chat, _) => {
-                if let Some(chat) = &mut self.chat {
-                    chat.show(ctx);
-                } else {
+            devices::confirm_exit(ctx, &actions, &mut self.forms.exit_confirm, None);
+        } else {
+            match (&self.page, selected) {
+                (Page::AiSettings, _) => {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        if let Some(error) = &self.chat_error {
-                            ui.label(error);
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| self.settings.show(ui));
+                    });
+                }
+                (Page::Chat, _) => {
+                    if let Some(chat) = &mut self.chat {
+                        chat.show(ctx);
+                    } else {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            if let Some(error) = &self.chat_error {
+                                ui.label(error);
+                            } else {
+                                ui.spinner();
+                            }
+                        });
+                    }
+                }
+                (Page::About, _) => about::show(ctx, None, &self.snapshot, self.airs_status),
+                (Page::Pairing, _) => {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if let Some(g) = &self.group {
+                            ui.add_enabled_ui(self.group_action.is_none(), |ui| {
+                                if let Some(action) = self.pairing.contents(ui, g) {
+                                    self.group_action = Some(action);
+                                }
+                            });
                         } else {
                             ui.spinner();
                         }
                     });
+                    tsunagi_ui::pairing::qr_window(ctx, self.group.as_ref(), None);
+                    system = self.pairing.pairing.take_input().map(|r| match r {
+                        tsunagi_ui::pairing::Input::Paste => SystemAction::PastePair,
+                        tsunagi_ui::pairing::Input::Scan => SystemAction::ScanPair,
+                    });
+                    ctx.request_repaint_after(std::time::Duration::from_millis(250));
                 }
-            }
-            (Page::About, _) => about::show(ctx, None, &self.snapshot, self.airs_status),
-            (Page::Pairing, _) => {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    if let Some(g) = &self.group {
-                        ui.add_enabled_ui(self.group_action.is_none(), |ui| {
-                            if let Some(action) = self.pairing.contents(ui, g) {
-                                self.group_action = Some(action);
-                            }
-                        });
-                    } else {
-                        ui.spinner();
+                (Page::Vips(id), Some(network)) => {
+                    let editor = self.forms.vip_windows.entry(id.clone()).or_default();
+                    if vip::show(ctx, &actions, editor, network, &self.snapshot) {
+                        self.home();
                     }
-                });
-                tsunagi_ui::pairing::qr_window(ctx, self.group.as_ref(), None);
-                system = self.pairing.pairing.take_input().map(|r| match r {
-                    tsunagi_ui::pairing::Input::Paste => SystemAction::PastePair,
-                    tsunagi_ui::pairing::Input::Scan => SystemAction::ScanPair,
-                });
-                ctx.request_repaint_after(std::time::Duration::from_millis(250));
-            }
-            (Page::Vips(id), Some(network)) => {
-                let editor = self.forms.vip_windows.entry(id.clone()).or_default();
-                if vip::show(ctx, &actions, editor, network, &self.snapshot) {
-                    self.home();
                 }
-            }
-            (Page::Devices(_), Some(network)) => {
-                if let Some(report) = report {
-                    devices::show(
-                        ctx,
-                        &actions,
-                        &mut self.forms.unit,
-                        (&mut self.forms.exit_confirm, &mut self.forms.forget_confirm),
-                        network,
-                        &report.endpoint_id,
-                        &self.traffic,
-                    );
-                }
-            }
-            _ => {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    if let Some(report) = report && self.page == Page::Home && self.landscape {
-                        self.landscape_home(ui, &actions, report);
-                        return;
+                (Page::Devices(_), Some(network)) => {
+                    if let Some(report) = report {
+                        devices::show(
+                            ctx,
+                            &actions,
+                            &mut self.forms.unit,
+                            (&mut self.forms.exit_confirm, &mut self.forms.forget_confirm),
+                            network,
+                            &report.endpoint_id,
+                            &self.traffic,
+                        );
                     }
+                }
+                _ => {
+                    egui::CentralPanel::default().show(ctx, |ui| {
                     egui::ScrollArea::vertical().id_salt(self.page.title()).auto_shrink([false, false]).show(ui, |ui| {
                         let Some(report) = report else {
                             match state {
@@ -701,15 +740,6 @@ impl Phone {
                             return;
                         };
                         match &self.page {
-                            Page::Home => {
-                                home::draw_header(ui, &actions, &mut self.forms, report);
-                                ui.separator();
-                                if ui.button("Join or create a network").clicked() {self.page = Page::Join;}
-                                for n in &report.networks {
-                                    home::draw_network(ui, &actions, &mut self.forms, &self.traffic, n, report, false);
-                                }
-                                ui.add_space(80.);
-                            }
                             Page::Join => {
                                 home::draw_join(ui, &actions, &mut self.forms.join);
                                 if ui.button(format!("{} Paste secret", icon::CLIPBOARD)).clicked() {system = Some(SystemAction::PasteSecret);}
@@ -734,26 +764,31 @@ impl Phone {
                         }
                     });
                 });
-                if let Some(report) = report
-                    && self.page == Page::Home
-                {
-                    for n in &report.networks {
-                        if self.forms.open_devices.remove(&n.network_id) {
-                            self.page = Page::Devices(n.network_id.clone());
-                            break;
-                        }
-                        if self.forms.vip_windows.contains_key(&n.network_id) {
-                            self.page = Page::Vips(n.network_id.clone());
-                            break;
+                    if let Some(report) = report
+                        && self.page == Page::Home
+                    {
+                        for n in &report.networks {
+                            if self.forms.open_devices.remove(&n.network_id) {
+                                self.page = Page::Devices(n.network_id.clone());
+                                break;
+                            }
+                            if self.forms.vip_windows.contains_key(&n.network_id) {
+                                self.page = Page::Vips(n.network_id.clone());
+                                break;
+                            }
                         }
                     }
+                    if self.page == Page::Home && plugins.vpn && self.forms.exit_confirm.is_none() {
+                        self.exit_button(ctx, report.is_some() && !actions.busy());
+                    }
+                    devices::confirm_exit(ctx, &actions, &mut self.forms.exit_confirm, None);
                 }
-                if self.page == Page::Home && self.forms.exit_confirm.is_none() {
-                    self.exit_button(ctx, report.is_some() && !actions.busy());
-                }
-                devices::confirm_exit(ctx, &actions, &mut self.forms.exit_confirm, None);
             }
         }
+        if let Some(error) = self.error.take() {
+            let _ = self.notices.channel().send(Err(error));
+        }
+        self.notices.show(ctx);
         if let Some(peer) = actions.ai_peer.into_inner() {
             self.settings.catalog.manage = false;
             self.settings.catalog.filter = Some(peer);

@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use super::*;
+use eframe::egui;
 use egui::{Context, Event, FullOutput, Pos2, Rect};
+use egui_phosphor::regular as icon;
 use std::str::FromStr;
 use tsunagi::identity::{DeviceGroup, GroupAction, GroupDevice};
 use tsunagi::iroh_types::EndpointId;
@@ -170,91 +171,97 @@ fn unlink_requires_confirmation_for_the_selected_device() {
 }
 
 #[test]
-fn profile_popup_keeps_pairing_and_deletion_actions_reachable() {
-    use crate::agent::Snapshot;
-    use tsunagi::identity::{ProfileAction, ProfileInfo, Profiles};
-    let active = tsunagi::DeviceIdentity::generate().endpoint_id();
-    let second = tsunagi::DeviceIdentity::generate().endpoint_id();
-    let snapshot = Snapshot {
-        profiles: Some(Ok(Profiles {
-            active,
-            entries: vec![
-                ProfileInfo {
-                    id: active,
-                    name: "Default".into(),
-                },
-                ProfileInfo {
-                    id: second,
-                    name: "Studio".into(),
-                },
-            ],
-        }
-        .into())),
-        group: Some(Ok(DeviceGroup {
-            candidates: vec![peer()],
-            ..Default::default()
-        }
-        .into())),
+fn devices_menu_opens_without_a_profile_and_keeps_pairing_reachable() {
+    let ctx = Context::default();
+    let snapshot = crate::agent::Snapshot {
+        group: Some(Ok(DeviceGroup::default().into())),
         ..Default::default()
     };
-    let ctx = Context::default();
-    let draw = |events: Vec<Event>| {
-        let mut action = None;
-        let out = ctx.run(
+    let frame = |events| {
+        ctx.run(
             egui::RawInput {
                 events,
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(288., 500.))),
                 ..Default::default()
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("device id");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            action = crate::profiles::selector(ui, &snapshot, |_| {
-                                panic!("unexpected group action")
-                            });
-                        });
-                    });
+                    super::devices(ui, &snapshot, |_| {});
                 });
             },
-        );
-        (out, action)
+        )
     };
-    let click = |at| {
-        let button = |pressed| Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        };
-        draw(vec![Event::PointerMoved(at), button(true)]);
-        draw(vec![button(false)]).1
-    };
-    let at = |s: &str| {
-        // The popup sizes itself on its first frame.
-        draw(vec![]);
-        let (out, _) = draw(vec![]);
-        label(&out, s)
-            .unwrap_or_else(|| panic!("missing menu control {s}"))
-            .center()
-    };
-    assert!(
-        click(at(&format!(
-            "{} Default {}",
-            icon::USER_CIRCLE,
-            icon::CARET_DOWN
-        )))
-        .is_none()
-    );
-    let baseline = at("This device").y;
-    assert!(click(at("Enter code")).is_none());
-    at(icon::CLIPBOARD);
-    assert!(click(at(icon::ARROW_LEFT)).is_none());
-    assert!((at("This device").y - baseline).abs() < 1.);
-    assert!(click(at(icon::TRASH)).is_none());
-    assert!((at("This device").y - baseline).abs() < 1.);
-    assert!(click(at(icon::X)).is_none());
-    assert!(click(at(icon::TRASH)).is_none());
-    assert!(matches!(click(at("Delete for all")),Some(ProfileAction::Delete(id)) if id==active));
+    let pos = label(&frame(vec![]), "My devices").unwrap().center();
+    for pressed in [true, false] {
+        frame(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ]);
+    }
+    frame(vec![]);
+    let open = frame(vec![]);
+    assert!(label(&open, "Enter code").is_some());
+    assert!(label(&open, "Profiles").is_none());
+}
+
+#[test]
+fn shared_issuer_banner_targets_the_displayed_request_on_phone_and_desktop() {
+    for width in [320., 460.] {
+        for decision in ["Accept", "Decline"] {
+            let ctx = Context::default();
+            let device = peer();
+            let group = DeviceGroup {
+                invites: vec![tsunagi::identity::GroupInvite {
+                    nonce: [7; 16],
+                    device: device.clone(),
+                    incoming: true,
+                    recipients: vec![],
+                }],
+                ..Default::default()
+            };
+            let mut action = None;
+            let mut frame = |events| {
+                ctx.run(
+                    egui::RawInput {
+                        events,
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 420.))),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        if let Some(selected) =
+                            tsunagi_ui::pairing::approval_banner(ctx, Some(&group), false)
+                        {
+                            action = Some(selected);
+                        }
+                    },
+                )
+            };
+            let screen = frame(vec![]);
+            assert!(label(&screen, "Pair device?").is_some());
+            let pos = label(&screen, decision).unwrap().center();
+            for pressed in [true, false] {
+                frame(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]);
+            }
+            assert_eq!(
+                action,
+                Some(if decision == "Accept" {
+                    GroupAction::Accept(device.id, [7; 16])
+                } else {
+                    GroupAction::Dismiss(device.id, [7; 16])
+                })
+            );
+        }
+    }
 }

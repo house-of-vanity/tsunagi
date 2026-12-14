@@ -94,11 +94,16 @@ impl LocalApi {
         }).await.map_err(|e| e.to_string())?
     }
     async fn listen(&self, state: &mut State, profile: EndpointId) -> Result<(), String> {
-        let enabled = state
-            .config
-            .grants
-            .iter()
-            .any(|g| g.profile == profile && g.enabled);
+        let enabled = self
+            .service
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .is_some_and(|s| s.agent.plugins().airs)
+            && state
+                .config
+                .grants
+                .iter()
+                .any(|g| g.profile == profile && g.enabled);
         if !enabled {
             if let Some(task) = state.task.take() {
                 task.abort();
