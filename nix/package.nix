@@ -34,7 +34,7 @@ let
 in
 rustPlatform.buildRustPackage {
   pname = if withTray then "tsunagi" else "tsunagi-cli";
-  version = "2.0.0";
+  version = "2.0.1";
 
   src = lib.cleanSource ../.;
   cargoLock.lockFile = ../Cargo.lock;
