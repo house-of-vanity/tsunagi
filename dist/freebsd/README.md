@@ -170,8 +170,9 @@ FreeBSD 15.1 base sysroot and links the CLI with LLVM. Run the resulting
 binary and the kernel tests on FreeBSD.
 
 The `freebsd-x64` Gitea runner starts one disposable amd64 jail per job.
-The supervisor serializes jails, including catalogue publication for different
-tags. The template supplies FreeBSD's Clang, LLD and archiver, rustup with
+Build jobs can run concurrently. The release workflow serializes catalogue
+publication per channel across tags. The template supplies FreeBSD's Clang,
+LLD and archiver, rustup with
 stable Rust and the `x86_64-unknown-freebsd` and `aarch64-unknown-freebsd`
 standard libraries. It also supplies Git, Node.js, CMake, pkgconf, libclang,
 curl, jq, bash, OpenSSL and pkg. The build looks for the verified 15.1 base

@@ -116,5 +116,5 @@ jobs:
         env:
           OA_TOKEN: ${{ secrets.OPENARTIFACT_DEPLOY_TOKEN }}
           SIGNING_KEY: ${{ secrets.FREEBSD_PKG_SIGNING_KEY }}
-        # The runner supervisor serializes its disposable jails across tags.
+        # This job's concurrency group covers the catalogue read, signing and upload.
         run: sh dist/freebsd/publish-ci.sh
