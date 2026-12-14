@@ -107,6 +107,9 @@ jobs:
             android/**/*.gradle
             android/gradle/wrapper/gradle-wrapper.properties
       - uses: android-actions/setup-android@v3
+        with:
+          # v3 also requests the retired SDK package 'tools' by default.
+          packages: platform-tools
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
