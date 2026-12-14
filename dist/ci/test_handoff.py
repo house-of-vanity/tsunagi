@@ -17,21 +17,28 @@ import release_set
 
 @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("jq"), "uses the Linux stage tools")
 class HandoffTest(unittest.TestCase):
+    def test_only_release_tag_refs_supply_a_package_version(self):
+        for ref, expected in (("refs/tags/v2.0.1", "2.0.1"), ("refs/tags/v2.1.0-rc.1", "2.1.0-rc.1"),
+                              ("refs/heads/main", None), ("refs/tags/deadbeefcafe", None), ("refs/tags/vnext", None)):
+            with self.subTest(ref=ref):
+                result = subprocess.run(["sh", "dist/ci/build-version.sh"], env=dict(os.environ, GITHUB_REF=ref),
+                                        capture_output=True, text=True)
+                if expected is None:
+                    self.assertNotEqual(result.returncode, 0)
+                else:
+                    self.assertEqual((result.returncode, result.stdout.strip()), (0, expected))
+
     def test_resume_after_accepted_part_returns_502(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             shutil.copytree(Path(__file__).parent, root / "dist/ci", ignore=shutil.ignore_patterns("__pycache__"))
-            cli = root / "crates/tsunagi"
-            cli.mkdir(parents=True)
-            (cli / "Cargo.toml").write_text('version = "1.2.3"\n')
             def git(*args):
                 return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
             git("init", "-q")
-            git("add", "crates")
-            git("-c", "user.name=CI", "-c", "user.email=ci@example.org", "commit", "-qm", "fixture")
+            git("-c", "user.name=CI", "-c", "user.email=ci@example.org", "commit", "--allow-empty", "-qm", "fixture")
             sha = git("rev-parse", "HEAD")
-            tag = sha[:12]
-            version = f"1.2.3-dev.{git('show', '-s', '--format=%ct', 'HEAD')}.g{tag}"
+            version = "1.2.3"
+            tag = f"v{version}"
             artifacts = root / "artifacts"
             artifacts.mkdir()
             names = sorted(release_set.expected(version))
@@ -39,7 +46,7 @@ class HandoffTest(unittest.TestCase):
                 (artifacts / name).write_bytes(name.encode())
             (artifacts / names[0]).write_bytes(bytes(8 * 1024 * 1024))
 
-            state = {"tag": None, "release": None, "parts": {}, "uploads": []}
+            state = {"tag": "a" * 40, "release": None, "parts": {}, "uploads": []}
             class Origin(BaseHTTPRequestHandler):
                 def log_message(self, *_):
                     pass
@@ -67,9 +74,6 @@ class HandoffTest(unittest.TestCase):
 
                 def do_POST(self):
                     data = self.rfile.read(int(self.headers["Content-Length"]))
-                    if self.path.endswith("/tags"):
-                        state["tag"] = json.loads(data)["target"]
-                        return self.reply({}, 201)
                     if self.path.endswith("/releases"):
                         state["release"] = dict(json.loads(data), id=1, assets=[])
                         return self.reply(state["release"], 201)
@@ -93,8 +97,14 @@ class HandoffTest(unittest.TestCase):
                     env = dict(os.environ, GITHUB_SERVER_URL=f"http://127.0.0.1:{server.server_port}",
                                GITHUB_REPOSITORY="example/mesh", GITHUB_REF="refs/heads/main", TOKEN="fixture")
                     stage = ["bash", "dist/ci/stage-release.sh"]
+                    self.assertNotEqual(subprocess.run(stage, cwd=root, env=env).returncode, 0)
+                    self.assertIsNone(state["release"])
+                    env["GITHUB_REF"] = f"refs/tags/{tag}"
+                    self.assertNotEqual(subprocess.run(stage, cwd=root, env=env).returncode, 0)
+                    self.assertIsNone(state["release"])
+                    state["tag"] = sha
                     subprocess.run(stage, cwd=root, env=env, check=True)
-                    self.assertTrue(state["release"]["prerelease"])
+                    self.assertFalse(state["release"]["prerelease"])
                     self.assertFalse(state["release"]["draft"])
                     self.assertEqual(len(state["uploads"]), 2)
                     for name, data in state["parts"].items():

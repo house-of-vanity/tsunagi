@@ -201,13 +201,12 @@ linux-image-virtual kmod udev iproute2 iptables` plus the
 `/boot/vmlinuz-*-generic`. Make that kernel readable by the build user and
 generate its `modules.dep` in the image. QEMU uses software emulation.
 
-Each branch push publishes one prerelease on both forges, even if it contains
-several commits. Its tag is the first 12 hexadecimal digits of the last commit. Package versions include the
-CLI version, commit timestamp and short hash. FreeBSD publishes these builds
-to the `testing` catalogue. A tag push does not start another build.
+Push a version tag to Gitea to start the release on both forges. A tag such as
+`v2.0.1` publishes version `2.0.1` to the FreeBSD `latest` catalogue.
+A prerelease such as `v2.1.0-rc.1` goes to `testing`.
 
 The Linux runner caches Cargo downloads and compiler results on disk. FreeBSD
-jobs restore a compiler snapshot from an earlier push to the same branch. The
+jobs can restore a matching compiler snapshot from an earlier release tag. The
 job log shows sccache hit and miss counts.
 
 Gitea packs all 15 assets with the commit ID and SHA-256 manifest. It uploads

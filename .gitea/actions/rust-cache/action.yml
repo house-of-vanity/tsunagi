@@ -36,7 +36,7 @@ runs:
         } >> "$GITHUB_ENV"
         if [[ "$os" == Linux ]]; then echo "id=$(rustc -vV | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"; fi
     - uses: actions/cache@v4
-      if: steps.tools.outputs.os == 'Linux' && startsWith(github.ref, 'refs/heads/')
+      if: steps.tools.outputs.os == 'Linux'
       with:
         path: |
           /tmp/tsunagi-cargo/registry/cache
@@ -46,7 +46,7 @@ runs:
         restore-keys: |
           rust-v1-${{ steps.tools.outputs.id }}-${{ inputs.build }}-
     - id: freebsd
-      if: steps.tools.outputs.os == 'FreeBSD' && startsWith(github.ref, 'refs/heads/')
+      if: steps.tools.outputs.os == 'FreeBSD' && startsWith(github.ref, 'refs/tags/v')
       shell: bash
       env:
         CACHE_TOKEN: ${{ github.token }}

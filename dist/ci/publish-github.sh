@@ -9,10 +9,6 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 repo=(--repo "${GITHUB_REPOSITORY:?}")
 tag_ref="repos/$GITHUB_REPOSITORY/git/ref/tags/$tag"
-if [[ "$tag" == "${sha:0:12}" ]] && ! gh api "$tag_ref" --silent; then
-    gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$sha" --silent ||
-        echo "Checking tag after creation attempt"
-fi
 gh api "$tag_ref" > "$tmp/ref"
 # Peel annotated release tags too, including tags copied by the origin mirror.
 type=$(jq -er .object.type "$tmp/ref")
@@ -26,7 +22,7 @@ done
 gh_release_url() { gh release view "$tag" "${repo[@]}" --json apiUrl --jq .apiUrl; }
 if ! url=$(gh_release_url); then
     prerelease=()
-    case "$tag" in v*-*|[0-9a-f]*) prerelease=(--prerelease --latest=false) ;; esac
+    case "$tag" in v*-*) prerelease=(--prerelease --latest=false) ;; esac
     gh release create "$tag" "${repo[@]}" --title "tsunagi $tag" --generate-notes --verify-tag --draft "${prerelease[@]}"
     url=$(gh_release_url)
 fi

@@ -2,17 +2,7 @@ name: Linux workspace checks
 
 on:
   push:
-    branches: ['**']
-    paths:
-      - '**/*.rs'
-      - '**/Cargo.toml'
-      - 'Cargo.lock'
-      - '.cargo/**'
-      - 'crates/**'
-      - 'vendor/**'
-      - 'dist/windows/**'
-      - '.gitea/actions/rust-cache/**'
-      - '.gitea/workflows/ci.yml'
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:

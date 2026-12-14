@@ -2,18 +2,7 @@ name: Windows and macOS workspace tests
 
 on:
   push:
-    branches: [master, main]
-    paths: &workspace
-      - '**/*.rs'
-      - '**/Cargo.toml'
-      - 'Cargo.lock'
-      - '.cargo/**'
-      - 'crates/**'
-      - 'vendor/**'
-      - 'dist/windows/**'
-      - '.github/workflows/ci.yml'
-  pull_request:
-    paths: *workspace
+    tags: ['v*']
   workflow_dispatch:
 
 env:

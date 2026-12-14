@@ -4,7 +4,7 @@ name: Build desktop and Android packages
 # FreeBSD from the same commit before the release and repository publishers run.
 on:
   push:
-    branches: ['**']
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -15,7 +15,7 @@ env:
 
 jobs:
   build:
-    if: startsWith(github.ref, 'refs/heads/')
+    if: github.event.deleted != true
     name: ${{ matrix.asset }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -87,7 +87,7 @@ jobs:
 
   android:
     name: Android ARM64 APK
-    if: github.server_url == 'https://github.com' && startsWith(github.ref, 'refs/heads/')
+    if: github.server_url == 'https://github.com' && github.event.deleted != true
     runs-on: macos-latest
     permissions:
       contents: read
@@ -170,7 +170,7 @@ jobs:
     name: Publish release
     needs: [build, android]
     concurrency:
-      group: publish-${{ github.sha }}
+      group: publish-${{ github.ref }}
       cancel-in-progress: false
     if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest

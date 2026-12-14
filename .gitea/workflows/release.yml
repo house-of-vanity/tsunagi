@@ -2,7 +2,7 @@ name: Build Linux and FreeBSD packages
 
 on:
   push:
-    branches: ['**']
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -18,7 +18,7 @@ jobs:
       ZSTD_CLEVEL: '5'
       ZSTD_NBTHREADS: '2'
       DPKG_DEB_THREADS_MAX: '2'
-    if: startsWith(github.ref, 'refs/heads/')
+    if: github.event.deleted != true
     runs-on: linux-x64
     strategy:
       fail-fast: false
@@ -54,7 +54,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    if: startsWith(github.ref, 'refs/heads/')
+    if: github.event.deleted != true
     env:
       ARCH: ${{ matrix.arch }}
     runs-on: freebsd-x64
@@ -99,7 +99,7 @@ jobs:
 
   stage:
     concurrency:
-      group: stage-${{ github.sha }}
+      group: stage-${{ github.ref }}
       cancel-in-progress: false
     needs: [linux, freebsd]
     runs-on: linux-x64
@@ -137,7 +137,7 @@ jobs:
     needs: stage
     runs-on: freebsd-x64
     concurrency:
-      group: freebsd-catalogue-testing
+      group: freebsd-catalogue-${{ contains(github.ref_name, '-') && 'testing' || 'latest' }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4

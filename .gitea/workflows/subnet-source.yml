@@ -2,20 +2,7 @@ name: Native subnet source selection
 
 on:
   push:
-    branches: ['**']
-    paths:
-      - '.gitea/workflows/subnet-source.yml'
-      - 'dist/ci/linux-subnet-test.sh'
-      - 'crates/tsunagi-core/src/overlay/egress.rs'
-      - 'crates/tsunagi-core/src/overlay/egress/**'
-      - 'crates/tsunagi-core/src/overlay/interface.rs'
-      - 'crates/tsunagi-core/src/overlay/router.rs'
-      - 'crates/tsunagi-core/src/overlay/hostrules/linux_exit*.rs'
-      - 'crates/tsunagi-core/src/overlay/provision/linux.rs'
-      - 'crates/tsunagi-core/src/overlay/provision/mod.rs'
-      - 'crates/tsunagi-core/src/overlay/provision/factory.rs'
-      - 'crates/tsunagi-core/src/overlay/tun.rs'
-      - 'crates/tsunagi-core/src/net.rs'
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:

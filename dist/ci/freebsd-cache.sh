@@ -12,7 +12,7 @@ case "${1:?restore or pack}" in
 esac
 
 # A cache snapshot is immutable for a compiler, lockfile, SDK recipe and architecture.
-digest=$({ printf '%s\n' "$GITHUB_REF"; rustc -vV; sccache --version; git hash-object Cargo.lock dist/freebsd/build-for-ci.sh \
+digest=$({ rustc -vV; sccache --version; git hash-object Cargo.lock dist/freebsd/build-for-ci.sh \
     dist/freebsd/target-clang{,xx}.sh dist/freebsd/target.cmake; } | sha256 -q)
 name="freebsd-compiler-v1-${ARCH:?}-$digest"
 echo "name=$name" >> "$GITHUB_OUTPUT"
@@ -31,8 +31,9 @@ restore() {
         [[ $id =~ ^[0-9]+$ && $run =~ ^[0-9]+$ && $run != "$GITHUB_RUN_ID" ]] || continue
         # The name alone could also match an artifact uploaded from another branch.
         get "$api/runs/$run" -o "$scratch/run" || continue
-        jq -e --arg path "release.yml@$GITHUB_REF" \
-            '.event == "push" and .path == $path' "$scratch/run" >/dev/null || continue
+        jq -e '.event == "push" and
+            (.path | test("^release[.]yml@refs/tags/v[0-9]+[.][0-9]+[.][0-9]+(-(alpha|beta|rc)[.]?[0-9]+)?$"))' \
+            "$scratch/run" >/dev/null || continue
         get "$api/artifacts/$id/zip" -o "$scratch/cache.zip" || continue
         tar -xOf "$scratch/cache.zip" compiler-cache.tar | tar -xf - -C "$scratch" || return 1
         mkdir -p "$CARGO_HOME/registry" || return 1

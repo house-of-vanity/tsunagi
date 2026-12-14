@@ -12,18 +12,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 marker="Tsunagi release bundle for $sha"
-# Check the actual tag endpoint: a hash-looking name also resolves as a commit.
-tag_url="$api/tags/$tag"
-status=$(curl -sS --retry 3 "${auth[@]}" -o "$tmp/tag" -w '%{http_code}' "$tag_url")
-if [[ "$status" == 404 && "$tag" == "${sha:0:12}" ]]; then
-    jq -n --arg name "$tag" --arg sha "$sha" '{tag_name:$name,target:$sha}' > "$tmp/tag-request"
-    # A concurrent push of the same commit, or the mirror, may win creation.
-    curl -fsS "${auth[@]}" --json "@$tmp/tag-request" "$api/tags" -o /dev/null || echo "Checking tag after creation attempt"
-    curl -fsS --retry 3 "${auth[@]}" "$tag_url" -o "$tmp/tag"
-elif [[ "$status" != 200 ]]; then
-    echo "Reading Gitea tag $tag returned HTTP $status" >&2
-    exit 1
-fi
+curl -fsS --retry 3 "${auth[@]}" "$api/tags/$tag" -o "$tmp/tag"
 jq -e --arg sha "$sha" '.commit.sha == $sha' "$tmp/tag" >/dev/null || { echo "Gitea tag points to another commit" >&2; exit 1; }
 
 # A completed rerun reuses the first verified set, even if a packaging timestamp differs.
@@ -47,7 +36,7 @@ case "$status" in
             fi
             if jq -e 'length == 0' "$tmp/list" >/dev/null; then
                 jq -n --arg tag "$tag" --arg commit "$sha" --arg marker "$marker" \
-                    '{tag_name:$tag,target_commitish:$commit,draft:true,body:$marker,name:("tsunagi "+$tag),prerelease:(($tag|startswith("v")|not) or ($tag|contains("-")))}' |
+                    '{tag_name:$tag,target_commitish:$commit,draft:true,body:$marker,name:("tsunagi "+$tag),prerelease:($tag|contains("-"))}' |
                     curl -fsS "${auth[@]}" --json @- "$api/releases" > "$tmp/release.json"
                 break
             fi
