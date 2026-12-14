@@ -14,7 +14,10 @@ umask 077
 if ! mkdir "$cache" 2>/dev/null; then
     [ ! -L "$cache" ] && [ "$(stat -f '%u:%Lp' "$cache")" = "$uid:700" ] || exit 1
 fi
-sdk=$cache/sysroot-$base_hash
+sdk=/opt/tsunagi-sdk/$base_hash
+if [ ! -d "$sdk" ]; then
+    sdk=$cache/sysroot-$base_hash
+fi
 if [ ! -d "$sdk" ]; then
     work=$(mktemp -d "$cache/sdk.XXXXXX")
     trap 'rm -rf "$work"' EXIT
@@ -30,7 +33,9 @@ export CARGO_TARGET_DIR="$cache/target" CARGO_INCREMENTAL=0
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 # The local host toolchain compiles build scripts and proc macros for amd64.
 # Only target C/C++ invocations and the final link receive the release sysroot.
-rustup target add "$target"
+if ! rustup target list --installed | grep -Fx "$target" >/dev/null; then
+    rustup target add "$target"
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 suffix=$(echo "$target" | tr '-' '_')
 upper=$(echo "$suffix" | tr '[:lower:]' '[:upper:]')

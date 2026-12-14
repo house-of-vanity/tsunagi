@@ -8,7 +8,11 @@ case "$arch" in
     armv7) target=armv7-unknown-linux-musleabihf; deb=armhf; pkg=armv7h ;;
     *) exit 2 ;;
 esac
-rustup target add "$target"
+rustup target list --installed | grep -Fx "$target" >/dev/null || {
+    echo "Install the stable Rust standard library for $target in the runner image" >&2
+    exit 1
+}
+[[ "$(zig version)" == 0.14.1 ]] || { echo "Expected Zig 0.14.1 in the runner image" >&2; exit 1; }
 # The Zig linker reports the ignored GNU ld -O1 flag on musl targets.
 RUSTFLAGS="${RUSTFLAGS:-} -A linker_messages" cargo zigbuild --release --locked --target "$target" --bin tsng
 agent="${CARGO_TARGET_DIR:-target}/$target/release/tsng"

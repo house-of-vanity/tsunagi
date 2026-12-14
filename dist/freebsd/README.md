@@ -169,18 +169,36 @@ From a Mac with Xcode Command Line Tools, Rustup and CMake installed, use
 FreeBSD 15.1 base sysroot and links the CLI with LLVM. Run the resulting
 binary and the kernel tests on FreeBSD.
 
-The release workflow runs on the Gitea `freebsd-x64` runner. It uses FreeBSD's
-Clang, LLD and archiver, rustup with a stable host toolchain, CMake, pkgconf,
-libclang, curl and pkg. The runner needs Git and Node for Actions and bash,
-jq and OpenSSL for repository publication. It caches the two verified 15.1
-SDKs and Cargo outputs in its private `/var/tmp/tsunagi-release-<uid>` directory.
-The ARM64 build uses the same amd64 CPU and an ARM64 sysroot. Before upload,
-both builds check the ELF machine and the ABI in the package manifest.
+The `freebsd-x64` Gitea runner starts one disposable amd64 jail per job.
+The supervisor serializes jails, including catalogue publication for different
+tags. The template supplies FreeBSD's Clang, LLD and archiver, rustup with
+stable Rust and the `x86_64-unknown-freebsd` and `aarch64-unknown-freebsd`
+standard libraries. It also supplies Git, Node.js, CMake, pkgconf, libclang,
+curl, jq, bash, OpenSSL and pkg. The build looks for the verified 15.1 base
+sysroots at `/opt/tsunagi-sdk/<base.txz SHA-256>`. A standalone builder can
+download and verify them in its private `/var/tmp/tsunagi-release-<uid>`.
+Cargo writes to the job's own directory. Each build checks the ELF machine and
+the ABI in the package manifest before upload.
 
-The `linux-x64` runner builds the three musl CLIs and native glibc tray. Its
-build environment needs Rust, CMake, libclang, GTK 3, Ayatana AppIndicator,
-dpkg-dev, bsdtar, zstd, jq, curl and Python 3. Linux CI also uses Docker for
-the Arch packaging fixture and iproute2 and sudo for isolated network tests.
+The `linux-x64` Docker image supplies Node.js, Git, Rust stable with rustfmt
+and Clippy, Rust 1.91.0, Zig 0.14.1 and cargo-zigbuild. Install the stable
+Rust standard libraries for `x86_64-unknown-linux-musl`,
+`aarch64-unknown-linux-musl` and `armv7-unknown-linux-musleabihf`, as well
+as the native glibc toolchain. Workspace builds use their own writable Cargo
+directories. The Ubuntu 24.04 image requires `build-essential binutils cmake
+clang libclang-dev pkg-config libgtk-3-dev libayatana-appindicator3-dev
+libarchive-tools dpkg-dev zstd xz-utils jq curl ca-certificates git python3`.
+Install both `pacman-package-manager` and `makepkg` for the offline Arch
+package installation plan and version-order test.
+
+The subnet regression compiles in the normal job container and runs only
+the test binary in an offline 2-vCPU, 1-GiB QEMU guest. Its read-only 9p root
+comes from the container, and its temporary state and network namespaces live
+inside the guest. The image needs `virtme-ng qemu-system-x86 busybox-static
+linux-image-virtual kmod udev iproute2 iptables` plus the
+`linux-modules-extra-<kernel ABI>` package matching the installed
+`/boot/vmlinuz-*-generic`. Make that kernel readable by the build user and
+generate its `modules.dep` in the image. QEMU uses software emulation.
 
 On a version tag, Gitea stages all 15 Linux and FreeBSD assets in a single
 tar attachment with the commit ID and SHA-256 manifest. The mirror verifies

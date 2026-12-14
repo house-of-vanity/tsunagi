@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercise the real packager and pacman's ordering rules on Arch Linux.
+# Exercise the real packager and pacman's ordering rules using pacman and makepkg.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"

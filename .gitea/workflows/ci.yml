@@ -11,6 +11,7 @@ env:
   # The default test set must not need the internet, a DHT, a public relay,
   # administrator rights or changes to OS network settings.
   RUST_BACKTRACE: 1
+  RUSTUP_TOOLCHAIN: stable
 
 jobs:
   check:
@@ -18,9 +19,8 @@ jobs:
     runs-on: linux-x64
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          persist-credentials: false
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Validate cross-forge release handoff
@@ -31,15 +31,16 @@ jobs:
         run: python3 -m unittest discover -s .github/scripts -p test_update_homebrew.py
       - name: Check Arch package contents and dependencies
         run: |
-          docker run --rm -v "$PWD:/src:ro" -w /src archlinux:base-devel \
-            bash -c 'pacman -Syu --noconfirm --needed libarchive zstd xz binutils && bash dist/arch/test-pkg.sh && bash dist/test-release-packages.sh'
+          bash dist/arch/test-pkg.sh
+          bash dist/test-release-packages.sh
 
   test:
     name: test (Linux)
     runs-on: linux-x64
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+        with:
+          persist-credentials: false
       - name: Test the workspace, including peer exchange and WireGuard integration
         run: cargo test --locked --workspace --all-targets
       - name: Start the command line client
@@ -52,7 +53,8 @@ jobs:
     runs-on: linux-x64
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+        with:
+          persist-credentials: false
       - run: cargo check --locked -p tsunagi-core --no-default-features --lib
 
   docs:
@@ -60,7 +62,8 @@ jobs:
     runs-on: linux-x64
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+        with:
+          persist-credentials: false
       - run: cargo doc --locked --workspace --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
@@ -70,5 +73,6 @@ jobs:
     runs-on: linux-x64
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.91.0
-      - run: cargo check --locked --workspace --all-targets
+        with:
+          persist-credentials: false
+      - run: cargo +1.91.0 check --locked --workspace --all-targets
