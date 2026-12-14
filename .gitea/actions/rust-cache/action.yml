@@ -20,7 +20,7 @@ runs:
     - id: tools
       shell: bash
       run: |
-        echo 'CARGO_BUILD_JOBS=2' >> "$GITHUB_ENV"
+        echo "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}" >> "$GITHUB_ENV"
         if ! command -v sccache >/dev/null; then
           echo 'Cold build on an image without sccache'
           exit 0
