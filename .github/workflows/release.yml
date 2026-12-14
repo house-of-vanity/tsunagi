@@ -1,13 +1,13 @@
-name: Release
+name: Build desktop and Android packages
 
 # GitHub builds Windows, macOS and the signed APK. Gitea supplies Linux and
 # FreeBSD from the same commit before the release and repository publishers run.
 on:
   push:
-    tags: ["v*"]
+    branches: ['**']
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -15,6 +15,7 @@ env:
 
 jobs:
   build:
+    if: startsWith(github.ref, 'refs/heads/')
     name: ${{ matrix.asset }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -25,6 +26,8 @@ jobs:
           - { os: windows-latest, target: x86_64-pc-windows-msvc, asset: tsunagi-windows-x86_64 }
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -39,7 +42,8 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --release --locked --target "$TARGET" --bin tsng --bin tsunagi-tray
-          version="${GITHUB_REF_NAME#v}"
+          version=$(sh dist/ci/build-version.sh)
+          echo "BUILD_VERSION=$version" >> "$GITHUB_ENV"
           stage="dist/pkg/$ASSET"
           mkdir -p "$stage"
           cp README.md "$stage/"
@@ -56,39 +60,35 @@ jobs:
           fi
       - uses: actions/upload-artifact@v7
         with:
+          compression-level: 0
+          retention-days: 7
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}-*.*
           if-no-files-found: error
 
-  windows-installer:
-    name: Windows installer
-    needs: build
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v5
-      - name: Download the Windows binaries
-        uses: actions/download-artifact@v8
-        with:
-          name: tsunagi-windows-x86_64
-          path: base
       - name: Build the Windows installer
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = $env:GITHUB_REF_NAME.TrimStart('v')
-          Expand-Archive -LiteralPath "base/tsunagi-windows-x86_64-$version.zip" -DestinationPath base/extracted
-          ./dist/windows/build-setup.ps1 $version base/extracted/tsunagi-windows-x86_64
-          ./dist/windows/test-setup.ps1 "./tsunagi-setup-$version-x86_64.exe"
+          ./dist/windows/build-setup.ps1 $env:BUILD_VERSION dist/pkg/tsunagi-windows-x86_64
+      - name: Verify the release installer
+        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: ./dist/windows/test-setup.ps1 "./tsunagi-setup-$env:BUILD_VERSION-x86_64.exe"
       - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
         with:
+          compression-level: 0
+          retention-days: 7
           name: windows-installer
           path: tsunagi-setup-*.exe
           if-no-files-found: error
 
   android:
     name: Android ARM64 APK
-    if: ${{ github.server_url == 'https://github.com' }}
-    runs-on: ubuntu-24.04
+    if: github.server_url == 'https://github.com' && startsWith(github.ref, 'refs/heads/')
+    runs-on: macos-latest
     permissions:
       contents: read
     env:
@@ -102,6 +102,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle
+            android/gradle/wrapper/gradle-wrapper.properties
+      - uses: android-actions/setup-android@v3
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
@@ -111,15 +116,18 @@ jobs:
 
       - name: Install Android build tools
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+          sdkmanager \
             'platforms;android-35' "build-tools;$BUILD_TOOLS_VERSION" "ndk;$NDK_VERSION"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
-          cargo install --locked --version 4.1.2 cargo-ndk
+          if ! cargo ndk --version | grep -Fxq 'cargo-ndk 4.1.2'; then
+            cargo install --locked --version 4.1.2 cargo-ndk
+          fi
+          echo "BUILD_VERSION=$(sh dist/ci/build-version.sh)" >> "$GITHUB_ENV"
 
       - name: Build the ARM64 release APK
         run: |
           android/gradlew -p android --no-daemon :app:assembleRelease \
-            "-PtsunagiVersionName=${GITHUB_REF_NAME#v}" "-PtsunagiVersionCode=$GITHUB_RUN_NUMBER"
+            "-PtsunagiVersionName=$BUILD_VERSION" "-PtsunagiVersionCode=$GITHUB_RUN_NUMBER"
 
       - name: Sign the APK
         id: sign
@@ -133,8 +141,8 @@ jobs:
           umask 077
           keystore=$(mktemp "$RUNNER_TEMP/tsunagi-keystore.XXXXXXXX")
           trap 'rm -f "$keystore"' EXIT
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
-          apk="$RUNNER_TEMP/tsunagi-android-${GITHUB_REF_NAME#v}-arm64-v8a.apk"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | openssl base64 -d -A > "$keystore"
+          apk="$RUNNER_TEMP/tsunagi-android-$BUILD_VERSION-arm64-v8a.apk"
           "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/apksigner" sign \
             --ks "$keystore" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEYSTORE_PASSWORD \
             --v4-signing-enabled false --out "$apk" android/app/build/outputs/apk/release/app-release-unsigned.apk
@@ -144,22 +152,24 @@ jobs:
         env:
           APK: ${{ steps.sign.outputs.apk }}
         run: |
-          bash android/test-release-apk.sh "$APK" "${GITHUB_REF_NAME#v}" "$GITHUB_RUN_NUMBER" \
+          bash android/test-release-apk.sh "$APK" "$BUILD_VERSION" "$GITHUB_RUN_NUMBER" \
             "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION"
 
       - uses: actions/upload-artifact@v7
         with:
+          compression-level: 0
+          retention-days: 7
           name: tsunagi-android
           path: ${{ steps.sign.outputs.apk }}
           if-no-files-found: error
 
   publish:
     name: Publish release
-    needs: [build, windows-installer, android]
+    needs: [build, android]
     concurrency:
-      group: publish-${{ github.ref }}
+      group: publish-${{ github.sha }}
       cancel-in-progress: false
-    if: ${{ github.server_url == 'https://github.com' }}
+    if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -183,7 +193,7 @@ jobs:
   notify-arch-repository:
     name: Publish packages to the Arch repository
     needs: publish
-    if: ${{ github.server_url == 'https://github.com' }}
+    if: github.server_url == 'https://github.com' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -205,7 +215,7 @@ jobs:
   update-homebrew:
     name: Update the Homebrew tap
     needs: publish
-    if: github.server_url == 'https://github.com' && github.repository == 'house-of-vanity/tsunagi'
+    if: github.server_url == 'https://github.com' && github.repository == 'house-of-vanity/tsunagi' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: read

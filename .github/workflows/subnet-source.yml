@@ -2,15 +2,13 @@ name: Native subnet source selection
 
 on:
   push:
-    branches: [master]
+    branches: ['**']
     paths:
       - '.github/workflows/subnet-source.yml'
       - 'crates/tsunagi-core/src/overlay/egress.rs'
       - 'crates/tsunagi-core/src/overlay/egress/**'
       - 'crates/tsunagi-core/src/overlay/interface.rs'
       - 'crates/tsunagi-core/src/overlay/router.rs'
-      - 'crates/tsunagi-core/src/overlay/hostrules/linux_exit*.rs'
-      - 'crates/tsunagi-core/src/overlay/provision/linux.rs'
       - 'crates/tsunagi-core/src/overlay/hostrules/macos*.rs'
       - 'crates/tsunagi-core/src/overlay/hostrules/macos/**'
       - 'crates/tsunagi-core/src/overlay/hostrules/windows*.rs'

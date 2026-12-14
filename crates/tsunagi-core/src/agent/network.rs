@@ -1031,6 +1031,7 @@ impl Runtime {
         self.introduce_peers();
         self.refresh_underlay().await;
         if let Some(interface) = self.params.interface.clone() {
+            interface.retry_broadcast_firewall().await;
             interface.sync_exit_rules().await;
         }
     }

@@ -1,0 +1,2 @@
+# These CI helpers also run under Git Bash on the Windows hosted runner.
+dist/ci/*.sh text eol=lf

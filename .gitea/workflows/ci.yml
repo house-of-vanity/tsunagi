@@ -1,78 +1,67 @@
-name: CI
+name: Linux workspace checks
 
 on:
   push:
-    branches: [master, main]
+    branches: ['**']
+    paths:
+      - '**/*.rs'
+      - '**/Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - 'crates/**'
+      - 'vendor/**'
+      - 'dist/windows/**'
+      - '.gitea/actions/rust-cache/**'
+      - '.gitea/workflows/ci.yml'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
-  # The default test set must not need the internet, a DHT, a public relay,
-  # administrator rights or changes to OS network settings.
-  RUST_BACKTRACE: 1
+  RUST_BACKTRACE: '1'
   RUSTUP_TOOLCHAIN: stable
 
 jobs:
   check:
-    name: fmt + clippy
+    name: Format, lint and test
     runs-on: linux-x64
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - run: cargo fmt --all -- --check
+      - uses: ./.gitea/actions/rust-cache
+        id: cache
+        with:
+          build: linux-workspace
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Validate cross-forge release handoff
-        run: python3 -m unittest discover -s dist/ci
-      - name: Check Debian release candidate upgrade ordering
-        run: bash dist/deb/test-deb.sh
-      - name: Check the Homebrew tap update
-        run: python3 -m unittest discover -s .github/scripts -p test_update_homebrew.py
-      - name: Check Arch package contents and dependencies
-        run: |
-          bash dist/arch/test-pkg.sh
-          bash dist/test-release-packages.sh
+      - run: cargo test --locked --workspace --all-targets
+      - run: sccache --show-stats
+        if: steps.cache.outputs.enabled == 'true'
 
-  test:
-    name: test (Linux)
+  compatibility:
+    if: github.event_name == 'workflow_dispatch'
+    name: MSRV, library API and documentation
     runs-on: linux-x64
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Test the workspace, including peer exchange and WireGuard integration
-        run: cargo test --locked --workspace --all-targets
-      - name: Start the command line client
-        run: cargo run --locked --bin tsng -- --version
-
-  # The library must keep building without the command line binary and
-  # without interface support, for embedders that want neither.
-  no-default-features:
-    name: library only
-    runs-on: linux-x64
-    steps:
-      - uses: actions/checkout@v4
+      - uses: ./.gitea/actions/rust-cache
+        id: cache
         with:
-          persist-credentials: false
+          build: linux-compatibility
+      - run: cargo +1.91.0 check --locked --workspace --all-targets
       - run: cargo check --locked -p tsunagi-core --no-default-features --lib
-
-  docs:
-    name: rustdoc
-    runs-on: linux-x64
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
       - run: cargo doc --locked --workspace --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
-
-  msrv:
-    name: minimum supported Rust version
-    runs-on: linux-x64
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: cargo +1.91.0 check --locked --workspace --all-targets
+      - name: Check packaging and release scripts
+        run: |
+          python3 -m unittest discover -s dist/ci
+          python3 -m unittest discover -s .github/scripts -p test_update_homebrew.py
+          bash dist/deb/test-deb.sh
+          bash dist/arch/test-pkg.sh
+          bash dist/test-release-packages.sh

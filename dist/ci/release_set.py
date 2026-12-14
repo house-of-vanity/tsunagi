@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import tarfile
@@ -10,10 +11,18 @@ import tempfile
 from pathlib import Path
 
 
-def expected(tag):
-    if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.?\d+)?", tag):
-        raise ValueError(f"Unsupported release tag {tag!r}")
-    version = tag[1:]
+def package_version(tag, sha, version):
+    if re.fullmatch(r"v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.?\d+)?", tag):
+        if version is not None and version != tag[1:]:
+            raise ValueError("Package version differs from the release tag")
+        return tag[1:]
+    if (re.fullmatch(r"[a-f0-9]{12}", tag) and tag == sha[:12] and version
+            and re.fullmatch(r"\d+\.\d+\.\d+-dev\.\d+\.g" + tag, version)):
+        return version
+    raise ValueError("Snapshot tag and package version must identify the same commit")
+
+
+def expected(version):
     pkgver = version.replace("-", "")
     names = {f"tsunagi-linux-{arch}-{version}.tar.gz" for arch in ("x86_64", "aarch64", "armv7")}
     names.update(f"tsunagi_{version}_{arch}.deb" for arch in ("amd64", "arm64", "armhf"))
@@ -44,8 +53,7 @@ def asset_files(names, artifacts):
     return files
 
 
-def github_assets(tag):
-    version = tag[1:]
+def github_assets(version):
     return {f"tsunagi-macos-aarch64-{version}.tar.gz", f"tsunagi-windows-x86_64-{version}.zip",
             f"tsunagi-setup-{version}-x86_64.exe", f"tsunagi-android-{version}-arm64-v8a.apk"}
 
@@ -56,19 +64,24 @@ def manifest_bytes(tag, sha, files):
     }}, sort_keys=True).encode()
 
 
-def pack(tag, sha, artifacts, output):
-    files = asset_files(expected(tag), artifacts)
+def pack(tag, sha, version, artifacts, output):
+    files = asset_files(expected(version), artifacts)
     manifest = manifest_bytes(tag, sha, files)
     with tarfile.open(output, "w") as archive:
         info = tarfile.TarInfo("manifest.json")
         info.size = len(manifest)
         archive.addfile(info, io.BytesIO(manifest))
         for name in sorted(files):
-            archive.add(files[name], name, recursive=False)
+            # Downloads into a new workspace have new mtimes. Identical packages
+            # must reproduce the same bundle parts when a stage job is retried.
+            info = tarfile.TarInfo(name)
+            info.size = files[name].stat().st_size
+            with files[name].open("rb") as stream:
+                archive.addfile(info, stream)
 
 
-def unpack(tag, sha, bundle, output):
-    names = expected(tag)
+def unpack(tag, sha, version, bundle, output):
+    names = expected(version)
     with tarfile.open(bundle, "r:") as archive:
         members = archive.getmembers()
         if (len(members) != len(names) + 1 or any(not item.isfile() for item in members)
@@ -94,8 +107,8 @@ def unpack(tag, sha, bundle, output):
             stage.rename(output)
 
 
-def verify_published(tag, sha, manifest, meta, manifest_digest):
-    names = expected(tag) | github_assets(tag)
+def verify_published(tag, sha, version, manifest, meta, manifest_digest):
+    names = expected(version) | github_assets(version)
     if (manifest["tag"] != tag or manifest["commit"] != sha or meta["tag_name"] != tag
             or set(manifest["sha256"]) != names):
         raise ValueError("Published tag, commit or asset set differs")
@@ -106,15 +119,15 @@ def verify_published(tag, sha, manifest, meta, manifest_digest):
         raise ValueError("GitHub release is incomplete or its checksums differ")
 
 
-def github_manifest(tag, sha, artifacts, output):
-    files = asset_files(expected(tag) | github_assets(tag), artifacts)
+def github_manifest(tag, sha, version, artifacts, output):
+    files = asset_files(expected(version) | github_assets(version), artifacts)
     output.write_bytes(manifest_bytes(tag, sha, files))
     for name in sorted(files):
         print(files[name])
 
 
-def verify_files(tag, sha, manifest, metadata):
-    verify_published(tag, sha, json.loads(manifest.read_bytes()), json.loads(metadata.read_bytes()), digest(manifest))
+def verify_files(tag, sha, version, manifest, metadata):
+    verify_published(tag, sha, version, json.loads(manifest.read_bytes()), json.loads(metadata.read_bytes()), digest(manifest))
 
 
 if __name__ == "__main__":
@@ -127,5 +140,6 @@ if __name__ == "__main__":
     args = p.parse_args()
     if not re.fullmatch(r"[a-f0-9]{40}", args.sha):
         p.error("Expected a peeled Git commit SHA")
+    version = package_version(args.tag, args.sha, os.environ.get("RELEASE_VERSION"))
     {"pack": pack, "unpack": unpack, "github": github_manifest, "verify": verify_files}[args.command](
-        args.tag, args.sha, args.source, args.destination)
+        args.tag, args.sha, version, args.source, args.destination)

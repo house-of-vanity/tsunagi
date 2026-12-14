@@ -8,7 +8,7 @@ pub mod profile;
 mod session;
 mod stun;
 mod transport;
-pub use addresses::{local_ip_candidates, prioritize_local_subnet};
+pub use addresses::{local_ip_candidates, local_ip_candidates_excluding, prioritize_local_subnet};
 pub use plugin::AwgPlugin as UdpCarrier;
 pub use transport::{AwgTransport as UdpTransport, PairOverview};
 /// External ordinary WireGuard carrier identifier.

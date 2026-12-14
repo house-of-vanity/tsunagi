@@ -201,9 +201,19 @@ linux-image-virtual kmod udev iproute2 iptables` plus the
 `/boot/vmlinuz-*-generic`. Make that kernel readable by the build user and
 generate its `modules.dep` in the image. QEMU uses software emulation.
 
-On a version tag, Gitea stages all 15 Linux and FreeBSD assets in a single
-tar attachment with the commit ID and SHA-256 manifest. The mirror verifies
-this attachment and adds the individual files to the GitHub release alongside
+Each branch push publishes one prerelease on both forges, even if it contains
+several commits. Its tag is the first 12 hexadecimal digits of the last commit. Package versions include the
+CLI version, commit timestamp and short hash. FreeBSD publishes these builds
+to the `testing` catalogue. A tag push does not start another build.
+
+The Linux runner caches Cargo downloads and compiler results on disk. FreeBSD
+jobs restore a compiler snapshot from an earlier push to the same branch. The
+job log shows sccache hit and miss counts.
+
+Gitea packs all 15 assets with the commit ID and SHA-256 manifest. It uploads
+content-addressed parts of at most 8 MiB to a draft and publishes the ordered
+part hashes when all uploads have finished. The mirror
+checks each part, verifies the assembled bundle and adds its files alongside
 Windows, macOS and Android. A rerun of Gitea publication reuses the staged
 bytes. GitHub's publish job can be retried if the origin was unavailable.
 

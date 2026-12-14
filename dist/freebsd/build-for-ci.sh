@@ -55,7 +55,7 @@ case "$1:$machine" in
     *) echo "Unexpected ELF machine: $machine" >&2; exit 1 ;;
 esac
 umask 022
-version=${GITHUB_REF_NAME#v}
+version=$(sh dist/ci/build-version.sh)
 abi=FreeBSD:15:$pkgarch
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
 export SOURCE_DATE_EPOCH

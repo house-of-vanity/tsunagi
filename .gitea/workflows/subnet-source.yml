@@ -2,7 +2,7 @@ name: Native subnet source selection
 
 on:
   push:
-    branches: [master]
+    branches: ['**']
     paths:
       - '.gitea/workflows/subnet-source.yml'
       - 'dist/ci/linux-subnet-test.sh'
@@ -12,11 +12,6 @@ on:
       - 'crates/tsunagi-core/src/overlay/router.rs'
       - 'crates/tsunagi-core/src/overlay/hostrules/linux_exit*.rs'
       - 'crates/tsunagi-core/src/overlay/provision/linux.rs'
-      - 'crates/tsunagi-core/src/overlay/hostrules/macos*.rs'
-      - 'crates/tsunagi-core/src/overlay/hostrules/macos/**'
-      - 'crates/tsunagi-core/src/overlay/hostrules/windows*.rs'
-      - 'crates/tsunagi-core/src/overlay/provision/macos.rs'
-      - 'crates/tsunagi-core/src/overlay/provision/windows.rs'
       - 'crates/tsunagi-core/src/overlay/provision/mod.rs'
       - 'crates/tsunagi-core/src/overlay/provision/factory.rs'
       - 'crates/tsunagi-core/src/overlay/tun.rs'
@@ -38,5 +33,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: ./.gitea/actions/rust-cache
+        id: cache
+        with:
+          build: linux-subnet
       - name: Run the subnet regression inside a disposable Linux guest
         run: bash dist/ci/linux-subnet-test.sh

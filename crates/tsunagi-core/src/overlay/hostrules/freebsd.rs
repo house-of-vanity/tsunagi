@@ -219,6 +219,18 @@ impl BroadcastHostRules for FreeBsdHostRules {
         })
     }
 
+    fn retry_firewall<'a>(
+        &'a self,
+        plan: &'a BroadcastRulesPlan,
+    ) -> BoxFuture<'a, Option<RuleOutcome>> {
+        Box::pin(async move {
+            let _guard = self.broadcast.lock().await;
+            Some(outcome(
+                load(&plan.interface, "broadcast", broadcast_rules(plan)).await,
+            ))
+        })
+    }
+
     fn clear<'a>(&'a self, interface: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let _guard = self.broadcast.lock().await;

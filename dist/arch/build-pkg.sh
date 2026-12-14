@@ -26,7 +26,7 @@ epoch=1
 
 metadata=(.PKGINFO)
 owner=(--uid 0 --gid 0 --uname root --gname root)
-compress=(zstd -c -19 -T0)
+compress=(zstd -c "-${ZSTD_CLEVEL:-19}" "-T${ZSTD_NBTHREADS:-0}")
 release="${epoch}:${pkgver}-${pkgrel}"
 if [[ -n "$tray" ]]; then
     pkgname=tsunagi-gui

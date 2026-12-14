@@ -16,7 +16,7 @@ rustup target list --installed | grep -Fx "$target" >/dev/null || {
 # The Zig linker reports the ignored GNU ld -O1 flag on musl targets.
 RUSTFLAGS="${RUSTFLAGS:-} -A linker_messages" cargo zigbuild --release --locked --target "$target" --bin tsng
 agent="${CARGO_TARGET_DIR:-target}/$target/release/tsng"
-version=${GITHUB_REF_NAME#v}
+version=$(sh dist/ci/build-version.sh)
 pkgver=${version//-/}
 asset=tsunagi-linux-$arch
 stage="dist/pkg/$asset"

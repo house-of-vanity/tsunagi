@@ -40,6 +40,8 @@ use super::router::{PacketSource, Route, RoutingTable};
 use super::tun::{TunDevice, TunFactory, TunRequest};
 use super::{Cidr, OverlayError};
 
+const BROADCAST_FIREWALL_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Carries one packet to a peer, by whatever protocol currently can.
 ///
 /// Implemented by the layer that knows which protocols are live for which
@@ -163,7 +165,7 @@ pub struct Interface {
     /// The host rules for this interface, when the factory manages the host.
     host_rules: Option<Arc<dyn BroadcastHostRules>>,
     /// What those rules last reported, `None` while none are installed.
-    rules_report: std::sync::Mutex<Option<BroadcastRulesReport>>,
+    rules_report: std::sync::Mutex<Option<(BroadcastRulesReport, tokio::time::Instant)>>,
     /// What the exit-node rules were last asked for, and what came of it.
     exit_state: std::sync::Mutex<ExitState>,
     /// Where each network's runtime reaches its peers and relays outside the
@@ -507,6 +509,35 @@ impl Interface {
         }
     }
 
+    /// Retries a failed broadcast firewall install without changing the route.
+    pub(crate) async fn retry_broadcast_firewall(&self) {
+        let Some(rules) = &self.host_rules else {
+            return;
+        };
+        let _guard = self.sync_lock.lock().await;
+        let Some((mut report, retry_at)) = self
+            .rules_report
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+        else {
+            return;
+        };
+        if report.firewall.is_applied()
+            || tokio::time::Instant::now() < retry_at
+            || self.routes.broadcast_host_target() != Some((report.plan.source, report.plan.range))
+        {
+            return;
+        }
+        if let Some(outcome) = rules.retry_firewall(&report.plan).await {
+            if outcome.is_applied() {
+                tracing::info!(interface = %self.name, "broadcast firewall allowance recovered");
+            }
+            report.firewall = outcome;
+        }
+        self.store_rules_report(Some(report));
+    }
+
     /// Brings the host's exit-node rules in line with the routing table.
     ///
     /// Idempotent, and cheap when nothing changed. It never fails: the
@@ -834,17 +865,23 @@ impl Interface {
     }
 
     fn current_rules_report(&self) -> Option<BroadcastRulesReport> {
-        match self.rules_report.lock() {
-            Ok(guard) => guard.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
+        self.rules_report
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .as_ref()
+            .map(|(report, _)| report.clone())
     }
 
     fn store_rules_report(&self, report: Option<BroadcastRulesReport>) {
-        match self.rules_report.lock() {
-            Ok(mut guard) => *guard = report,
-            Err(poisoned) => *poisoned.into_inner() = report,
-        }
+        *self
+            .rules_report
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = report.map(|report| {
+            (
+                report,
+                tokio::time::Instant::now() + BROADCAST_FIREWALL_RETRY,
+            )
+        });
     }
 
     /// Brings the addresses on the host in line with the routing table.
@@ -1715,6 +1752,50 @@ mod tests {
         // Not retried on every sync: the plan is the same.
         interface.sync_broadcast_rules().await;
         assert_eq!(rules.calls(), ["apply:tsunrules"]);
+        interface.remove().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_broadcast_firewall_recovers_without_reapplying_the_route() {
+        let rules = MockHostRules::new();
+        rules.fail_firewall("PF unavailable");
+        let (interface, routes, id) = managed_interface(&rules, true).await;
+        interface.sync_broadcast_rules().await;
+        interface.retry_broadcast_firewall().await;
+        assert_eq!(rules.calls(), ["apply:tsunrules"]);
+
+        tokio::time::advance(BROADCAST_FIREWALL_RETRY).await;
+        interface.retry_broadcast_firewall().await;
+        interface.retry_broadcast_firewall().await;
+        assert_eq!(rules.calls(), ["apply:tsunrules", "firewall:tsunrules"]);
+        assert!(interface.broadcast_rules().unwrap().route.is_applied());
+
+        rules.recover_firewall();
+        tokio::time::advance(BROADCAST_FIREWALL_RETRY).await;
+        interface.retry_broadcast_firewall().await;
+        tokio::time::advance(BROADCAST_FIREWALL_RETRY).await;
+        interface.retry_broadcast_firewall().await;
+        assert!(interface.broadcast_rules().unwrap().is_ok());
+        assert_eq!(
+            rules.calls(),
+            [
+                "apply:tsunrules",
+                "firewall:tsunrules",
+                "firewall:tsunrules"
+            ]
+        );
+
+        routes.set_broadcast(
+            id,
+            BroadcastPolicy {
+                enabled: false,
+                ..Default::default()
+            },
+        );
+        interface.sync_broadcast_rules().await;
+        tokio::time::advance(BROADCAST_FIREWALL_RETRY).await;
+        interface.retry_broadcast_firewall().await;
+        assert_eq!(rules.calls().last().unwrap(), "clear:tsunrules");
         interface.remove().await;
     }
 

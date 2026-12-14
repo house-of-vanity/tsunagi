@@ -1,0 +1,53 @@
+name: Prepare the CI compiler cache
+description: Restore Cargo downloads and content-addressed compiler results into the disposable job
+inputs:
+  build:
+    description: Target and profile built by the job
+    required: true
+outputs:
+  enabled:
+    value: ${{ steps.tools.outputs.os != '' }}
+    description: The runner image has sccache
+  snapshot:
+    value: ${{ steps.freebsd.outputs.name }}
+    description: FreeBSD artifact name
+  hit:
+    value: ${{ steps.freebsd.outputs.hit }}
+    description: FreeBSD snapshot restored
+runs:
+  using: composite
+  steps:
+    - id: tools
+      shell: bash
+      run: |
+        echo 'CARGO_BUILD_JOBS=2' >> "$GITHUB_ENV"
+        if ! command -v sccache >/dev/null; then
+          echo 'Cold build on an image without sccache'
+          exit 0
+        fi
+        os=$(uname -s)
+        echo "os=$os" >> "$GITHUB_OUTPUT"
+        {
+          echo 'CARGO_HOME=/tmp/tsunagi-cargo'
+          echo 'RUSTC_WRAPPER=sccache'
+          echo 'SCCACHE_DIR=/tmp/tsunagi-sccache'
+          echo 'SCCACHE_CACHE_SIZE=1G'
+          if [[ "$os" == FreeBSD ]]; then echo 'SCCACHE_SERVER_UDS=/tmp/sccache.sock'; fi
+        } >> "$GITHUB_ENV"
+        if [[ "$os" == Linux ]]; then echo "id=$(rustc -vV | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"; fi
+    - uses: actions/cache@v4
+      if: steps.tools.outputs.os == 'Linux' && startsWith(github.ref, 'refs/heads/')
+      with:
+        path: |
+          /tmp/tsunagi-cargo/registry/cache
+          /tmp/tsunagi-cargo/registry/index
+          /tmp/tsunagi-sccache
+        key: rust-v1-${{ steps.tools.outputs.id }}-${{ inputs.build }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+        restore-keys: |
+          rust-v1-${{ steps.tools.outputs.id }}-${{ inputs.build }}-
+    - id: freebsd
+      if: steps.tools.outputs.os == 'FreeBSD' && startsWith(github.ref, 'refs/heads/')
+      shell: bash
+      env:
+        CACHE_TOKEN: ${{ github.token }}
+      run: bash dist/ci/freebsd-cache.sh restore

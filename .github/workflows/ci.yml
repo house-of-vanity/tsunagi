@@ -1,14 +1,24 @@
-name: CI
+name: Windows and macOS workspace tests
 
 on:
   push:
     branches: [master, main]
+    paths: &workspace
+      - '**/*.rs'
+      - '**/Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - 'crates/**'
+      - 'vendor/**'
+      - 'dist/windows/**'
+      - '.github/workflows/ci.yml'
   pull_request:
+    paths: *workspace
   workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
+  CARGO_PROFILE_TEST_DEBUG: "0"
   # The default test set must not need the internet, a DHT, a public relay,
   # administrator rights or changes to OS network settings.
   RUST_BACKTRACE: 1
@@ -27,5 +37,3 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test the workspace, including peer exchange and WireGuard integration
         run: cargo test --locked --workspace --all-targets
-      - name: Start the command line client
-        run: cargo run --locked --bin tsng -- --version

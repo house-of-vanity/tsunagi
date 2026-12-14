@@ -5,7 +5,7 @@ binary=${1:?path to tsng}
 version=${2:?release version without v}
 output=${3:?output directory}
 here=$(cd "$(dirname "$0")" && pwd)
-echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.?[0-9]+)?$' || {
+echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-((alpha|beta|rc)\.?[0-9]+|dev\.[0-9]+\.g[0-9a-f]{12}))?$' || {
     echo "Unsupported FreeBSD release version: $version" >&2; exit 1;
 }
 pkgver=$(echo "$version" | tr -d '-')

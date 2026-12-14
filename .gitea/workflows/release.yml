@@ -1,8 +1,8 @@
-name: Build Linux and FreeBSD release assets
+name: Build Linux and FreeBSD packages
 
 on:
   push:
-    tags: ["v*"]
+    branches: ['**']
 
 permissions:
   contents: read
@@ -14,6 +14,11 @@ env:
 
 jobs:
   linux:
+    env:
+      ZSTD_CLEVEL: '5'
+      ZSTD_NBTHREADS: '2'
+      DPKG_DEB_THREADS_MAX: '2'
+    if: startsWith(github.ref, 'refs/heads/')
     runs-on: linux-x64
     strategy:
       fail-fast: false
@@ -23,15 +28,22 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: ./.gitea/actions/rust-cache
+        id: cache
+        with:
+          build: linux-release-${{ matrix.arch }}
       - name: Build and package on the Linux runner
         env:
           ARCH: ${{ matrix.arch }}
         run: |
           echo "Building $ARCH on $(uname -sm)"
           bash dist/linux/build-release.sh "$ARCH"
+      - run: sccache --show-stats
+        if: steps.cache.outputs.enabled == 'true'
       - uses: actions/upload-artifact@v3
         with:
           name: linux-${{ matrix.arch }}
+          retention-days: 7
           path: |
             tsunagi-linux-*.tar.gz
             *.deb
@@ -39,6 +51,12 @@ jobs:
           if-no-files-found: error
 
   freebsd:
+    permissions:
+      contents: read
+      actions: read
+    if: startsWith(github.ref, 'refs/heads/')
+    env:
+      ARCH: ${{ matrix.arch }}
     runs-on: freebsd-x64
     strategy:
       fail-fast: false
@@ -48,14 +66,32 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: ./.gitea/actions/rust-cache
+        id: cache
+        with:
+          build: freebsd-release-${{ matrix.arch }}
       - name: Build and package on the FreeBSD amd64 runner
         shell: sh
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: sh dist/freebsd/build-for-ci.sh "$ARCH"
+        run: |
+          sh dist/freebsd/build-for-ci.sh "$ARCH"
+      - run: sccache --show-stats
+        if: steps.cache.outputs.enabled == 'true'
+      - name: Pack compiler results
+        if: steps.cache.outputs.snapshot != '' && steps.cache.outputs.hit != 'true'
+        run: bash dist/ci/freebsd-cache.sh pack
+      - uses: actions/upload-artifact@v4
+        if: steps.cache.outputs.snapshot != '' && steps.cache.outputs.hit != 'true'
+        continue-on-error: true
+        with:
+          name: ${{ steps.cache.outputs.snapshot }}
+          path: compiler-cache.tar
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
       - uses: actions/upload-artifact@v3
         with:
           name: freebsd-${{ matrix.arch }}
+          retention-days: 7
           path: |
             tsunagi-freebsd-*.tar.gz
             tsunagi-freebsd-*.pkg
@@ -63,7 +99,7 @@ jobs:
 
   stage:
     concurrency:
-      group: stage-${{ github.ref }}
+      group: stage-${{ github.sha }}
       cancel-in-progress: false
     needs: [linux, freebsd]
     runs-on: linux-x64
@@ -101,7 +137,7 @@ jobs:
     needs: stage
     runs-on: freebsd-x64
     concurrency:
-      group: freebsd-catalogue-${{ contains(github.ref_name, '-') && 'testing' || 'latest' }}
+      group: freebsd-catalogue-testing
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
