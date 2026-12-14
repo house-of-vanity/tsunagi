@@ -1,7 +1,7 @@
 #!/bin/sh
 # The publishing job serializes this comparison and the subsequent uploads.
 set -eu
-assets=${1:?directory of GitHub release packages}
+assets=${1:?directory of checked release packages}
 output=${2:?output directory}
 key=${3:?private signing key path}
 base=${4:?raw repository URL}
@@ -27,7 +27,9 @@ for arch in amd64 aarch64; do
                 '=') path=$(jq -er '.packages[0].path' "$tmp/current.json")
                      test "$path" = "All/tsunagi-$version-$(sha256 -q "$package").pkg" || {
                          echo "Published $abi $version has different contents" >&2; exit 1;
-                     } ;;
+                     }
+                     echo "Already published $dest $version with matching SHA-256" >&2
+                     continue ;;
             esac ;;
         404) ;; # First publication for this ABI/channel.
         *) echo "Reading $dest/data.pkg returned HTTP $status" >&2; exit 1 ;;

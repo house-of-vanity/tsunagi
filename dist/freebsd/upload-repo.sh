@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run on the hosted runner with a short-lived OpenArtifact token.
+# Publish the signed catalogues with a repository-scoped deploy token.
 set -euo pipefail
 repo=${1:?prepared catalogue tree}
 base=${2:?raw repository URL}

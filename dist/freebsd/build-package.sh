@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build on the target FreeBSD ABI. Print the resulting package path.
+# Build locally or package a cross-built binary for an explicit FreeBSD 15 ABI.
 set -eu
 binary=${1:?path to tsng}
 version=${2:?release version without v}
@@ -9,7 +9,11 @@ echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.?[0-9]+)?$
     echo "Unsupported FreeBSD release version: $version" >&2; exit 1;
 }
 pkgver=$(echo "$version" | tr -d '-')
-abi=$(pkg config ABI)
+if [ "$#" -eq 4 ]; then
+    case "$4" in FreeBSD:15:amd64|FreeBSD:15:aarch64) abi=$4 ;; *) echo "Unsupported ABI $4" >&2; exit 2 ;; esac
+else
+    abi=$(pkg config ABI)
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 prefix=$work/root/usr/local
@@ -30,7 +34,7 @@ prefix: /usr/local
 licenses: [WTFPL]
 MANIFEST
 printf '%s\n' '@owner root' '@group wheel' bin/tsng etc/rc.d/tsunagi share/doc/tsunagi/README.md > "$work/plist"
-pkg create -q -t "${SOURCE_DATE_EPOCH:-0}" -r "$work/root" -m "$work" -p "$work/plist" -o "$output"
+pkg -o "ABI=$abi" create -q -t "${SOURCE_DATE_EPOCH:-0}" -r "$work/root" -m "$work" -p "$work/plist" -o "$output"
 package=$output/tsunagi-$pkgver.pkg
 asset=$output/tsunagi-freebsd-${abi##*:}-$version.pkg
 mv "$package" "$asset"

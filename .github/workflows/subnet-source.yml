@@ -34,8 +34,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            test: overlay::hostrules::linux_exit_kernel::serving_an_established_flow_while_switching_the_local_exit
           - os: macos-latest
             test: overlay::provision::macos::tests::unbound_sockets_choose_each_networks_source_on_one_real_utun
           - os: windows-latest
@@ -62,11 +60,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($tests -notcontains "$($env:TEST_NAME): test") { throw "Missing ignored test: $env:TEST_NAME" }
           "TEST_BINARY=$binary" >> $env:GITHUB_ENV
-      - name: Verify separate forwarding and local egress in Linux namespaces
-        if: runner.os == 'Linux'
-        shell: bash
-        # The invoking login and the service inside namespace B have distinct environments.
-        run: sudo -n -- env XDG_RUNTIME_DIR="/run/user/$(id -u)" "$TEST_BINARY" --ignored --exact "$TEST_NAME" --nocapture
       - name: Verify source selection on a real utun
         if: runner.os == 'macOS'
         shell: bash

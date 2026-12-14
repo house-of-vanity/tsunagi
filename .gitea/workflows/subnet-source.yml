@@ -1,0 +1,53 @@
+name: Native subnet source selection
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.gitea/workflows/subnet-source.yml'
+      - 'crates/tsunagi-core/src/overlay/egress.rs'
+      - 'crates/tsunagi-core/src/overlay/egress/**'
+      - 'crates/tsunagi-core/src/overlay/interface.rs'
+      - 'crates/tsunagi-core/src/overlay/router.rs'
+      - 'crates/tsunagi-core/src/overlay/hostrules/linux_exit*.rs'
+      - 'crates/tsunagi-core/src/overlay/provision/linux.rs'
+      - 'crates/tsunagi-core/src/overlay/hostrules/macos*.rs'
+      - 'crates/tsunagi-core/src/overlay/hostrules/macos/**'
+      - 'crates/tsunagi-core/src/overlay/hostrules/windows*.rs'
+      - 'crates/tsunagi-core/src/overlay/provision/macos.rs'
+      - 'crates/tsunagi-core/src/overlay/provision/windows.rs'
+      - 'crates/tsunagi-core/src/overlay/provision/mod.rs'
+      - 'crates/tsunagi-core/src/overlay/provision/factory.rs'
+      - 'crates/tsunagi-core/src/overlay/tun.rs'
+      - 'crates/tsunagi-core/src/net.rs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    runs-on: linux-x64
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      TEST_NAME: overlay::hostrules::linux_exit_kernel::serving_an_established_flow_while_switching_the_local_exit
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and verify the test in isolated network and mount namespaces
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p tsunagi-core --lib --features tun-device --no-run \
+            --message-format=json-render-diagnostics > kernel.json
+          binary=$(jq -ers '[.[] | select(.reason=="compiler-artifact" and .profile.test and .target.name=="tsunagi" and .executable!=null) | .executable] | select(length==1) | .[0]' kernel.json)
+          "$binary" --ignored --exact "$TEST_NAME" --list | grep -Fx "$TEST_NAME: test"
+          sudo -n unshare --net --mount --propagation private -- sh -ec '
+            mount -t tmpfs tmpfs /run
+            mkdir -p /run/netns "$3"
+            chmod 700 "$3"
+            env XDG_RUNTIME_DIR="$3" "$1" --ignored --exact "$2" --nocapture
+          ' sh "$binary" "$TEST_NAME" "/run/user/$(id -u)"

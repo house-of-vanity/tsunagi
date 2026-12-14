@@ -1,13 +1,7 @@
 name: Release
 
-# Desktop builds mirror .gitea/workflows/release.yml. GitHub also builds and
-# signs the Android APK and attaches all platform packages to the tag with gh.
-#
-# Every job is gated on `github.server_url == 'https://github.com'`, so this file
-# runs only on GitHub. Gitea runs its own copy in .gitea/workflows (which pins
-# the older @v3 artifact actions it supports); should a Gitea instance also read
-# .github/workflows, the guard skips these jobs there so they never fail on the
-# artifact backend or `gh`.
+# GitHub builds Windows, macOS and the signed APK. Gitea supplies Linux and
+# FreeBSD from the same commit before the release and repository publishers run.
 on:
   push:
     tags: ["v*"]
@@ -22,234 +16,48 @@ env:
 jobs:
   build:
     name: ${{ matrix.asset }}
-    if: ${{ github.server_url == 'https://github.com' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-26.04
-            target: x86_64-unknown-linux-musl
-            asset: tsunagi-linux-x86_64
-            archive: tar.gz
-            zig: true
-            deb: true
-            deb_arch: amd64
-            pkg_arch: x86_64
-            gnu_target: x86_64-unknown-linux-gnu
-          - os: ubuntu-latest
-            target: aarch64-unknown-linux-musl
-            asset: tsunagi-linux-aarch64
-            archive: tar.gz
-            zig: true
-            deb: true
-            deb_arch: arm64
-            pkg_arch: aarch64
-          # 32-bit ARM with hardware float (ARMv7, `v7l`): single-board and edge
-          # devices. Statically linked like the others.
-          - os: ubuntu-latest
-            target: armv7-unknown-linux-musleabihf
-            asset: tsunagi-linux-armv7
-            archive: tar.gz
-            zig: true
-            deb: true
-            deb_arch: armhf
-            pkg_arch: armv7h
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            asset: tsunagi-macos-aarch64
-            archive: tar.gz
-            zig: false
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            asset: tsunagi-windows-x86_64
-            archive: zip
-            zig: false
-
+          - { os: macos-latest, target: aarch64-apple-darwin, asset: tsunagi-macos-aarch64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, asset: tsunagi-windows-x86_64 }
     steps:
       - uses: actions/checkout@v5
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-
-      # aws-lc-sys (iroh's rustls backend) and the bundled sqlite are C, and the
-      # musl targets have no prebuilt bindings, so bindgen needs libclang and the
-      # C build needs cmake. zig is the cross C compiler cargo-zigbuild drives.
-      - name: Install musl build and packaging tooling
-        if: matrix.zig
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang libclang-dev libarchive-tools zstd
-      - name: Install zig
-        if: matrix.zig
-        uses: mlugg/setup-zig@v2
-        with:
-          # Pin a real, archived Zig release. Left unpinned the action resolves
-          # to the newest version it knows of (a yet-unreleased 0.16.0-dev),
-          # whose tarball 404s on ziglang.org while the community mirrors flake.
-          version: 0.14.1
-      - name: Install cargo-zigbuild
-        if: matrix.zig
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-zigbuild
-
-      - name: Build
+      - name: Build and package agent and tray
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ASSET: ${{ matrix.asset }}
         run: |
           set -euo pipefail
-          if [[ "${{ matrix.zig }}" == "true" ]]; then
-            # zig's linker ignores the `-O1` GNU-ld optimization flag Rust passes
-            # and says so on stderr, which rustc now surfaces as a linker_messages
-            # warning. It is cosmetic — the binary is correct — so quiet just that
-            # one lint to keep the musl build log clean. A real link error still
-            # fails the build.
-            export RUSTFLAGS="${RUSTFLAGS:-} -A linker_messages"
-            cargo zigbuild --release --locked --target "${{ matrix.target }}" --bin tsng
-          else
-            cargo build --release --locked --target "${{ matrix.target }}" --bin tsng
-          fi
-
-      # The tray GUI. On Linux it is built against glibc (an old baseline for
-      # portability), not musl: a GUI must dlopen libGL/X11/Wayland at runtime,
-      # which a static musl binary cannot. macOS and Windows build it natively.
-      - name: Build the tray GUI
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "${{ runner.os }}" == "Linux" ]]; then
-            if [[ -n "${{ matrix.gnu_target }}" ]]; then
-              # tray-icon links GTK and libappindicator through pkg-config, which
-              # has no cross story under zig, so the Linux GUI is built natively
-              # (x86_64 only) against the runner's glibc.
-              sudo apt-get update
-              sudo apt-get install -y --no-install-recommends \
-                libgtk-3-dev libayatana-appindicator3-dev
-              cargo build --release --locked \
-                --target "${{ matrix.gnu_target }}" --bin tsunagi-tray
-            else
-              echo "no GUI build for ${{ matrix.target }}"
-            fi
-          else
-            cargo build --release --locked --target "${{ matrix.target }}" --bin tsunagi-tray
-          fi
-
-      - name: Package
-        shell: bash
-        run: |
-          set -euo pipefail
-
+          cargo build --release --locked --target "$TARGET" --bin tsng --bin tsunagi-tray
           version="${GITHUB_REF_NAME#v}"
-          stage="dist/pkg/${{ matrix.asset }}"
+          stage="dist/pkg/$ASSET"
           mkdir -p "$stage"
-
-          bin="tsng"
-          [[ "${{ runner.os }}" == "Windows" ]] && bin="tsng.exe"
-          cp "target/${{ matrix.target }}/release/${bin}" "$stage/"
-
-          # The tray GUI alongside it, where it was built (Linux: x86_64 only).
-          tray="tsunagi-tray"
-          [[ "${{ runner.os }}" == "Windows" ]] && tray="tsunagi-tray.exe"
-          if [[ "${{ runner.os }}" == "Linux" ]]; then
-            if [[ -n "${{ matrix.gnu_target }}" ]]; then
-              cp "target/${{ matrix.gnu_target }}/release/${tray}" "$stage/"
-            fi
-          else
-            cp "target/${{ matrix.target }}/release/${tray}" "$stage/"
-          fi
-
-          # The top-level README, plus the per-OS install notes and integration
-          # files, so the archive carries what the platform needs to set up.
           cp README.md "$stage/"
-          case "${{ runner.os }}" in
-            Linux)
-              cp dist/linux/tsunagi.service dist/linux/install.sh \
-                 dist/linux/50-tsunagi-resolved.rules "$stage/"
-              cp dist/linux/README.md "$stage/INSTALL.md"
-              if [[ -f "$stage/tsunagi-tray" ]]; then
-                cp dist/linux/tsunagi-tray.desktop dist/linux/tsunagi.svg "$stage/"
-              fi
-              ;;
-            macOS)
-              cp dist/macos/cy.hexor.tsunagi.plist "$stage/"
-              cp dist/macos/README.md "$stage/INSTALL.md"
-              # The tray as an application bundle, for the Homebrew cask.
-              bash dist/macos/build-app.sh \
-                "target/${{ matrix.target }}/release/tsunagi-tray" \
-                "$version" "$stage/Tsunagi.app"
-              ;;
-            Windows)
-              cp dist/windows/README.md "$stage/INSTALL.md"
-              ;;
-          esac
-
-          archive="${{ matrix.asset }}-${version}.${{ matrix.archive }}"
-          if [[ "${{ matrix.archive }}" == "zip" ]]; then
-            (cd dist/pkg && 7z a "../../${archive}" "${{ matrix.asset }}")
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp "target/$TARGET/release/"{tsng,tsunagi-tray}.exe "$stage/"
+            cp dist/windows/README.md "$stage/INSTALL.md"
+            (cd dist/pkg && 7z a "../../$ASSET-$version.zip" "$ASSET")
           else
-            tar -C dist/pkg -czf "${archive}" "${{ matrix.asset }}"
+            cp "target/$TARGET/release/"{tsng,tsunagi-tray} "$stage/"
+            cp dist/macos/cy.hexor.tsunagi.plist "$stage/"
+            cp dist/macos/README.md "$stage/INSTALL.md"
+            bash dist/macos/build-app.sh "$stage/tsunagi-tray" "$version" "$stage/Tsunagi.app"
+            tar -C dist/pkg -czf "$ASSET-$version.tar.gz" "$ASSET"
           fi
-
-      # A dependency-free .deb for the x86_64 and aarch64 Linux builds: it drops
-      # the static binary, the systemd service and the polkit rule. Built with
-      # dpkg-deb (present on the runner); see dist/deb/build-deb.sh.
-      - name: Build the Debian package
-        if: matrix.deb
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          bash dist/deb/build-deb.sh \
-            "target/${{ matrix.target }}/release/tsng" \
-            "${{ matrix.deb_arch }}" \
-            "$version" \
-            "tsunagi_${version}_${{ matrix.deb_arch }}.deb"
-
-      # A dependency-free Arch package (.pkg.tar.zst), assembled with bsdtar and
-      # zstd (no makepkg); same binary, service and polkit rule. See
-      # dist/arch/build-pkg.sh.
-      - name: Build the Arch package
-        if: matrix.pkg_arch
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          pkgver="${version//-/}"
-          bash dist/arch/build-pkg.sh \
-            "target/${{ matrix.target }}/release/tsng" \
-            "${{ matrix.pkg_arch }}" \
-            "$version" \
-            "tsunagi-${pkgver}-1-${{ matrix.pkg_arch }}.pkg.tar.zst"
-
-      # Debian bundles the agent; the Arch GUI depends on the agent package.
-      - name: Build the GUI packages
-        if: matrix.gnu_target
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          pkgver="${version//-/}"
-          tray="target/${{ matrix.gnu_target }}/release/tsunagi-tray"
-          bash dist/deb/build-deb.sh \
-            "target/${{ matrix.target }}/release/tsng" \
-            "${{ matrix.deb_arch }}" "$version" \
-            "tsunagi-gui_${version}_${{ matrix.deb_arch }}.deb" "$tray"
-          bash dist/arch/build-pkg.sh \
-            "target/${{ matrix.target }}/release/tsng" \
-            "${{ matrix.pkg_arch }}" "$version" \
-            "tsunagi-gui-${pkgver}-1-${{ matrix.pkg_arch }}.pkg.tar.zst" "$tray"
-
-      - name: Upload the build outputs as run artifacts
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
-          path: |
-            ${{ matrix.asset }}-*.*
-            *.deb
-            *.pkg.tar.zst
+          path: ${{ matrix.asset }}-*.*
           if-no-files-found: error
 
   windows-installer:
@@ -345,111 +153,32 @@ jobs:
           path: ${{ steps.sign.outputs.apk }}
           if-no-files-found: error
 
-  freebsd:
-    name: tsunagi-freebsd-${{ matrix.asset_arch }}
-    if: ${{ github.server_url == 'https://github.com' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: x86_64, asset_arch: amd64 }
-          - { arch: aarch64, asset_arch: arm64 }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1
-        with:
-          release: "15.1"
-          arch: ${{ matrix.arch }}
-          envs: GITHUB_REF_NAME
-          prepare: pkg install -y rust cmake pkgconf ca_root_nss
-          run: |
-            set -eu
-            export CARGO_TARGET_DIR=/tmp/tsunagi-target
-            export CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
-            cargo test --locked -p tsunagi -p tsunagi-core -p tsunagi-runtime -p tsunagi-wg-quic --all-targets
-            kldload -n if_tuntap
-            kldload -n pf
-            cargo test --locked -p tsunagi-core --features tun-device --lib \
-              clone_reconciles_ipv4_and_ipv6_and_closes_before_destroy -- --ignored
-            cat > /tmp/tsunagi-test-pf.conf <<'EOF'
-            nat-anchor "tsunagi-exit/*"
-            anchor "tsunagi-broadcast/*"
-            anchor "tsunagi-exit/*"
-            EOF
-            pfctl -e -f /tmp/tsunagi-test-pf.conf
-            cargo test --locked -p tsunagi-core --features tun-device --lib \
-              pf_installs_and_clears_generated_rules -- --ignored
-            cargo build --locked --release -p tsunagi --bin tsng
-            tag="$GITHUB_REF_NAME"
-            binary="$CARGO_TARGET_DIR/release/tsng"
-            sh dist/freebsd/test-package.sh "$binary"
-            package=$(sh dist/freebsd/build-package.sh "$binary" "${tag#v}" .)
-            pkg add "$package"
-            tsng --version
-            sh dist/freebsd/test-service.sh
-            stage="tsunagi-freebsd-${{ matrix.asset_arch }}"
-            mkdir -p "dist/pkg/$stage"
-            install -m 755 "$CARGO_TARGET_DIR/release/tsng" dist/freebsd/tsunagi "dist/pkg/$stage/"
-            install -m 644 dist/freebsd/README.md "dist/pkg/$stage/"
-            tar -C dist/pkg -czf "$stage-${tag#v}.tar.gz" "$stage"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: tsunagi-freebsd-${{ matrix.asset_arch }}
-          path: |
-            tsunagi-freebsd-${{ matrix.asset_arch }}-*.tar.gz
-            tsunagi-freebsd-*.pkg
-          if-no-files-found: error
-
   publish:
     name: Publish release
-    needs: [build, windows-installer, android, freebsd]
+    needs: [build, windows-installer, android]
+    concurrency:
+      group: publish-${{ github.ref }}
+      cancel-in-progress: false
     if: ${{ github.server_url == 'https://github.com' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download every build artifact
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Download every GitHub build artifact
         uses: actions/download-artifact@v8
         with:
           path: artifacts
 
-      - name: Show what was collected
-        run: find artifacts -type f
+      - name: Collect verified Linux and FreeBSD build for this commit
+        run: bash dist/ci/collect-release.sh
 
-      - name: Create the release and upload the archives
-        shell: bash
+      - name: Publish the complete verified release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-
-          # download-artifact nests each artifact under its own directory, so
-          # the archives are artifacts/<asset>/<file>.
-          mapfile -t files < <(find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o -name '*.pkg.tar.zst' -o -name '*.pkg.tar.xz' -o -name 'tsunagi-freebsd-*.pkg' -o -name 'tsunagi-setup-*.exe' \))
-          apk="artifacts/tsunagi-android/tsunagi-android-${TAG#v}-arm64-v8a.apk"
-          [[ -s "$apk" ]] || { echo "::error::Missing release APK at $apk"; exit 1; }
-          files+=("$apk")
-          printf 'asset: %s\n' "${files[@]}"
-
-          prerelease=()
-          case "$TAG" in *-*) prerelease=(--prerelease) ;; esac
-
-          # Create the release on the first run; on a re-run, add/replace assets
-          # on the release that is already there.
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "$TAG" "${files[@]}" \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "tsunagi $TAG" \
-              --generate-notes \
-              --verify-tag \
-              "${prerelease[@]}"
-          fi
+        run: bash dist/ci/publish-github.sh
 
   notify-arch-repository:
     name: Publish packages to the Arch repository
@@ -565,137 +294,3 @@ jobs:
           done
           echo '::error::Could not push the updated formula and cask to the tap.'
           exit 1
-
-  publish-openartifact:
-    name: Publish APT and pacman packages
-    needs: publish
-    if: github.server_url == 'https://github.com'
-    runs-on: ubuntu-26.04
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      OA_SERVER: https://repo.hexor.cy
-      APT_SUITE: resolute
-    steps:
-      - uses: actions/checkout@v5
-      - name: Download packages attached to this release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --pattern '*.deb' --pattern '*.pkg.tar.zst' --pattern '*.pkg.tar.xz' --dir packages
-
-      - name: Publish packages
-        shell: bash
-        run: |
-          set -euo pipefail
-          source dist/release-packages.sh
-          release_packages packages
-          id_token=$(curl -fsS -G --data-urlencode "audience=$OA_SERVER" \
-            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er '.value')
-          oa_token=$(jq -n --arg token "$id_token" \
-            '{token:$token,policy:"github-tsunagi-release"}' | \
-            curl -fsS --json @- "$OA_SERVER/api/v1/auth/oidc/exchange" | jq -er '.access_token')
-          echo "::add-mask::$oa_token"
-          auth=(-H "Authorization: Bearer $oa_token")
-
-          for file in "${release_files[@]}"; do
-            name=${file##*/}
-            case "$name" in
-              *.deb)
-                arch=$(dpkg-deb -f "$file" Architecture)
-                status=$(curl -sS -o "$RUNNER_TEMP/oa-upload.json" -w '%{http_code}' \
-                  "${auth[@]}" -F "file=@$file" -F "distribution=$APT_SUITE" -F component=main \
-                  "$OA_SERVER/api/v1/repositories/hexor-apt/debs")
-                ;;
-              *.pkg.tar.zst|*.pkg.tar.xz)
-                # Release asset names omit the epoch. OpenArtifact matches the
-                # upload path against the full version recorded in .PKGINFO.
-                pkginfo=$(tar -xOf "$file" .PKGINFO)
-                pkg=$(sed -n 's/^pkgname = //p' <<< "$pkginfo")
-                version=$(sed -n 's/^pkgver = //p' <<< "$pkginfo")
-                arch=$(sed -n 's/^arch = //p' <<< "$pkginfo")
-                : "${pkg:?missing pkgname}" "${version:?missing pkgver}" "${arch:?missing arch}"
-                url="$OA_SERVER/repos/hexor-pacman/os/$arch/$pkg-$version-$arch.pkg.tar.${file##*.}"
-                status=$(curl -sS -o "$RUNNER_TEMP/oa-upload.json" -w '%{http_code}' \
-                  "${auth[@]}" -T "$file" "$url")
-                ;;
-            esac
-            case "$status" in
-              2??) echo "Published $name" ;;
-              409)
-                # An immutable version may already exist after a partial run.
-                digest=$(sha256sum "$file" | cut -d ' ' -f1)
-                if [[ "$name" == *.deb ]]; then
-                  index="$OA_SERVER/repos/hexor-apt/dists/$APT_SUITE/main/binary-$arch/Packages"
-                  curl -fsS "${auth[@]}" "$index" | grep -Fx "SHA256: $digest" >/dev/null || {
-                    echo "Existing $name has different contents or is outside $APT_SUITE" >&2
-                    exit 1
-                  }
-                else
-                  remote=$(curl -fsS "${auth[@]}" "$url" | sha256sum | cut -d ' ' -f1)
-                  [[ "$remote" == "$digest" ]] || { echo "Different bytes for $name"; exit 1; }
-                fi
-                echo "Already published with matching SHA-256: $name"
-                ;;
-              *) echo "Upload of $name returned HTTP $status" >&2; exit 1 ;;
-            esac
-          done
-
-  publish-freebsd-repository:
-    name: Publish signed FreeBSD pkg repository
-    needs: publish
-    if: github.server_url == 'https://github.com'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    concurrency:
-      group: openartifact-tsunagi-freebsd-${{ contains(github.ref_name, '-') && 'testing' || 'latest' }}
-      cancel-in-progress: false
-    env:
-      OA_SERVER: https://repo.hexor.cy
-      RAW_REPO: https://repo.hexor.cy/repos/raw/hexor-freebsd
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - name: Download the two released FreeBSD packages
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern 'tsunagi-freebsd-*.pkg' --dir packages
-      - name: Prepare the signing key for the ephemeral VM
-        env:
-          SIGNING_KEY: ${{ secrets.FREEBSD_PKG_SIGNING_KEY }}
-        run: |
-          umask 077
-          : "${SIGNING_KEY:?Missing FREEBSD_PKG_SIGNING_KEY}"
-          printf '%s\n' "$SIGNING_KEY" > .freebsd-pkg-key
-      - name: Sign the catalogues for both ABIs
-        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b
-        with:
-          release: "15.1"
-          envs: GITHUB_REF_NAME RAW_REPO
-          prepare: pkg install -y curl jq
-          run: |
-            set -eu
-            trap 'rm -f .freebsd-pkg-key' EXIT
-            sh dist/freebsd/prepare-release.sh packages catalogues .freebsd-pkg-key "$RAW_REPO" "$GITHUB_REF_NAME"
-      - name: Remove signing key from runner
-        if: always()
-        run: rm -f .freebsd-pkg-key
-      - name: Exchange GitHub OIDC token and publish to OpenArtifact
-        shell: bash
-        run: |
-          set -euo pipefail
-          id_token=$(curl -fsS -G --data-urlencode "audience=$OA_SERVER" \
-            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er '.value')
-          OA_TOKEN=$(jq -n --arg token "$id_token" \
-            '{token:$token,policy:"github-tsunagi-freebsd-release"}' | \
-            curl -fsS --json @- "$OA_SERVER/api/v1/auth/oidc/exchange" | jq -er '.access_token')
-          echo "::add-mask::$OA_TOKEN"
-          export OA_TOKEN
-          bash dist/freebsd/upload-repo.sh catalogues "$RAW_REPO" dist/freebsd/tsunagi.pub

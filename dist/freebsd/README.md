@@ -169,6 +169,33 @@ From a Mac with Xcode Command Line Tools, Rustup and CMake installed, use
 FreeBSD 15.1 base sysroot and links the CLI with LLVM. Run the resulting
 binary and the kernel tests on FreeBSD.
 
+The release workflow runs on the Gitea `freebsd-x64` runner. It uses FreeBSD's
+Clang, LLD and archiver, rustup with a stable host toolchain, CMake, pkgconf,
+libclang, curl and pkg. The runner needs Git and Node for Actions and bash,
+jq and OpenSSL for repository publication. It caches the two verified 15.1
+SDKs and Cargo outputs in its private `/var/tmp/tsunagi-release-<uid>` directory.
+The ARM64 build uses the same amd64 CPU and an ARM64 sysroot. Before upload,
+both builds check the ELF machine and the ABI in the package manifest.
+
+The `linux-x64` runner builds the three musl CLIs and native glibc tray. Its
+build environment needs Rust, CMake, libclang, GTK 3, Ayatana AppIndicator,
+dpkg-dev, bsdtar, zstd, jq, curl and Python 3. Linux CI also uses Docker for
+the Arch packaging fixture and iproute2 and sudo for isolated network tests.
+
+On a version tag, Gitea stages all 15 Linux and FreeBSD assets in a single
+tar attachment with the commit ID and SHA-256 manifest. The mirror verifies
+this attachment and adds the individual files to the GitHub release alongside
+Windows, macOS and Android. A rerun of Gitea publication reuses the staged
+bytes. GitHub's publish job can be retried if the origin was unavailable.
+
+Enable Actions for `ab/tsunagi` on Gitea and allow the staging job's built-in
+repository token to write releases. Add two repository Actions secrets:
+
+- `OPENARTIFACT_DEPLOY_TOKEN` is a deploy token of the `gitea-tsunagi-release`
+  OpenArtifact service account. Its access targets are managed in homelab.
+- `FREEBSD_PKG_SIGNING_KEY` is the existing PEM private key whose public half
+  is checked into this directory as `tsunagi.pub`.
+
 ## Split DNS
 
 Tsunagi registers each active mesh suffix as a stub zone in FreeBSD's
