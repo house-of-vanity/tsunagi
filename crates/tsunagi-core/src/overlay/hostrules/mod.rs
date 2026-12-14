@@ -186,6 +186,14 @@ pub trait BroadcastHostRules: Send + Sync + std::fmt::Debug + 'static {
     /// for the same interface before.
     fn apply<'a>(&'a self, plan: &'a BroadcastRulesPlan) -> BoxFuture<'a, BroadcastRulesReport>;
 
+    /// Retries the firewall independently when the platform supports it.
+    fn retry_firewall<'a>(
+        &'a self,
+        _plan: &'a BroadcastRulesPlan,
+    ) -> BoxFuture<'a, Option<RuleOutcome>> {
+        Box::pin(async { None })
+    }
+
     /// Removes what this agent put there for the interface. Succeeds when
     /// nothing is there: it runs on the shutdown path.
     fn clear<'a>(&'a self, interface: &'a str) -> BoxFuture<'a, ()>;
@@ -259,6 +267,11 @@ impl MockHostRules {
         *lock(&self.firewall_failure) = Some(reason.into());
     }
 
+    /// Lets firewall installation succeed again.
+    pub fn recover_firewall(&self) {
+        *lock(&self.firewall_failure) = None;
+    }
+
     /// What is installed now.
     pub fn installed(&self) -> MockRulesState {
         lock(&self.state).clone()
@@ -299,6 +312,19 @@ impl BroadcastHostRules for MockHostRules {
                 route: RuleOutcome::Applied,
                 firewall,
             }
+        })
+    }
+
+    fn retry_firewall<'a>(
+        &'a self,
+        plan: &'a BroadcastRulesPlan,
+    ) -> BoxFuture<'a, Option<RuleOutcome>> {
+        Box::pin(async move {
+            lock(&self.calls).push(format!("firewall:{}", plan.interface));
+            Some(match lock(&self.firewall_failure).clone() {
+                Some(reason) => RuleOutcome::Failed(reason),
+                None => RuleOutcome::Applied,
+            })
         })
     }
 

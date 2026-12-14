@@ -5,9 +5,8 @@ pub fn local_ip_candidates() -> Vec<IpAddr> {
     local_ip_candidates_excluding(None)
 }
 
-pub(crate) fn local_ip_candidates_excluding(
-    excluded_interface: Option<&str>,
-) -> Vec<std::net::IpAddr> {
+/// Estimates local carrier addresses while excluding the named overlay interface.
+pub fn local_ip_candidates_excluding(excluded_interface: Option<&str>) -> Vec<std::net::IpAddr> {
     let mut candidates = Vec::new();
     for iface in netdev::get_interfaces() {
         if excluded_interface.is_some_and(|name| {

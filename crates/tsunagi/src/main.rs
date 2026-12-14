@@ -3520,7 +3520,16 @@ async fn status(args: StatusArgs) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     out.push(host_section(&observed));
-    out.push(addresses_section().await);
+    let owned_interface = match &observed {
+        Observed::Agent(report) => report
+            .networks
+            .iter()
+            .filter_map(|network| network.overlay.as_ref())
+            .find(|overlay| overlay.on_host)
+            .map(|overlay| overlay.interface.as_str()),
+        Observed::Stored { .. } => None,
+    };
+    out.push(addresses_section(owned_interface).await);
     print_report("tsng status", &out)
 }
 
@@ -4306,19 +4315,25 @@ fn is_link_local(addr: std::net::IpAddr) -> bool {
 }
 
 /// The addresses this host could reach a peer from.
-async fn addresses_section() -> report::Section {
-    use report::{Health, Row, Section};
-
-    let mut addresses = Section::new("local addresses");
+async fn addresses_section(owned_interface: Option<&str>) -> report::Section {
     let found = netwatch_interface_addresses().await;
 
-    let mut candidates = tsunagi_wireguard::local_ip_candidates();
-    for ip in tsunagi_tcp_tls::local_ip_candidates() {
+    let mut candidates = tsunagi_wireguard::local_ip_candidates_excluding(owned_interface);
+    for ip in tsunagi_tcp_tls::local_ip_candidates_excluding(owned_interface) {
         if !candidates.contains(&ip) {
             candidates.push(ip);
         }
     }
 
+    local_addresses_report(&found, &candidates)
+}
+
+fn local_addresses_report(
+    found: &[LocalAddressInfo],
+    candidates: &[std::net::IpAddr],
+) -> report::Section {
+    use report::{Health, Row, Section};
+    let mut addresses = Section::new("local addresses");
     if found.is_empty() && candidates.is_empty() {
         addresses.push(
             Row::new(Health::Degraded, "interfaces", "none found")
@@ -4329,11 +4344,11 @@ async fn addresses_section() -> report::Section {
 
     let mut iface_map: std::collections::HashMap<std::net::IpAddr, String> =
         std::collections::HashMap::new();
-    for item in &found {
+    for item in found {
         iface_map.insert(item.addr, item.iface.clone());
     }
 
-    // One line per address: the announce status is the label, and the address
+    // One line per address: the candidate status is the label, and the address
     // and its interface share the detail, so a host with many addresses stays
     // compact instead of spending two lines on each.
     let detail = |addr: std::net::IpAddr| match iface_map.get(&addr) {
@@ -4341,19 +4356,19 @@ async fn addresses_section() -> report::Section {
         None => addr.to_string(),
     };
 
-    // 1. Announced peer candidate addresses (in candidate priority order)
+    // 1. Local carrier candidate addresses (in candidate priority order)
     let mut seen = std::collections::HashSet::new();
-    for &cand in &candidates {
+    for &cand in candidates {
         if seen.insert(cand) {
-            addresses.push(Row::new(Health::Info, "announced", detail(cand)));
+            addresses.push(Row::new(Health::Info, "candidate", detail(cand)));
         }
     }
 
-    // 2. Unannounced local addresses
+    // 2. Other local addresses
     let mut unannounced = Vec::new();
     let mut loopbacks = Vec::new();
 
-    for item in &found {
+    for item in found {
         if seen.contains(&item.addr) {
             continue;
         }
@@ -4370,7 +4385,7 @@ async fn addresses_section() -> report::Section {
 
     unannounced.sort_by_key(|item| item.addr);
     for item in unannounced {
-        addresses.push(Row::new(Health::Info, "not announced", detail(item.addr)));
+        addresses.push(Row::new(Health::Info, "local only", detail(item.addr)));
     }
 
     // 3. Loopback addresses
@@ -5524,6 +5539,39 @@ mod status_tests {
                 ..overlay(vec![tunnel(ONLINE, Some(29))])
             }),
         }
+    }
+
+    #[test]
+    fn local_addresses_distinguish_candidates_from_overlay_and_loopback() {
+        let found = [
+            LocalAddressInfo {
+                addr: "10.7.4.10".parse().unwrap(),
+                iface: "igc0".into(),
+            },
+            LocalAddressInfo {
+                addr: "10.161.140.124".parse().unwrap(),
+                iface: "tun0".into(),
+            },
+            LocalAddressInfo {
+                addr: "127.0.0.1".parse().unwrap(),
+                iface: "lo0".into(),
+            },
+        ];
+        let mut report = report::Report::new();
+        report.push(local_addresses_report(&found, &[found[0].addr]));
+        let rendered = report.render(false);
+        for (label, addr) in [
+            ("candidate", "10.7.4.10"),
+            ("local only", "10.161.140.124"),
+            ("loopback", "127.0.0.1"),
+        ] {
+            assert!(
+                rendered
+                    .lines()
+                    .any(|line| line.contains(label) && line.contains(addr))
+            );
+        }
+        assert!(!rendered.contains("announced"));
     }
 
     #[test]
