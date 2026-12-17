@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
 const { PassThrough } = require('node:stream');
-const { configuration, arm, checkPayload, buildPlan } = require('./launch.cjs');
+const { configuration, arm, checkPayload, buildPlan, restartDelay } = require('./launch.cjs');
 
 const config = {
   RENSHI_DATA_DIR: path.resolve('profile with spaces'),
@@ -48,6 +48,15 @@ test('only the API gets the database credential and all three services bind loca
     assert.ok(!spec.args.join(' ').includes(api.env.REDIS_PASSWORD));
   }
   assert.ok(!api.args.join(' ').includes('secret'));
+});
+
+test('only the optional ML worker may restart independently and retries back off', () => {
+  for (const service of ['Immich', 'the local queue']) {
+    assert.equal(restartDelay(service, 0), null);
+  }
+  assert.equal(restartDelay('machine learning', 0), 2000);
+  assert.equal(restartDelay('machine learning', 2), 8000);
+  assert.equal(restartDelay('machine learning', 2000), 60000);
 });
 
 test('reject incomplete profile inputs without disclosing the connection URL', () => {

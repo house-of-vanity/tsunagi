@@ -133,12 +133,19 @@ function redisReady(port, password) {
   });
 }
 
+// A model download or native inference failure must not tear down the library.
+function restartDelay(name, attempts) {
+  return name === 'machine learning' ? Math.min(60000, 2000 * 2 ** Math.min(5, attempts)) : null;
+}
+
 function run() {
   const children = new Set();
   let stopped = false;
+  let retry;
   function stop(failure) {
     if (stopped) return;
     stopped = true;
+    clearTimeout(retry);
     if (failure) {
       process.stderr.write('Renshi could not start or lost ' + failure + '\n');
       process.exitCode = 1;
@@ -146,15 +153,27 @@ function run() {
     process.stdin.destroy();
     for (const child of children) child.kill();
   }
-  function launch(name, spec) {
+  function launch(name, spec, attempts = 0) {
     if (stopped) return;
     const child = spawn(spec.program, spec.args, {
       cwd: spec.cwd, env: spec.env, windowsHide: true,
       stdio: [spec.input ? 'pipe' : 'ignore', 'ignore', 'ignore'],
     });
     children.add(child);
-    child.once('error', () => stop(name));
-    child.once('exit', () => { children.delete(child); stop(name); });
+    const lost = (code) => {
+      if (!children.delete(child) || stopped) return;
+      // Persist only a fixed service label and numeric exit status, never child output.
+      try {
+        fs.writeFileSync(path.join(process.env.RENSHI_DATA_DIR, 'last-service-exit.json'),
+          JSON.stringify({name, code: Number.isInteger(code) ? code : null, at: Date.now()}));
+      } catch {}
+      const wait = restartDelay(name, attempts);
+      if (wait === null) return stop(name);
+      try { fs.unlinkSync(spec.env.RENSHI_PROGRESS); } catch {}
+      retry = setTimeout(() => launch(name, spec, attempts + 1), wait);
+    };
+    child.once('error', () => lost(null));
+    child.once('exit', lost);
     if (spec.input) {
       child.stdin.on('error', () => stop(name));
       child.stdin.end(spec.input);
@@ -185,4 +204,4 @@ function run() {
 }
 
 if (require.main === module) run();
-module.exports = { arm, buildPlan, checkPayload, configuration, redisReady, freePort };
+module.exports = { arm, buildPlan, checkPayload, configuration, redisReady, freePort, restartDelay };
