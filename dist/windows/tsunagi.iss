@@ -38,7 +38,11 @@ PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputBaseFilename=tsunagi-setup-{#AppVersion}-x86_64
+#ifdef RenshiDir
+Compression=lzma2/fast
+#else
 Compression=lzma2
+#endif
 SolidCompression=yes
 WizardStyle=modern
 ChangesEnvironment=yes
@@ -55,6 +59,9 @@ Name: "custom"; Description: "Custom installation"; Flags: iscustom
 [Components]
 Name: "agent"; Description: "Tsunagi agent and CLI"; Types: full minimal custom; Flags: fixed checkablealone
 Name: "agent\tray"; Description: "Desktop tray and chat"; Types: full; Flags: checkablealone
+#ifdef RenshiDir
+Name: "agent\tray\renshi"; Description: "Renshi photo library (requires PostgreSQL)"; Types: full
+#endif
 
 [Tasks]
 Name: "autostart"; Components: agent\tray; Description: "Start the tray icon when I sign in"; GroupDescription: "Tsunagi:"
@@ -64,6 +71,9 @@ Name: "firewall"; Description: "Allow the agent through Windows Firewall (direct
 [Files]
 Source: "{#SourceDir}\tsng.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\tsunagi-tray.exe"; Components: agent\tray; DestDir: "{app}"; Flags: ignoreversion
+#ifdef RenshiDir
+Source: "{#RenshiDir}\*"; Components: agent\tray\renshi; DestDir: "{app}\renshi"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 ; Wintun is the unmodified, signed library from wintun.net; its licence allows
 ; shipping it with an application and asks for the licence text beside it.
 ; In the archive the text sits at its root, two levels above bin\amd64.
@@ -74,6 +84,10 @@ Source: "{#WintunDir}\..\..\LICENSE.txt"; DestDir: "{app}\licenses"; DestName: "
 [InstallDelete]
 ; The runtime contains only package-managed files. Per-user chats live elsewhere.
 Type: filesandordirs; Name: "{app}\openwebui"
+#ifdef RenshiDir
+; Only package-managed binaries live here. Libraries stay in the profile directory.
+Type: filesandordirs; Name: "{app}\renshi"
+#endif
 Type: files; Name: "{app}\tsunagi-tray.exe"; Check: not WizardIsComponentSelected('agent\tray')
 Type: files; Name: "{group}\Tsunagi.lnk"; Check: not WizardIsComponentSelected('agent\tray')
 Type: files; Name: "{commonstartup}\Tsunagi.lnk"; Check: not WizardIsTaskSelected('autostart') or not WizardIsComponentSelected('agent\tray')

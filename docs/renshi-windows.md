@@ -1,0 +1,84 @@
+# Renshi on Windows x64
+
+The optional photo component lives below the tray in the Inno Setup component tree.
+Its files go under `{app}\renshi`. The tray owns a single process tree per active
+profile. The desktop agent retains its usual service lifetime.
+
+## Building
+
+Use a local checkout of Immich with tag `v4.0.0-rc.0` at commit
+`a703878dd77033f004c065951ab13622e35190bf`. The script takes a Git archive of
+that commit, so local edits in the checkout stay separate. Use Windows x64,
+PowerShell 7.2+, Git, curl, tar, the MSVC Rust toolchain and Visual Studio C++
+build tools. Use a short, unused directory on NTFS and allow space for the
+upstream package stores and intermediate builds.
+
+```powershell
+pwsh -NoProfile -File scripts/renshi-windows/build.ps1 -Immich ..\immich -Directory C:\build\renshi
+```
+
+The script downloads build tools into the staging area. It uses the official
+mise tasks for the SDK, core plugin, web and server. The pinned Windows overlay
+adds the MSVC N-API target, links libvips, builds the missing walkrs binary,
+accepts Windows absolute paths and imports migrations via file URLs. The
+authentication overlay lives in `crates/tsunagi-renshi/immich`. The CPU service
+uses Uvicorn directly, a Windows file lock and the portable CPython distribution.
+GeoNames publishes rolling data. The build prints the SHA-256 of each input.
+
+Build the installer in an empty output directory using the existing script.
+Supply a binary directory containing the matching `tsng.exe` and
+`tsunagi-tray.exe`. Omitting `-RenshiDirectory` keeps the standard installer.
+
+```powershell
+pwsh -NoProfile -File C:\src\tsunagi\dist\windows\build-setup.ps1 -Version 2.0.1 -BinaryDirectory C:\src\tsunagi\target\release -RenshiDirectory C:\build\renshi\bundle
+```
+
+The package includes the web UI, Node, server and plugins, Windows Redis,
+FFmpeg, libvips, GeoNames and Natural Earth data, Python and CPU dependencies.
+Keep the corresponding upstream sources, license notices, build scripts and
+overlays with any distribution. The output is a development build. Review
+redistribution of each dependency before publishing it.
+
+## Runtime
+
+Set `RENSHI_DB_URL_<64-hex-profile>` in the tray process environment to a
+private PostgreSQL URL. The convenience `RENSHI_DB_URL` variable is pinned to
+the first profile. Use a dedicated database per profile. Immich migrates it on
+first start. The tested database used PostgreSQL 17 with pgvector 0.8.6,
+pg_trgm, cube, earthdistance, unaccent and uuid-ossp. PostgreSQL provisioning
+and backups remain external. The bundle disables automatic Immich database
+dumps because its upstream paths target Linux PostgreSQL binaries.
+
+FUTO Backups is unavailable in this Windows preview. Its separate migration
+loader rejects drive-letter paths. A first attempt to port it exposed a missing
+jobs relation on restart, so this build leaves that component unchanged.
+Immich can log a Yucca startup error while serving the media API. Back up
+PostgreSQL and the associated profile files separately.
+
+The tray passes a fresh login key, profile, data directory, database URL and
+loopback port to `node.exe launch.cjs`. Its startup barrier releases on
+`start` followed by a newline after the tray attaches the Windows job. Closing
+stdin requests shutdown. Redis receives its random password via stdin.
+The API and both dependencies listen on IPv4 loopback. Setup and administrator
+registration are disabled. The tray uses the authenticated profile login path.
+
+Keep the database and matching profile folder together. The folder contains
+the media library and Immich mount markers, queue, temporary files and model
+cache. Existing model files are reused. The upstream download runs on first
+use of an uncached model. During a download the tray reads
+`models-progress.json`, with the model name, percentage and estimated bytes
+per second. The package excludes ONNX weights.
+
+## Local checks
+
+```powershell
+$bundle = 'C:\build\renshi\bundle'
+& "$bundle\node.exe" --test scripts/renshi-windows/launch.test.cjs
+& "$bundle\node.exe" scripts/renshi-windows/verify.cjs $bundle
+& "$bundle\node.exe" scripts/renshi-windows/probe.cjs $bundle
+& "$bundle\python\python.exe" -B scripts/renshi-windows/progress_test.py
+```
+
+The probe starts Redis and the ML service in a temporary directory, tests
+authenticated Redis access and the ML ping, then stops both. Use an isolated
+test database for a full tray startup check.
