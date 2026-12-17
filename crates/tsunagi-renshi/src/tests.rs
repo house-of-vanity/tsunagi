@@ -2,6 +2,15 @@
 use super::*;
 use std::io::Read;
 
+#[test]
+fn malformed_forged_and_replayed_responses_are_rejected() {
+    let first = auth::Request::new(&[1; 32], [2; 32], 32111, "desktop").unwrap();
+    assert!(first.open("bad").is_none());
+    assert!(first.open(&"ab".repeat(48)).is_none());
+    let second = auth::Request::new(&[1; 32], [2; 32], 32111, "desktop").unwrap();
+    assert_ne!(first.json, second.json);
+}
+
 const MANIFEST: &str = r#"{"ref":"v4.0.0-rc.0","commit":"a703878dd77033f004c065951ab13622e35190bf","entry":"launch.cjs"}"#;
 
 #[test]
@@ -134,13 +143,27 @@ async fn launch_waits_for_job_and_closes_the_child_on_stop() {
     )
     .unwrap();
     std::fs::write(root.join("manifest.json"), MANIFEST).unwrap();
+    std::fs::write(
+        root.join("login.mjs"),
+        include_bytes!("../immich/login.mjs"),
+    )
+    .unwrap();
     std::fs::write(root.join("launch.cjs"), r#"
 const env = process.env;
 if (env.IMMICH_HOST !== "127.0.0.1" || env.RENSHI_WAIT_FOR_START !== "1" ||
     env.DB_URL !== "postgresql://test@localhost/test" || !env.RENSHI_DATA_DIR.endsWith(env.RENSHI_PROFILE)) process.exit(1);
-process.stdin.once("data", (line) => {
+process.stdin.once("data", async (line) => {
     if (line.toString() !== "start\n") process.exit(2);
-    require("node:http").createServer((req, res) => {
+    const {Login} = await import('./login.mjs');
+    const login = new Login(Buffer.from(env.RENSHI_AUTH_KEY, 'hex'), env.RENSHI_PROFILE, env.IMMICH_PORT);
+    require("node:http").createServer(async (req, res) => {
+        if (req.url === '/api/auth/renshi') {
+            let body = '';
+            for await (const part of req) body+=part;
+            const sealed=await login.request(null, JSON.parse(body));
+            res.end(JSON.stringify(sealed));
+            return;
+        }
         res.end(JSON.stringify(req.url.endsWith('/ping') ? {res:"pong"} : {maintenanceMode:false,isInitialized:true}));
     }).listen(Number(env.IMMICH_PORT), env.IMMICH_HOST);
 });
@@ -158,6 +181,11 @@ process.stdin.on("end", () => {require("fs").writeFileSync("stopped","ok");proce
     .await
     .unwrap();
     let port = process.port;
+    let ticket = auth::login(&process.key, [1; 32], port, "desktop")
+        .await
+        .unwrap();
+    assert_eq!(ticket.len(), 64);
+    assert!(ticket.bytes().all(|c| c.is_ascii_hexdigit()));
     drop(process);
     assert_eq!(std::fs::read(root.join("stopped")).unwrap(), b"ok");
     assert_ne!(probe(port).await, Readiness::Ready);

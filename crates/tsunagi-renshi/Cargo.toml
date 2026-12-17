@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+tsunagi-renshi-link = { path = "../tsunagi-renshi-link" }
+ring = "0.17"
+zeroize = "1.9"
 hex.workspace = true
 serde.workspace = true
 serde_json = "1"

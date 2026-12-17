@@ -6494,6 +6494,7 @@ dependencies = [
  "tokio",
  "tsunagi-ai",
  "tsunagi-core",
+ "tsunagi-renshi-link",
  "tsunagi-runtime",
  "tsunagi-ui",
  "tsunagi-wg-quic",
@@ -6573,11 +6574,24 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "ring",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tsunagi-renshi-link",
  "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "tsunagi-renshi-link"
+version = "0.1.0"
+dependencies = [
+ "iroh",
+ "serde_json",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]

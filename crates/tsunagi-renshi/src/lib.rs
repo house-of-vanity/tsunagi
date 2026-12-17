@@ -10,6 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+mod auth;
 
 #[cfg(windows)]
 mod job;
@@ -112,6 +113,9 @@ fn database(root: &Path, profile: [u8; 32]) -> Option<String> {
 }
 
 struct Process {
+    key: zeroize::Zeroizing<[u8; 32]>,
+    bridge: Option<tokio::task::JoinHandle<()>>,
+    seed: Option<tokio::task::JoinHandle<()>>,
     child: Child,
     port: u16,
     started: Instant,
@@ -121,6 +125,7 @@ struct Process {
 
 impl Process {
     fn launch(bundle: &Bundle, data: &Path, profile: [u8; 32], database: &str) -> io::Result<Self> {
+        let key = auth::secret().ok_or_else(|| io::Error::other("No session key"))?;
         let profile = hex::encode(profile);
         let dir = data.join(&profile);
         fs::create_dir_all(&dir)?;
@@ -134,6 +139,7 @@ impl Process {
             .stderr(Stdio::null())
             .env_clear()
             .env("RENSHI_PROFILE", profile)
+            .env("RENSHI_AUTH_KEY", hex::encode(&key[..]))
             .env("RENSHI_DATA_DIR", dir)
             .env("RENSHI_WAIT_FOR_START", "1")
             .env("IMMICH_HOST", "127.0.0.1")
@@ -155,6 +161,7 @@ impl Process {
             "NUMBER_OF_PROCESSORS",
             "PROCESSOR_ARCHITECTURE",
             "HOME",
+            "RENSHI_DEMO_SEED_DIR",
         ] {
             if let Some(value) = std::env::var_os(key) {
                 command.env(key, value);
@@ -163,6 +170,9 @@ impl Process {
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
         let mut process = Self {
+            key,
+            bridge: None,
+            seed: None,
             child: command.spawn()?,
             port,
             started: Instant::now(),
@@ -185,6 +195,12 @@ impl Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
+        if let Some(task) = self.bridge.take() {
+            task.abort();
+        }
+        if let Some(task) = self.seed.take() {
+            task.abort();
+        }
         // EOF asks the bootstrap to flush and stop all services. The job
         // closes even on a crash or if one of its descendants ignores EOF.
         drop(self.child.stdin.take());
@@ -207,23 +223,33 @@ enum Readiness {
     Ready,
 }
 
-async fn get(port: u16, endpoint: &str) -> Option<serde_json::Value> {
-    use http_body_util::{BodyExt, Empty, Limited};
+async fn http(port: u16, path: &str, body: Option<Vec<u8>>) -> Option<serde_json::Value> {
+    use http_body_util::{BodyExt, Full, Limited};
     use hyper::body::Bytes;
     use hyper_util::rt::TokioIo;
     // Dial the loopback socket directly. No system proxy, redirects, DNS
     // resolution or global TLS provider are involved in this check.
-    tokio::time::timeout(Duration::from_millis(900), async {
+    let wait = if body.is_some() {
+        Duration::from_secs(30)
+    } else {
+        Duration::from_secs(4)
+    };
+    tokio::time::timeout(wait, async {
         let socket = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
             .await
             .ok()?;
         let (mut client, connection) = hyper::client::conn::http1::handshake(TokioIo::new(socket))
             .await
             .ok()?;
-        let request = hyper::Request::get(format!("/api/server/{endpoint}"))
+        let builder = if body.is_some() {
+            hyper::Request::post(path).header("Content-Type", "application/json")
+        } else {
+            hyper::Request::get(path)
+        };
+        let request = builder
             .header("Host", format!("127.0.0.1:{port}"))
             .header("Connection", "close")
-            .body(Empty::<Bytes>::new())
+            .body(Full::new(Bytes::from(body.unwrap_or_default())))
             .ok()?;
         let response = async {
             let reply = client.send_request(request).await.ok()?;
@@ -250,10 +276,13 @@ async fn get(port: u16, endpoint: &str) -> Option<serde_json::Value> {
 async fn probe(port: u16) -> Readiness {
     // The maintenance worker also answers pong. Require the DB-backed
     // configuration and keep Immich's administrator registration out of the UI.
-    if !get(port, "ping").await.is_some_and(|p| p["res"] == "pong") {
+    if !http(port, "/api/server/ping", None)
+        .await
+        .is_some_and(|p| p["res"] == "pong")
+    {
         return Readiness::Pending;
     }
-    match get(port, "config").await {
+    match http(port, "/api/server/config", None).await {
         Some(c) if c["maintenanceMode"] == false && c["isInitialized"] == true => Readiness::Ready,
         Some(c) if c["isInitialized"] == false => Readiness::NeedsSetup,
         _ => Readiness::Pending,
@@ -297,8 +326,12 @@ impl Supervisor {
     }
 
     /// Reconcile the desired owner and verify readiness on each request to open.
-    /// A URL is returned exclusively for a running, healthy instance.
-    pub async fn poll(&mut self, profile: [u8; 32]) -> (State, Option<String>) {
+    /// Only a user gesture can request a single-use browser ticket.
+    pub async fn poll(
+        &mut self,
+        profile: [u8; 32],
+        open: bool,
+    ) -> (State, Option<zeroize::Zeroizing<String>>) {
         if self
             .running
             .as_ref()
@@ -323,13 +356,48 @@ impl Supervisor {
             if let Ok(None) = process.child.try_wait() {
                 match health {
                     Readiness::Ready => {
+                        if process.seed.is_none()
+                            && std::env::var_os("RENSHI_DEMO_SEED_DIR").is_some()
+                        {
+                            let key = process.key.clone();
+                            let port = process.port;
+                            process.seed = Some(tokio::spawn(async move {
+                                let _ = auth::login(&key, profile, port, "demo").await;
+                            }));
+                        }
+                        if process.bridge.is_none()
+                            && std::env::var_os("RENSHI_PREVIEW_PEER").is_some()
+                            && std::env::var_os("RENSHI_PREVIEW_FILE").is_some()
+                            && let Some(mut token) =
+                                auth::login(&process.key, profile, process.port, "phone").await
+                        {
+                            process.bridge = Some(tokio::spawn(tsunagi_renshi_link::serve(
+                                process.port,
+                                std::mem::take(&mut *token),
+                            )));
+                        }
+                        if !open {
+                            return (State::Ready, None);
+                        }
+                        let Some(ticket) =
+                            auth::login(&process.key, profile, process.port, "desktop").await
+                        else {
+                            return (State::NeedsSetup, None);
+                        };
+                        if ticket.len() != 64 || !ticket.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            return (State::NeedsSetup, None);
+                        }
                         return (
                             State::Ready,
-                            Some(format!("http://127.0.0.1:{}/", process.port)),
+                            Some(zeroize::Zeroizing::new(format!(
+                                "http://127.0.0.1:{}/api/auth/renshi/open#{}",
+                                process.port,
+                                ticket.as_str()
+                            ))),
                         );
                     }
                     Readiness::NeedsSetup => return (State::NeedsSetup, None),
-                    Readiness::Pending if process.started.elapsed() < Duration::from_secs(180) => {
+                    Readiness::Pending if process.started.elapsed() < Duration::from_secs(300) => {
                         return (State::Starting, None);
                     }
                     Readiness::Pending => {}

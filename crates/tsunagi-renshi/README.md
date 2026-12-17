@@ -20,10 +20,23 @@ secret. Existing networks, including paused ones, are left alone. **Pair
 device** uses Tsunagi's existing device-group invitation and approval flow.
 
 **Open Immich** becomes available after the local web API responds to ping
-and reports a non-maintenance configuration with registration closed. This
-checks API readiness only. Immich authentication remains in effect. The
-supervisor neither creates an administrator nor issues user sessions. Serving
-the local API to a phone requires a separately authenticated transport bridge.
+and reports a non-maintenance configuration with registration closed. The
+bundle must include the adapter applied by `node immich/prepare.mjs <bundle>`.
+The supervisor generates a new 256-bit secret each time it launches the bundle.
+Each local sign-in request binds an HMAC to the profile, port, time, operation
+and a random nonce. The encrypted reply contains a 30-second single-use
+browser ticket or a separate mobile session. The browser redeems its ticket
+from the fragment and receives regular Immich session cookies. Renshi creates
+only a passwordless, non-administrator account for the configured profile.
+Existing password accounts and privileged users cannot be adopted.
+
+The opt-in phone preview requires a paired Android endpoint ID in
+`RENSHI_PREVIEW_PEER` and a filename in `RENSHI_PREVIEW_FILE` for the
+public return address. The preview transport stops when the bundle stops.
+For a local demo, `RENSHI_DEMO_SEED_DIR` can point at a directory containing
+exactly two PNG, JPEG or WebP files up to 16 MiB each. The explicitly selected
+files are submitted to Immich's normal asset API on startup. Unset the variable
+after the demonstration.
 
 Closing the manager window leaves the persistent tray running. **Stop**
 pauses the library for the active profile across tray restarts. On profile
@@ -39,6 +52,8 @@ Run `cargo test --locked -p tsunagi-renshi` and
 `cargo test --locked -p tsunagi-tray renshi`. The opt-in Windows process
 test copies an existing standalone Node executable into a temporary directory
 and exercises stdin startup, HTTP probing and shutdown with a test server.
+Run `node --test immich/login.test.mjs` from this crate for the login and
+local upload checks.
 
 ```powershell
 $env:RENSHI_TEST_NODE = (Get-Command node.exe).Source
