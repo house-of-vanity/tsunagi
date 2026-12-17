@@ -24,6 +24,7 @@ use tsunagi::{Agent, AgentConfig, StoragePaths, TransportPolicy, discovery::Main
 use tsunagi_wg_quic::{DEFAULT_MTU, WireguardConfig, WireguardPlugin};
 
 struct Session {
+    photos: watch::Receiver<Option<Arc<zeroize::Zeroizing<String>>>>,
     id: i64,
     last_refresh: Option<std::time::Instant>,
     chat: watch::Receiver<Option<Result<Arc<crate::chat::Gateway>, String>>>,
@@ -200,6 +201,8 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_start(
         let (commands, rx) = mpsc::channel(16);
         let (state, state_rx) = watch::channel(State::Starting);
         let (airs, chat) = watch::channel(None);
+        let (login, photos) = watch::channel(None);
+        let photo_root = paths.state_dir.clone();
         let (signals, updates) = watch::channel(ServiceSignals {
             stopped: false,
             metered: metered != 0,
@@ -244,6 +247,44 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_start(
                         )
                         .await?;
                         let agent = Agent::spawn(config).await?;
+                        if packages & 32 != 0
+                            && installed.vpn
+                            && !installed.needs_consent
+                            && !agent.plugins().vpn
+                        {
+                            use tsunagi::identity::{GroupAction, Plugin};
+                            agent
+                                .device_group(GroupAction::SetPlugin(Plugin::Vpn, true))
+                                .await?;
+                        }
+                        if installed.renshi && packages & 16 != 0 {
+                            let endpoint = agent.endpoint().clone();
+                            tokio::spawn(async move {
+                                if tokio::fs::write(
+                                    photo_root.join("renshi-device"),
+                                    endpoint.id().to_string(),
+                                )
+                                .await
+                                .is_err()
+                                {
+                                    return;
+                                }
+                                while !login.is_closed() {
+                                    let file = photo_root.join("renshi-host.json");
+                                    if let Ok(meta) = tokio::fs::metadata(&file).await
+                                        && meta.len() <= 16384
+                                        && let Ok(data) = tokio::fs::read(&file).await
+                                        && let Ok(addr) =
+                                            serde_json::from_slice::<iroh::EndpointAddr>(&data)
+                                    {
+                                        tsunagi_renshi_link::connect(endpoint, addr, 28163, login)
+                                            .await;
+                                        break;
+                                    }
+                                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                                }
+                            });
+                        }
                         let _listeners = carriers.listen(&agent);
                         if installed.airs {
                             let owner = agent.clone();
@@ -269,6 +310,7 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_start(
                 }
             })?;
         *slot = Some(Session {
+            photos,
             id,
             last_refresh: None,
             chat,
@@ -489,6 +531,17 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_networkChanged(
             .commands
             .try_send((Request::NetworkChanged, oneshot::channel().0));
     }
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_cy_hexor_tsunagi_Native_renshiToken(
+    env: JNIEnv,
+    _: JObject,
+) -> jni::sys::jstring {
+    let token = current().as_ref().and_then(|s| s.photos.borrow().clone());
+    token
+        .and_then(|key| env.new_string(key.as_str()).ok())
+        .map_or(std::ptr::null_mut(), JString::into_raw)
 }
 
 #[unsafe(no_mangle)]

@@ -37,10 +37,10 @@ impl Installed {
             Some("Requires the Renshi plugin")
         } else if !self.vpn {
             Some("Requires the VPN plugin")
-        } else if !saved.vpn {
-            Some("Enable VPN to use Renshi")
         } else if self.needs_consent {
             Some("Allow VPN to use Renshi")
+        } else if !saved.vpn {
+            Some("Enable VPN to use Renshi")
         } else {
             None
         }

@@ -29,6 +29,8 @@
         <activity-alias android:name=".OpenExit" android:targetActivity=".MainActivity" android:exported="false" />
         <provider android:name=".AirsProvider" android:authorities="${tsunagiHost}.airs.bridge"
             android:permission="${tsunagiHost}.permission.AIRS" android:exported="true" />
+        <provider android:name=".RenshiProvider" android:authorities="${tsunagiHost}.renshi.bridge"
+            android:exported="true" />
         <service android:name=".MeshVpn" android:foregroundServiceType="specialUse" android:exported="false">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Maintain user-started private peer connections for Tsunagi plugins" />

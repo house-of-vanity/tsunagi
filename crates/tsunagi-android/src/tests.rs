@@ -65,6 +65,10 @@ fn missing_addons_mask_subscriptions_without_changing_the_saved_choice() {
     assert!(!denied.effective(saved).vpn);
     assert!(denied.effective(saved).airs);
     assert_eq!(
+        denied.renshi_blocker(vpn_off),
+        Some("Allow VPN to use Renshi")
+    );
+    assert_eq!(
         denied.renshi_blocker(saved),
         Some("Allow VPN to use Renshi")
     );

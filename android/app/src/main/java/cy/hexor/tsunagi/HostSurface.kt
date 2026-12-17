@@ -16,6 +16,7 @@ class HostSurface(private val activity: MainActivity) : MeshSurface(activity) {
     fun openAirs() { post { activity.launchAddon(Addons.AIRS) } }
     fun openRenshi() { post { activity.launchAddon(Addons.RENSHI) } }
     fun startAgent() { post { activity.requestAgent() } }
+    fun allowVpn() { post { activity.requestAgent(enableVpn = true) } }
     fun stopAgent() { post { activity.stopAgent() } }
     fun restartAgent() { post { activity.restartAgent() } }
     fun scanPair() { post { activity.scanPair() } }

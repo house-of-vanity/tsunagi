@@ -12,6 +12,7 @@ class MainActivity : Activity() {
     private val settings by lazy { getSharedPreferences("agent", MODE_PRIVATE) }
     private var checkedAutoStart = false
     private var consentPending = false
+    private var enableAfterConsent = false
     private var tileRequested = false
     private var askedForNotifications = false
     internal fun requestExitNotifications() {
@@ -49,6 +50,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         consentPending = savedInstanceState?.getBoolean("consent_pending") == true
+        enableAfterConsent = savedInstanceState?.getBoolean("enable_vpn") == true
         tileRequested = savedInstanceState?.getBoolean("exit_tile") ?: (intent.component == ExitTile.entry(this))
         surface = HostSurface(this)
         refreshPackages()
@@ -80,21 +82,22 @@ class MainActivity : Activity() {
         if (checkedAutoStart) return
         checkedAutoStart = true
         if (!MeshVpn.started && settings.getBoolean("auto_start", true) && !consentPending) {
-            // An isolated preview can coexist with a release that already owns the VPN.
-            if (BuildConfig.PREVIEW) startAgent() else requestAgent()
+            requestAgent()
         }
     }
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean("consent_pending", consentPending)
+        outState.putBoolean("enable_vpn", enableAfterConsent)
         outState.putBoolean("exit_tile", tileRequested)
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.component == ExitTile.entry(this)) tileRequested = true
     }
-    internal fun requestAgent() {
+    internal fun requestAgent(enableVpn: Boolean = false) {
         if (consentPending) return
+        enableAfterConsent = enableVpn
         if (Addons.installed(this, Addons.VPN) && !MeshVpn.vpnAllowed) {
             try {
                 consentPending = true
@@ -109,6 +112,8 @@ class MainActivity : Activity() {
     private fun startAgent() {
         settings.edit().putBoolean("auto_start", true).apply()
         val service = Intent(this, MeshVpn::class.java)
+        if (MeshVpn.vpnAllowed && enableAfterConsent) service.putExtra(MeshVpn.ENABLE_VPN, true)
+        enableAfterConsent = false
         if (!MeshVpn.vpnAllowed) tileRequested = false
         if (tileRequested) {
             tileRequested = false

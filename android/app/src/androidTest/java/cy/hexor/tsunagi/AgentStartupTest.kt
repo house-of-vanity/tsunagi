@@ -73,4 +73,14 @@ class AgentStartupTest {
         check((mask and 2 != 0) == Addons.installed(context, Addons.AIRS))
         check((mask and 4 != 0) == Addons.installed(context, Addons.RENSHI))
     }
+
+    @Test fun theHostCannotImpersonateThePhotoCompanion() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val uri = android.net.Uri.parse("content://${context.packageName}.renshi.bridge")
+        val provider = context.packageManager.resolveContentProvider(uri.authority!!, 0)
+        check(provider?.packageName == context.packageName)
+        val reply = try { context.contentResolver.call(uri, "session.v1", null, null) }
+            catch (_: SecurityException) { null }
+        check(reply == null)
+    }
 }

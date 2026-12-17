@@ -1,0 +1,17 @@
+[package]
+name = "tsunagi-renshi-link"
+version = "0.1.0"
+description = "Paired Renshi preview transport"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+iroh.workspace = true
+serde_json = "1"
+tokio = { workspace = true, features = ["io-util", "net", "fs"] }
+zeroize = "1.9"
+
+[lints]
+workspace = true

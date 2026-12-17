@@ -41,6 +41,7 @@ smoltcp = { version = "0.12", default-features = false, features = ["std", "medi
 egui_glow = { version = "0.31", default-features = false }
 jni = "0.21"
 iroh.workspace = true
+tsunagi-renshi-link = { path = "../tsunagi-renshi-link" }
 jni-verifier = { package = "jni", version = "0.22" }
 rustls-platform-verifier = "0.7"
 

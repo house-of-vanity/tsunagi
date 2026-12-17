@@ -50,6 +50,27 @@ fn addon_pairing_waits_for_the_host_and_never_joins_silently() {
     assert!(phone.pair_requested.is_none());
     assert!(phone.group_action.is_none());
 }
+#[cfg(test)]
+#[test]
+fn enabling_an_installed_vpn_requests_consent_before_contacting_the_agent() {
+    use tsunagi::identity::{GroupAction, Plugin};
+    let mut phone = Phone::default();
+    phone.installed_packages(7 | 8);
+    phone.group_action = Some(GroupAction::SetPlugin(Plugin::Vpn, true));
+    assert!(phone.vpn_consent() == Some(SystemAction::AllowVpn));
+    assert!(phone.group_action.is_none());
+    for (mask, plugin, enabled) in [
+        (7, Plugin::Vpn, true),
+        (7 | 8, Plugin::Vpn, false),
+        (7 | 8, Plugin::Airs, true),
+    ] {
+        phone.installed_packages(mask);
+        phone.group_action = Some(GroupAction::SetPlugin(plugin, enabled));
+        assert!(phone.vpn_consent().is_none());
+        assert!(phone.group_action.is_some());
+    }
+}
+
 impl Page {
     fn network(&self) -> Option<&str> {
         match self {
@@ -76,6 +97,8 @@ impl Page {
 pub enum SystemAction {
     /// Request VPN consent and start the foreground service.
     Start,
+    /// Ask Android for VPN access and apply the user's explicit enable request.
+    AllowVpn,
     /// Stop the service while preserving this identity and its networks.
     Stop,
     /// Restart the native agent in the running Android service.
@@ -610,11 +633,10 @@ impl Phone {
                                         "VPN",
                                         "Requires the VPN plugin",
                                     );
-                                } else if saved.vpn
-                                    && self.installed.needs_consent
+                                } else if self.installed.needs_consent
                                     && ui.button("Allow VPN").clicked()
                                 {
-                                    open = Some(SystemAction::Start);
+                                    open = Some(SystemAction::AllowVpn);
                                 }
                                 if plugins.airs && ui.button("Open Airs").clicked() {
                                     open = Some(SystemAction::OpenAirs);
@@ -782,6 +804,21 @@ impl Phone {
                 }
             }
         }
-        system
+        self.vpn_consent().or(system)
+    }
+
+    fn vpn_consent(&mut self) -> Option<SystemAction> {
+        use tsunagi::identity::{GroupAction, Plugin};
+        if self.installed.vpn
+            && self.installed.needs_consent
+            && matches!(
+                self.group_action,
+                Some(GroupAction::SetPlugin(Plugin::Vpn, true))
+            )
+        {
+            self.group_action = None;
+            return Some(SystemAction::AllowVpn);
+        }
+        None
     }
 }

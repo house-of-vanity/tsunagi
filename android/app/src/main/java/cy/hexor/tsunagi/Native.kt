@@ -17,6 +17,7 @@ internal object Native {
     external fun setMetered(instance: Long, metered: Boolean)
 
     external fun airsRequest(bytes: ByteArray): ByteArray?
+    external fun renshiToken(): String?
     external fun surface(cacheDir: String)
     external fun pauseTraffic()
     external fun draw(host: MeshSurface, width: Int, height: Int, density: Float, serviceStarted: Boolean, landscape: Boolean, packages: Int): Long

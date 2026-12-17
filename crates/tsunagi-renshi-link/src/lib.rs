@@ -1,0 +1,153 @@
+//! An opt-in two-device preview of the photo transport. Pairing pins the
+//! two public keys out of band. The only possible target is this supervisor's
+//! Immich port on loopback. Neither HTTP nor a session is exposed on the LAN.
+use iroh::{
+    Endpoint, EndpointAddr, EndpointId,
+    endpoint::{Connection, presets},
+};
+use std::{io, net::Ipv4Addr, sync::Arc, time::Duration};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::watch,
+    task::JoinSet,
+    time::timeout,
+};
+use zeroize::Zeroizing;
+const ALPN: &[u8] = b"tsunagi/renshi-preview/1";
+const CONNECT: Duration = Duration::from_secs(12);
+const MAX_TOKEN: usize = 8192;
+const MAX_STREAMS: usize = 48;
+type Key = Zeroizing<String>;
+
+/// Optional desktop preview. Each supervised process has a fresh transport
+/// identity. Publish just its public address in the selected local file.
+pub async fn serve(port: u16, token: String) {
+    let token = Zeroizing::new(token);
+    let Some(peer) = std::env::var("RENSHI_PREVIEW_PEER")
+        .ok()
+        .and_then(|v| v.parse::<EndpointId>().ok())
+    else {
+        return;
+    };
+    let Some(file) = std::env::var_os("RENSHI_PREVIEW_FILE") else {
+        return;
+    };
+    if token.is_empty() || token.len() > MAX_TOKEN {
+        return;
+    }
+    let Ok(host) = Endpoint::builder(presets::Minimal)
+        .alpns(vec![ALPN.to_vec()])
+        .relay_mode(iroh::RelayMode::Default)
+        .bind()
+        .await
+    else {
+        return;
+    };
+    let _ = timeout(Duration::from_secs(6), host.online()).await;
+    let Ok(data) = serde_json::to_vec(&host.addr()) else {
+        return;
+    };
+    if tokio::fs::write(file, data).await.is_ok() {
+        accept(host, peer, port, token).await;
+    }
+}
+
+async fn accept(host: Endpoint, peer: EndpointId, port: u16, key: Key) {
+    let token = Arc::new(key);
+    let mut tasks = JoinSet::new();
+    loop {
+        tokio::select! {
+            _=tasks.join_next(),if !tasks.is_empty()=>{},
+            next=host.accept()=>{
+                let Some(next)=next else {break};
+                if tasks.len()>=8 {next.refuse();continue;}
+                let token=token.clone();
+                tasks.spawn(async move {
+                    let Ok(Ok(conn))=timeout(CONNECT, async {next.await}).await else {return};
+                    if conn.remote_id()!=peer {conn.close(1u8.into(),b"unpaired");return}
+                    let mut streams=JoinSet::new();
+                    loop {
+                        tokio::select! {
+                            _=streams.join_next(), if !streams.is_empty()=>{},
+                            stream=conn.accept_bi(),if streams.len()<MAX_STREAMS=>{
+                                let Ok((mut send,mut recv))=stream else {break};
+                                let token=token.clone();
+                                streams.spawn(async move {
+                                    let mut kind = [0];
+                                    if !matches!(timeout(CONNECT,recv.read_exact(&mut kind)).await, Ok(Ok(_))) {return}
+                                    match kind[0] {
+                                        0 => { let _=send.write_all(token.as_bytes()).await; let _=send.finish(); }
+                                        1 => {
+                                            let Ok(mut api)=TcpStream::connect((Ipv4Addr::LOCALHOST,port)).await else {return};
+                                            let mut pair=tokio::io::join(recv,send);
+                                            let _=tokio::io::copy_bidirectional(&mut api,&mut pair).await;
+                                        }
+                                        _=>{}
+                                    }
+                                });
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+}
+
+async fn authorize(phone: &Endpoint, addr: EndpointAddr) -> io::Result<(Connection, Key)> {
+    let conn = phone.connect(addr, ALPN).await.map_err(io::Error::other)?;
+    let (mut send, mut recv) = conn.open_bi().await.map_err(io::Error::other)?;
+    send.write_all(&[0]).await.map_err(io::Error::other)?;
+    send.finish().map_err(io::Error::other)?;
+    let body = recv
+        .read_to_end(MAX_TOKEN)
+        .await
+        .map_err(io::Error::other)?;
+    let token = Zeroizing::new(String::from_utf8(body).map_err(|_| io::ErrorKind::InvalidData)?);
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok((conn, token))
+}
+
+async fn forward(listener: TcpListener, conn: Connection) {
+    let mut streams = JoinSet::new();
+    loop {
+        tokio::select! {
+            _=conn.closed()=>return,
+            _=streams.join_next(), if !streams.is_empty()=>{},
+            incoming=listener.accept(),if streams.len()<MAX_STREAMS=>{
+                let Ok((mut app,_))=incoming else {return};
+                let conn=conn.clone();
+                streams.spawn(async move {
+                    let Ok(Ok((mut send,recv)))=timeout(CONNECT, conn.open_bi()).await else {return};
+                    if send.write_all(&[1]).await.is_err(){return}
+                    let mut stream=tokio::io::join(recv,send);
+                    let _=tokio::io::copy_bidirectional(&mut app,&mut stream).await;
+                });
+            }
+        }
+    }
+}
+
+/// Keep the app's local port stable across reconnections. The hint is local
+/// configuration supplied by the user over ADB and contains no credentials.
+pub async fn connect(
+    phone: Endpoint,
+    addr: EndpointAddr,
+    port: u16,
+    session: watch::Sender<Option<Arc<Zeroizing<String>>>>,
+) {
+    while !session.is_closed() {
+        if let Ok(Ok((conn, key))) = timeout(CONNECT, authorize(&phone, addr.clone())).await
+            && let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await
+        {
+            session.send_replace(Some(Arc::new(key)));
+            tokio::select! { _=session.closed()=>return, _=forward(listener,conn)=>{} }
+            session.send_replace(None);
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+#[cfg(test)]
+mod tests;

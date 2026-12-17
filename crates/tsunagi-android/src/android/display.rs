@@ -174,6 +174,7 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_draw(
                 SystemAction::OpenAirs => "openAirs",
                 SystemAction::OpenRenshi => "openRenshi",
                 SystemAction::Start => "startAgent",
+                SystemAction::AllowVpn => "allowVpn",
                 SystemAction::Stop => "stopAgent",
                 SystemAction::Restart => "restartAgent",
                 SystemAction::PasteSecret => "pasteSecret",

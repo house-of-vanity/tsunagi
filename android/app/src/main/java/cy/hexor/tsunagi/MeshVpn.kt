@@ -26,6 +26,7 @@ class MeshVpn : Service() {
     companion object {
         const val STOP_VPN = "cy.hexor.tsunagi.STOP_VPN"
         const val RESTART_AGENT = "cy.hexor.tsunagi.RESTART_AGENT"
+        const val ENABLE_VPN = "cy.hexor.tsunagi.ENABLE_VPN"
         const val RESTORE_EXIT = "cy.hexor.tsunagi.RESTORE_EXIT"
         private const val DISCONNECT_EXIT = "cy.hexor.tsunagi.DISCONNECT_EXIT"
         private const val NOTIFICATION_ID = 1
@@ -38,14 +39,15 @@ class MeshVpn : Service() {
     private val notifications by lazy { getSystemService(NotificationManager::class.java) }
     @Volatile private var instance = 0L
     private var packages = 0
+    private var enableVpn = false
     @Volatile private var vpn: VpnLink? = null
     private var receiver: android.content.BroadcastReceiver? = null
     private var closed = false
 
     private fun available(): Int {
-        val mask = Addons.mask(this)
+        val mask = Addons.mask(this) or (if (BuildConfig.PREVIEW) 16 else 0)
         if (mask and Addons.VPN_BIT == 0) vpnAllowed = false
-        return if (vpnAllowed) mask else mask and Addons.VPN_BIT.inv()
+        return if (vpnAllowed) mask else mask or 8
     }
 
     private fun refreshPackages(force: Boolean = false) {
@@ -57,7 +59,7 @@ class MeshVpn : Service() {
         instance = 0L
         vpn?.close()
         packages = next
-        vpn = if (packages and Addons.VPN_BIT == 0) null else VpnLink(this) {
+        vpn = if (!vpnAllowed || packages and Addons.VPN_BIT == 0) null else VpnLink(this) {
             vpnAllowed = false
             restore = null
             refreshPackages()
@@ -108,7 +110,9 @@ class MeshVpn : Service() {
         val metered = isMetered(connectivity.getNetworkCapabilities(network))
         if (instance == 0L) {
             Native.trust(applicationContext)
-            instance = Native.start(this, applicationContext, noBackupFilesDir.absolutePath, cacheDir.absolutePath, physicalAddresses, metered, packages)
+            val startup = if (enableVpn && vpnAllowed) packages or 32 else packages
+            enableVpn = false
+            instance = Native.start(this, applicationContext, noBackupFilesDir.absolutePath, cacheDir.absolutePath, physicalAddresses, metered, startup)
         } else {
             Native.setMetered(instance, metered)
             Native.networkChanged(instance, physicalAddresses)
@@ -132,8 +136,9 @@ class MeshVpn : Service() {
                 return START_NOT_STICKY
             }
         }
+        if (intent?.getBooleanExtra(ENABLE_VPN, false) == true && vpnAllowed) enableVpn = true
         if (started) {
-            refreshPackages(intent?.action == RESTART_AGENT || Native.failed(instance))
+            refreshPackages(enableVpn || intent?.action == RESTART_AGENT || Native.failed(instance))
             return START_NOT_STICKY
         }
         closed = false
