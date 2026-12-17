@@ -1,0 +1,158 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync, cpSync } from 'node:fs';
+import { dirname, resolve, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+export const ref = 'v4.0.0-rc.0';
+export const commit = 'a703878dd77033f004c065951ab13622e35190bf';
+
+export function one(text, pattern, replacement) {
+  const count = typeof pattern === 'string'
+    ? text.split(pattern).length - 1
+    : [...text.matchAll(new RegExp(pattern.source, 'g'))].length;
+  if (count !== 1) throw Error('Immich overlay expected once, found ' + count + ': ' + pattern);
+  return text.replace(pattern, () => replacement);
+}
+
+export function prepare(source = resolve(here, '../../../immich'), name = 'src', preview = false) {
+  if (!['src', 'test'].includes(name)) throw Error('Unknown staging area');
+  const root = join(here, 'build', name);
+  const git = (...args) => execFileSync('git', ['-C', source, ...args], { encoding: 'utf8' });
+  if (git('rev-parse', '--verify', ref + '^{commit}').trim() !== commit) {
+    throw Error('Expected Immich ' + ref + ' at ' + commit);
+  }
+  mkdirSync(root, { recursive: true });
+  const tar = root + '.tar';
+  git('-c', 'core.autocrlf=false', 'archive', '--format=tar', '--output=' + tar, commit, 'mobile', 'native', 'open-api', 'i18n', 'LICENSE');
+  execFileSync('tar', ['-xf', tar, '-C', root]);
+  const mobile = join(root, 'mobile');
+  const host = preview ? 'cy.hexor.tsunagi.preview' : 'cy.hexor.tsunagi';
+  const change = (path, ...edits) => {
+    const file = join(mobile, path);
+    let text = readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
+    for (const [pattern, replacement] of edits) text = one(text, pattern, replacement);
+    writeFileSync(file, text);
+  };
+  change('android/app/build.gradle',
+    ['applicationId "app.alextran.immich"', 'applicationId "' + host + '.renshi"'],
+    ['resValue "string", "app_name", "Immich"', 'resValue "string", "app_name", "Renshi"'],
+    [/      applicationIdSuffix '.debug'\n/, ''],
+    [/      def prNumber = [\s\S]*?\n      \}\n/, ''],
+    ['buildConfigField "boolean", "PASSKEYS", "true"', 'buildConfigField "boolean", "PASSKEYS", "false"']);
+  change('android/app/src/main/AndroidManifest.xml',
+    ['  <queries>', '  <queries>\n    <package android:name="' + host + '" />'],
+    ['android:usesCleartextTraffic="true"', 'android:usesCleartextTraffic="false"'],
+    ['    <profileable android:shell="true" />', '    <meta-data android:name="cy.hexor.tsunagi.PLUGIN_API" android:value="1" />'],
+    [/      <!-- immich:\/\/ URL scheme handling -->[\s\S]*?android:pathPrefix="\/oauth-callback" \/>[\s\S]*?<\/activity>/,
+      '    </activity>']);
+  change('android/app/src/main/kotlin/app/alextran/immich/MainActivity.kt',
+    ['    flutterEngine.plugins.add(PasskeyPlugin())', '    flutterEngine.plugins.add(PasskeyPlugin())\n    RenshiBridge(this).attach(flutterEngine)']);
+  change('lib/pages/login/login.page.dart',
+    ["import 'package:package_info_plus/package_info_plus.dart';\n", ''],
+    ['body: LoginForm()', 'body: const LoginForm()'],
+    [/    final appVersion = [\s\S]*?    return Scaffold\(/, '    return Scaffold('],
+    ["'v${appVersion.value}'", "'Immich " + ref + "'"]);
+  change('lib/widgets/forms/login/login_form.dart',
+    [/^import 'dart:async';[\s\S]*?class LoginForm extends HookConsumerWidget \{\n  LoginForm\(\{super.key\}\);/,
+      `import 'dart:async';
+import 'dart:io';
+
+import 'package:auto_route/auto_route.dart';
+import 'package:flutter/material.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:immich_mobile/domain/models/store.model.dart';
+import 'package:immich_mobile/entities/store.entity.dart';
+import 'package:immich_mobile/extensions/build_context_extensions.dart';
+import 'package:immich_mobile/generated/translations.g.dart';
+import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
+import 'package:immich_mobile/presentation/renshi/login.dart';
+import 'package:immich_mobile/providers/background_sync.provider.dart';
+import 'package:immich_mobile/providers/feature_message.provider.dart';
+import 'package:immich_mobile/providers/gallery_permission.provider.dart';
+import 'package:immich_mobile/providers/view_intent/view_intent_handler.provider.dart';
+import 'package:immich_mobile/providers/websocket.provider.dart';
+import 'package:immich_mobile/repositories/permission.repository.dart';
+import 'package:immich_mobile/routing/router.dart';
+
+class LoginForm extends ConsumerWidget {
+  const LoginForm({super.key});`],
+    [/  final log = Logger\('LoginForm'\);[\s\S]*?    Future<void> handleSyncFlow\(\) async \{/,
+      '  @override\n  Widget build(BuildContext context, WidgetRef ref) {\n    Future<void> handleSyncFlow() async {'],
+    [/    Future<void> onLogin\(LoginResponse result\) async \{[\s\S]*$/,
+      '    return RenshiLogin(finishLogin: finishLogin);\n  }\n}\n']);
+  change('lib/pages/common/settings.page.dart',
+    ["import 'package:immich_mobile/data/store.dart';\n", ''],
+    ["import 'package:immich_mobile/providers/auth.provider.dart';", "import 'package:immich_mobile/presentation/renshi/settings.dart';"],
+    [/    final isLoggedIn = [\s\S]*?    return values\.where\(.*\);/, '    return values.where((section) => visibleInRenshi(section.name));'],
+    ['    settings.add(', '    settings.add(const RenshiSettings());\n    settings.add('],
+    ['              ...SettingSection.visible(ref).map(', '              const SliverToBoxAdapter(child: RenshiSettings()),\n              ...SettingSection.visible(ref).map('],
+    ['SettingSection.values.first', 'SettingSection.visible(ref).first'],
+    ['      body: section.widget,', '      body: visibleInRenshi(section.name) ? section.widget : const RenshiSettings(),']);
+  change('test/domain/services/background_worker_service_test.dart',
+    ['useSequentialUpload: true,', 'useSequentialUpload: false,'],
+    ["    test('syncs again and adds the uploads", `    test('retries an interrupted parallel batch before the next media change', () async {
+      when(
+        () => mockForegroundUploadService.uploadCandidates(
+          any(), any(), callbacks: any(named: 'callbacks'), useSequentialUpload: false,
+        ),
+      ).thenAnswer((invocation) async {
+        (invocation.positionalArguments[1] as Completer<void>).complete();
+      });
+      expect(await sut.onAndroidUpload(20), isTrue);
+    });
+
+    test('a failed worker finishes with retry instead of leaving a pending future', () async {
+      stubUploads((_) async => throw StateError('interrupted'));
+      expect(await sut.onAndroidUpload(20).timeout(const Duration(seconds: 5)), isTrue);
+    });
+
+    test('syncs again and adds the uploads`]);
+  change('lib/domain/services/background_worker.service.dart',
+    ['    final needsRetry = await runZonedGuarded(() async {', '    try {'],
+    [/    \}, \(error, stack\) => dPrint\(\(\) => "Error in backup zone [^\n]*\n    return needsRetry \?\? true;/,
+      '    } catch (error, stack) {\n      _logger.warning("Background upload failed", error, stack);\n      return true;\n    }'],
+    ['useSequentialUpload: true,', 'useSequentialUpload: false,'],
+    ['return failed > 0;', 'return failed > 0 || _cancellationToken.isCompleted;']);
+  change('lib/providers/backup/backup_album.provider.dart',
+    ['  Future<void> getAll() async {',
+      '  Future<void>? _loading;\n\n  Future<void> getAll() => _loading ??= _load().whenComplete(() => _loading = null);\n\n  Future<void> _load() async {']);
+  change('lib/pages/backup/backup_album_selection.page.dart',
+    ["import 'package:flutter/material.dart';", "import 'package:flutter/foundation.dart';\nimport 'package:flutter/material.dart';"],
+    ['  int _initialTotalAssetCount = 0;', `  int _initialTotalAssetCount = 0;
+  Map<String, BackupSelection>? _initialSelection;
+  Map<String, BackupSelection> _selectedAlbums(List<LocalAlbum> albums) => {
+    for (final album in albums)
+      if (album.backupSelection != BackupSelection.none) album.id: album.backupSelection,
+  };`],
+    ['    final albumCount = albums.length;', `    if (!isLoading) {
+      _initialSelection ??= _selectedAlbums(albums);
+    }
+    final albumCount = albums.length;`],
+    ['          if (totalChanged) {', `          final changed = _initialSelection != null &&
+              !mapEquals(_initialSelection, _selectedAlbums(ref.read(backupAlbumProvider)));
+          if (totalChanged || changed) {`]);
+  change('android/app/src/main/kotlin/app/alextran/immich/background/BackgroundWorker.kt',
+    [/      Log.i\(TAG, "Another background worker is running, skipping"\)\n      return Futures.immediateFuture\(Result.success\(\)\)/,
+      '      return Futures.immediateFuture(Result.retry())'],
+    ['private fun complete(success: Result) {', 'private fun complete(success: Result) {\n    if (isComplete) return'],
+    ['onFailure = { _ -> onStopped() }', 'onFailure = { _ -> complete(Result.retry()) }']);
+  change('android/app/src/main/kotlin/app/alextran/immich/background/MediaObserver.kt',
+    [/    \/\/ Enqueue backup worker only if there are new media changes[\s\S]*?    return Result.success\(\)/,
+      `    if (BackgroundWorkerApiImpl.isBackgroundWorkerRunning()) {
+      BackgroundWorkerApiImpl.enqueueBackgroundWorkerWhenConnected(ctx)
+    } else {
+      BackgroundWorkerApiImpl.enqueueBackgroundWorker(ctx)
+    }
+    return Result.success()`]);
+  change('android/app/src/main/kotlin/app/alextran/immich/core/HttpClientManager.kt',
+    ['if (parsed.map { it.host } == serverUrls.map { it.host }) return', 'if (parsed == serverUrls) return'],
+    ['      return store.filter { it.matches(url) }', `      if (serverUrls.none { it.host == url.host && it.port == url.port && it.scheme == url.scheme }) return emptyList()
+      return store.filter { it.matches(url) }`]);
+  cpSync(join(here, 'overlay'), mobile, { recursive: true });
+  return root;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  console.log(prepare(process.argv[2] || process.env.IMMICH_SOURCE, 'src', process.env.TSUNAGI_PREVIEW === 'true'));
+}
