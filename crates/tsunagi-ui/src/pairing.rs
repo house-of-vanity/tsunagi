@@ -1,4 +1,9 @@
-//! Pair a device using a one-time code or its equivalent QR symbol.
+//! Shared Tsunagi pairing for device management and plugins.
+//!
+//! When both devices already see each other, enter the 24-character code and
+//! accept the offer on the joining device. For first contact, scan or copy the
+//! full invitation and approve the request on the issuing device. Both paths
+//! use the agent's device group and its single-use, five-minute credentials.
 mod roster;
 use crate::widgets::{hint, menu_icon, menu_row, row_start};
 use egui::{Color32, Context, Ui};
@@ -22,17 +27,26 @@ pub enum Input {
 pub struct Form {
     plugins: tsunagi::identity::Plugins,
     draft: zeroize::Zeroizing<String>,
+    invitation: Option<PairingCode>,
     error: Option<String>,
     requested: Option<Input>,
     focus: bool,
 }
 impl Form {
+    // Six groups of four characters and five optional separators.
+    const SHORT_LEN: usize = 6 * 4 + 5;
+
     /// Load a scanned or pasted code into the field for review.
     pub fn receive(&mut self, text: &str) {
         self.draft.zeroize();
+        self.invitation = None;
         match PairingCode::parse(text) {
             Ok(code) => {
-                self.draft.push_str(code.expose());
+                if code.is_invitation() {
+                    self.invitation = Some(code);
+                } else {
+                    self.draft.push_str(code.expose());
+                }
                 self.error = None;
             }
             Err(e) => self.error = Some(e.to_string()),
@@ -46,9 +60,31 @@ impl Form {
 
     fn entry(&mut self, ui: &mut Ui) -> Option<GroupAction> {
         let mobile = ui.ctx().os() == egui::os::OperatingSystem::Android;
+        // Consume full clipboard input before TextEdit can paint a ticket or
+        // include it in its undo history. Android camera input uses receive too.
+        let id = ui.make_persistent_id("pairing-code");
+        if ui.memory(|m| m.has_focus(id)) {
+            ui.input_mut(|input| {
+                input.events.retain_mut(|event| {
+                    let text = match event {
+                        egui::Event::Paste(text) => text,
+                        egui::Event::Text(text)
+                        | egui::Event::Ime(egui::ImeEvent::Commit(text))
+                            if text.len() > Self::SHORT_LEN =>
+                        {
+                            text
+                        }
+                        _ => return true,
+                    };
+                    self.receive(text);
+                    text.zeroize();
+                    false
+                });
+            });
+        }
         let mut submit = false;
         menu_row(ui, |ui| {
-            let enabled = !self.draft.trim().is_empty();
+            let enabled = self.invitation.is_some() || !self.draft.trim().is_empty();
             submit = ui
                 .add_enabled_ui(enabled, |ui| {
                     menu_icon(ui, icon::ARROW_RIGHT, "Continue with this code")
@@ -62,12 +98,18 @@ impl Form {
             row_start(ui, |ui| {
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut *self.draft)
-                        .hint_text("Pairing code")
+                        .id(id)
+                        .hint_text(if self.invitation.is_some() {
+                            "Invitation ready"
+                        } else {
+                            "Pairing code"
+                        })
                         .font(egui::TextStyle::Monospace)
                         .desired_width(ui.available_width())
-                        .char_limit(PairingCode::MAX_LEN),
+                        .char_limit(Self::SHORT_LEN),
                 );
                 if field.changed() {
+                    self.invitation = None;
                     self.error = None;
                 }
                 if std::mem::take(&mut self.focus) || paste {
@@ -86,14 +128,13 @@ impl Form {
             });
         });
         if submit {
+            if let Some(code) = self.invitation.take() {
+                return Some(GroupAction::JoinInvitation(code, self.plugins));
+            }
             match PairingCode::parse(&self.draft) {
                 Ok(code) => {
                     self.draft.zeroize();
-                    return Some(if code.is_invitation() {
-                        GroupAction::JoinInvitation(code, self.plugins)
-                    } else {
-                        GroupAction::UseCode(code)
-                    });
+                    return Some(GroupAction::UseCode(code));
                 }
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -143,10 +184,19 @@ pub fn plugin_menu_for(
 
 fn issued(ui: &mut Ui, code: &PairingCode) {
     menu_row(ui, |ui| {
-        if menu_icon(ui, icon::COPY, "Copy pairing code").clicked() {
+        let copy = if code.is_invitation() {
+            "Copy invitation"
+        } else {
+            "Copy pairing code"
+        };
+        if menu_icon(ui, icon::COPY, copy).clicked() {
             ui.ctx().copy_text(code.expose().into());
         }
         row_start(ui, |ui| {
+            if code.is_invitation() {
+                ui.add(egui::Label::new("Scan QR or copy invitation").truncate());
+                return;
+            }
             let label = ui.add(
                 egui::Label::new(egui::RichText::new(code.expose()).monospace().strong())
                     .truncate(),
@@ -154,6 +204,10 @@ fn issued(ui: &mut Ui, code: &PairingCode) {
             hint(label, "Enter this code on your other device to pair it.");
         });
     });
+}
+
+fn open_qr(ctx: &Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("pair-qr-open"), true));
 }
 
 /// Display a large QR in its own desktop viewport or in the phone viewport.
@@ -208,7 +262,9 @@ pub fn qr_window(
                 }
             }
         }
-        ui.monospace(code.expose());
+        if !code.is_invitation() {
+            ui.monospace(code.expose());
+        }
     };
     let mut open = true;
     if let Some(viewport) = desktop {

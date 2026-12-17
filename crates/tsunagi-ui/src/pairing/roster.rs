@@ -11,6 +11,7 @@ use tsunagi::iroh_types::EndpointId;
 enum Page {
     #[default]
     Devices,
+    Invite,
     Code,
     Enter,
     Review(EndpointId, [u8; 16]),
@@ -102,7 +103,17 @@ impl GroupMenu {
                 .find(|i| i.device.id == id && i.nonce == nonce && i.incoming)
         };
         self.page = match self.page {
-            Page::Devices if self.reveal_code && group.code.is_some() => Page::Code,
+            Page::Devices if self.reveal_code && group.code.is_some() => {
+                if group
+                    .code
+                    .as_ref()
+                    .is_some_and(|(code, _)| code.is_invitation())
+                {
+                    super::open_qr(ui.ctx());
+                }
+                Page::Code
+            }
+            Page::Invite if group.code.is_some() => Page::Code,
             Page::Code if group.code.is_none() => Page::Devices,
             Page::Enter if !group.members.is_empty() => Page::Devices,
             Page::Leave if group.members.is_empty() => Page::Devices,
@@ -119,7 +130,7 @@ impl GroupMenu {
 
         let mobile = ui.ctx().os() == egui::os::OperatingSystem::Android;
         let slots = (1 + group.members.len() + group.invites.len()).clamp(
-            if matches!(page, Page::Enter | Page::Review(..)) {
+            if matches!(page, Page::Invite | Page::Enter | Page::Review(..)) {
                 2
             } else {
                 1
@@ -168,16 +179,15 @@ impl GroupMenu {
                     }
                     if hint(
                         ui.small_button("Invite"),
-                        "Create or show a single-use pairing code",
+                        "Pair by short code, QR or clipboard",
                     )
                     .clicked()
                     {
-                        if group.code.is_some() {
-                            self.page = Page::Code;
+                        self.page = if group.code.is_some() {
+                            Page::Code
                         } else {
-                            self.reveal_code = true;
-                            *action = Some(GroupAction::CreateInvitation);
-                        }
+                            Page::Invite
+                        };
                     }
                     heading(
                         ui,
@@ -185,12 +195,12 @@ impl GroupMenu {
                         &format!("My devices · {}", group.members.len() + 1),
                     );
                 }
+                Page::Invite => heading(ui, icon::USER_PLUS, "Pair device"),
                 Page::Code => {
                     if menu_icon(ui, icon::QR_CODE, "Show QR").clicked() {
-                        ui.ctx()
-                            .data_mut(|d| d.insert_temp(egui::Id::new("pair-qr-open"), true));
+                        super::open_qr(ui.ctx());
                     }
-                    if let Some((_, expires)) = &group.code {
+                    if let Some((code, expires)) = &group.code {
                         let now = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .unwrap_or_default()
@@ -210,10 +220,14 @@ impl GroupMenu {
                             *action = Some(GroupAction::CancelCode);
                             self.page = Page::Devices;
                         }
+                        row_start(ui, |ui| {
+                            ui.strong(if code.is_invitation() {
+                                "Invitation"
+                            } else {
+                                "Short code"
+                            });
+                        });
                     }
-                    row_start(ui, |ui| {
-                        ui.strong("Pairing code");
-                    });
                 }
                 Page::Enter => {
                     if let Some(error) = &self.pairing.error {
@@ -261,6 +275,42 @@ impl GroupMenu {
     ) {
         match page {
             Page::Devices => self.roster(ui, group, mobile, action),
+            Page::Invite => {
+                let ready = group.candidates.iter().any(|peer| peer.online);
+                menu_row(ui, |ui| {
+                    let short = ui.add_enabled(ready, egui::Button::new("Short code").small());
+                    if hint(
+                        short,
+                        "For a device already visible on your Tsunagi network",
+                    )
+                    .clicked()
+                    {
+                        *action = Some(GroupAction::CreateCode);
+                    }
+                    row_start(ui, |ui| {
+                        let label = if ready {
+                            "Shared network"
+                        } else if group.networks.is_empty() {
+                            "No shared network"
+                        } else {
+                            "No new device online"
+                        };
+                        ui.add(Label::new(RichText::new(label).small()).truncate());
+                    });
+                });
+                menu_row(ui, |ui| {
+                    if ui.small_button("QR or copy").clicked() {
+                        *action = Some(GroupAction::CreateInvitation);
+                    }
+                    row_start(ui, |ui| {
+                        ui.small("First connection");
+                    });
+                });
+                if action.is_some() {
+                    self.page = Page::Devices;
+                    self.reveal_code = true;
+                }
+            }
             Page::Code => {
                 if let Some((code, _)) = &group.code {
                     super::issued(ui, code);

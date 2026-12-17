@@ -176,6 +176,141 @@ fn press(pos: Pos2, pressed: bool) -> Event {
         modifiers: Default::default(),
     }
 }
+
+mod pairing {
+    use super::*;
+    use crate::pairing::{GroupMenu, qr_window};
+    use tsunagi::identity::{DeviceGroup, GroupAction, GroupDevice, PairingCode};
+
+    const SHORT: &str = "C0DE-1234-ABCD-EFGH-IJKL-MNOP";
+
+    #[derive(Default)]
+    struct Menu {
+        ctx: Context,
+        group: DeviceGroup,
+        view: GroupMenu,
+        action: Option<GroupAction>,
+    }
+
+    impl Menu {
+        fn draw(&mut self, events: Vec<Event>) -> FullOutput {
+            self.ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.set_width(248.);
+                        self.action = self.view.contents(ui, &self.group);
+                    });
+                    qr_window(ctx, Some(&self.group), None);
+                },
+            )
+        }
+
+        fn click(&mut self, text: &str) -> FullOutput {
+            let pos = label(&self.draw(vec![]), text).expect(text).center();
+            self.draw(vec![Event::PointerMoved(pos), press(pos, true)]);
+            self.draw(vec![Event::PointerMoved(pos), press(pos, false)])
+        }
+    }
+
+    fn no_ticket(frame: &FullOutput) {
+        assert!(frame.shapes.iter().all(|s| !matches!(
+            &s.shape, egui::Shape::Text(t) if t.galley.text().contains("tsng1-")
+        )));
+    }
+
+    #[test]
+    fn short_code_needs_a_peer_and_uses_the_existing_pairing_actions() {
+        let mut menu = Menu::default();
+        menu.click("Invite");
+        assert_eq!(menu.action, None);
+        menu.click("Short code");
+        assert_eq!(menu.action, None);
+        menu.group
+            .networks
+            .push((tsunagi::NetworkId::from_bytes([1; 32]), "Home".into()));
+        menu.click("Short code");
+        assert_eq!(menu.action, None);
+        menu.group.candidates.push(GroupDevice {
+            id: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+                .parse()
+                .unwrap(),
+            name: "Phone".into(),
+            online: false,
+        });
+        menu.click("Short code");
+        assert_eq!(menu.action, None);
+        menu.group.candidates[0].online = true;
+        menu.click("Short code");
+        assert_eq!(menu.action, Some(GroupAction::CreateCode));
+        menu.group.code = Some((PairingCode::parse(SHORT).unwrap(), u64::MAX));
+        assert!(label(&menu.draw(vec![]), SHORT).is_some());
+
+        let mut phone = Menu::default();
+        phone.view.enter_code(SHORT);
+        phone.click(icon::ARROW_RIGHT);
+        assert_eq!(
+            phone.action,
+            Some(GroupAction::UseCode(PairingCode::parse(SHORT).unwrap()))
+        );
+    }
+
+    #[test]
+    fn invalid_paste_clears_the_previous_invitation_without_revealing_it() {
+        let mut phone = Menu::default();
+        phone.click("Enter code");
+        phone.draw(vec![]);
+        phone.draw(vec![Event::Paste("tsng1-QUJD".into())]);
+        let rejected = phone.draw(vec![Event::Paste("tsng1-!?".into())]);
+        no_ticket(&rejected);
+        assert!(label(&phone.draw(vec![]), "Invalid code").is_some());
+        phone.click(icon::ARROW_RIGHT);
+        assert_eq!(phone.action, None);
+    }
+
+    #[test]
+    fn first_contact_ticket_only_leaves_the_menu_via_qr_or_explicit_copy() {
+        let mut menu = Menu::default();
+        menu.click("Invite");
+        menu.click("QR or copy");
+        assert_eq!(menu.action, Some(GroupAction::CreateInvitation));
+        let text = format!("tsng1-{}", "QUJD".repeat(80));
+        let ticket = PairingCode::parse(&text).unwrap();
+        menu.group.code = Some((ticket.clone(), u64::MAX));
+        no_ticket(&menu.draw(vec![]));
+        let shown = menu.draw(vec![]);
+        no_ticket(&shown);
+        assert!(label(&shown, "Pair device").is_some());
+        let copied = menu.click(icon::COPY);
+        assert!(
+            copied.platform_output.commands.iter().any(|cmd| {
+                matches!(cmd, egui::OutputCommand::CopyText(value) if value == &text)
+            })
+        );
+
+        for pasted in [false, true] {
+            let mut phone = Menu::default();
+            if pasted {
+                phone.click("Enter code");
+                phone.draw(vec![]);
+                no_ticket(&phone.draw(vec![Event::Paste(text.clone())]));
+            } else {
+                phone.view.enter_code(&text);
+            }
+            let review = phone.draw(vec![]);
+            no_ticket(&review);
+            assert!(label(&review, "Invitation ready").is_some());
+            phone.click(icon::ARROW_RIGHT);
+            assert!(
+                matches!(phone.action, Some(GroupAction::JoinInvitation(code, _)) if code == ticket)
+            );
+        }
+    }
+}
+
 #[test]
 fn secret_eye_masks_by_default_and_long_touch_explains_without_revealing() {
     let ctx = Context::default();
