@@ -105,6 +105,8 @@ test('Windows import rewrites are narrow, idempotent and preserve hardlinked sou
     const scripts = [
       ['dist/repositories/database.repository.js', 'import(filePath)'],
       ['node_modules/@immich/sql-tools/dist/index.js', 'import(path)'],
+      ['node_modules/@futo-org/backups-orchestrator-api/dist/repositories/database.repository.js',
+        '                path: { join },\n                migrationFolder: folder'],
     ];
     const parse = () => spawnSync(process.execPath, [path.join(__dirname, 'paths.mjs'), tmp], { windowsHide: true });
     for (const [file, text] of scripts) {
