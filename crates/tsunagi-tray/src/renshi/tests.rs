@@ -2,6 +2,31 @@
 use super::*;
 
 #[test]
+fn launch_request_opens_once_only_after_the_original_profile_is_ready() {
+    let status = |profile, state| Status {
+        profile,
+        state,
+        progress: None,
+    };
+    let mut launch = LaunchOpen::Pending;
+    assert!(launch.update(&status([1; 32], State::Starting)).is_none());
+    let ready = status([1; 32], State::Ready);
+    let req = launch.update(&ready).unwrap();
+    assert_eq!(req.for_profile([1; 32]), Some(Command::Open));
+    assert!(launch.update(&ready).is_none());
+    for next in [
+        status([2; 32], State::Ready),
+        status([1; 32], State::Failed),
+        status([1; 32], State::Stopped),
+    ] {
+        let mut launch = LaunchOpen::Pending;
+        assert!(launch.update(&status([1; 32], State::Starting)).is_none());
+        assert!(launch.update(&next).is_none());
+        assert!(launch.update(&ready).is_none());
+    }
+}
+
+#[test]
 fn photo_tile_keeps_setup_and_version_details_in_the_tooltip() {
     let ctx = egui::Context::default();
     for (state, caption) in [

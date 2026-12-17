@@ -33,6 +33,12 @@ Existing password accounts and privileged users cannot be adopted.
 The opt-in phone preview requires a paired Android endpoint ID in
 `RENSHI_PREVIEW_PEER` and a filename in `RENSHI_PREVIEW_FILE` for the
 public return address. The preview transport stops when the bundle stops.
+The private preview transport key stays in the profile's `preview.key`
+outside the media directory. Never share it. The bridge prefers UDP port
+28164 across restarts and falls back to a dynamic port if necessary.
+After the first public address exchange, the phone can reconnect to the
+same identity directly or via an available relay. Immich sessions keep
+their normal expiry and revocation behavior.
 For a local demo, `RENSHI_DEMO_SEED_DIR` can point at a directory containing
 exactly two PNG, JPEG or WebP files up to 16 MiB each. The explicitly selected
 files are submitted to Immich's normal asset API on startup. Unset the variable

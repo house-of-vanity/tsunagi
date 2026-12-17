@@ -42,6 +42,31 @@ struct Status {
     progress: Option<Progress>,
 }
 
+// An explicit launcher gesture is valid for just the initial profile.
+enum LaunchOpen {
+    Pending,
+    Waiting(Profile),
+    Done,
+}
+
+impl LaunchOpen {
+    fn update(&mut self, status: &Status) -> Option<Request> {
+        let profile = status.profile;
+        match std::mem::replace(self, Self::Done) {
+            Self::Done => return None,
+            Self::Waiting(owner) if owner != profile => return None,
+            _ => {}
+        }
+        if status.state == State::Starting {
+            *self = Self::Waiting(profile);
+        }
+        (status.state == State::Ready).then_some(Request {
+            profile,
+            command: Command::Open,
+        })
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 struct Progress {
     model: String,
@@ -129,6 +154,11 @@ impl Client {
                 };
                 let mut network = None;
                 let mut request = None;
+                let mut launch = if std::env::args_os().any(|arg| arg == "--open-immich") {
+                    LaunchOpen::Pending
+                } else {
+                    LaunchOpen::Done
+                };
                 loop {
                     let status = runtime.block_on(reconcile(
                         &mut supervisor,
@@ -136,12 +166,20 @@ impl Client {
                         &mut network,
                         request.take(),
                     ));
-                    if status.is_none() {
+                    if let Some(current) = &status {
+                        request = launch.update(current);
+                    } else {
                         supervisor.stop();
                     }
                     *latest.lock().unwrap_or_else(|e| e.into_inner()) = status;
+                    if request.is_some() {
+                        continue;
+                    }
                     match rx.recv_timeout(Duration::from_secs(1)) {
-                        Ok(Message::Request(r)) => request = Some(r),
+                        Ok(Message::Request(r)) => {
+                            launch = LaunchOpen::Done;
+                            request = Some(r);
+                        }
                         Ok(Message::Quit(done)) => {
                             supervisor.stop();
                             let _ = done.try_send(());

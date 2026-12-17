@@ -7,6 +7,39 @@ use ring::{
 use std::time::{SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
+// Kept under the supervised profile, outside Immich's library and the
+// public address file. The owner lock serializes first use across trays.
+pub(super) fn preview_key(dir: &std::path::Path) -> std::io::Result<Zeroizing<[u8; 32]>> {
+    use std::fs::{File, OpenOptions};
+    use std::io::{Error, ErrorKind, Read, Write};
+    let path = dir.join("preview.key");
+    match File::open(&path) {
+        Ok(mut file) => {
+            if file.metadata()?.len() != 32 {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            let mut key = Zeroizing::new([0; 32]);
+            file.read_exact(&mut *key)?;
+            Ok(key)
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            let key = secret().ok_or_else(|| Error::other("No preview identity"))?;
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut file = opts.open(path)?;
+            file.write_all(&*key)?;
+            file.sync_all()?;
+            Ok(key)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 pub(super) fn secret() -> Option<Zeroizing<[u8; 32]>> {
     let mut value = Zeroizing::new([0; 32]);
     SystemRandom::new().fill(&mut value[..]).ok()?;

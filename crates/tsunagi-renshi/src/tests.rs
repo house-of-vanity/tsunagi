@@ -3,6 +3,31 @@ use super::*;
 use std::io::Read;
 
 #[test]
+fn healthy_checks_reset_the_grace_period_after_a_long_running_session() {
+    let now = std::time::Instant::now();
+    let mut grace = HealthWindow(now - Duration::from_secs(3600));
+    assert!(!grace.pending(now));
+    grace.healthy(now);
+    assert!(grace.pending(now + Duration::from_secs(5)));
+    assert!(!grace.pending(now + Duration::from_secs(301)));
+}
+
+#[test]
+fn preview_identity_survives_restarts_and_never_resets_a_damaged_key() {
+    let root = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let first = auth::preview_key(root.path()).unwrap();
+    assert!(*first == *auth::preview_key(root.path()).unwrap());
+    assert!(*first != *auth::preview_key(other.path()).unwrap());
+    for len in [0, 31, 33] {
+        let path = root.path().join("preview.key");
+        fs::write(&path, vec![1; len]).unwrap();
+        assert!(auth::preview_key(root.path()).is_err());
+        assert_eq!(fs::metadata(path).unwrap().len(), len as u64);
+    }
+}
+
+#[test]
 fn malformed_forged_and_replayed_responses_are_rejected() {
     let first = auth::Request::new(&[1; 32], [2; 32], 32111, "desktop").unwrap();
     assert!(first.open("bad").is_none());

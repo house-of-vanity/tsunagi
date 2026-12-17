@@ -112,13 +112,26 @@ fn database(root: &Path, profile: [u8; 32]) -> Option<String> {
     (value.starts_with("postgres://") || value.starts_with("postgresql://")).then_some(value)
 }
 
+// A transient failed probe should not stop an otherwise healthy older server.
+struct HealthWindow(Instant);
+
+impl HealthWindow {
+    fn healthy(&mut self, now: Instant) {
+        self.0 = now;
+    }
+
+    fn pending(&self, now: Instant) -> bool {
+        now.duration_since(self.0) < Duration::from_secs(300)
+    }
+}
+
 struct Process {
     key: zeroize::Zeroizing<[u8; 32]>,
     bridge: Option<tokio::task::JoinHandle<()>>,
     seed: Option<tokio::task::JoinHandle<()>>,
     child: Child,
     port: u16,
-    started: Instant,
+    health: HealthWindow,
     #[cfg(windows)]
     job: Option<std::os::windows::io::OwnedHandle>,
 }
@@ -175,7 +188,7 @@ impl Process {
             seed: None,
             child: command.spawn()?,
             port,
-            started: Instant::now(),
+            health: HealthWindow(Instant::now()),
             #[cfg(windows)]
             job: None,
         };
@@ -356,6 +369,7 @@ impl Supervisor {
             if let Ok(None) = process.child.try_wait() {
                 match health {
                     Readiness::Ready => {
+                        process.health.healthy(Instant::now());
                         if process.seed.is_none()
                             && std::env::var_os("RENSHI_DEMO_SEED_DIR").is_some()
                         {
@@ -368,10 +382,16 @@ impl Supervisor {
                         if process.bridge.is_none()
                             && std::env::var_os("RENSHI_PREVIEW_PEER").is_some()
                             && std::env::var_os("RENSHI_PREVIEW_FILE").is_some()
+                            && let Ok(Ok(identity)) = tokio::task::spawn_blocking({
+                                let dir = self.data.join(hex::encode(profile));
+                                move || auth::preview_key(&dir)
+                            })
+                            .await
                             && let Some(mut token) =
                                 auth::login(&process.key, profile, process.port, "phone").await
                         {
                             process.bridge = Some(tokio::spawn(tsunagi_renshi_link::serve(
+                                identity,
                                 process.port,
                                 std::mem::take(&mut *token),
                             )));
@@ -397,7 +417,7 @@ impl Supervisor {
                         );
                     }
                     Readiness::NeedsSetup => return (State::NeedsSetup, None),
-                    Readiness::Pending if process.started.elapsed() < Duration::from_secs(300) => {
+                    Readiness::Pending if process.health.pending(Instant::now()) => {
                         return (State::Starting, None);
                     }
                     Readiness::Pending => {}

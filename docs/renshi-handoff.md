@@ -1,24 +1,21 @@
 # Renshi preview handoff
 
-Read `AGENTS.md` first. The last implementation commit at handoff was
-`ffc0a02` on local `master`. The objective is a shared Windows and Pixel
-photo timeline with a new camera photo appearing in the desktop library.
+Read `AGENTS.md` first. The preview shares one Windows Immich library with
+the signed Android companion. The local proof of concept uses a pinned
+Iroh connection with a phone-side loopback proxy.
 
-## Resume at the Windows API failure
+## Verified on Windows and Pixel
 
-The Windows Immich v4.0.0-rc.0 API starts listening, then its worker exits
-with code 1. The FUTO Backup / Yucca migration first reports
-`ERR_UNSUPPORTED_ESM_URL_SCHEME`. About ten seconds after startup a backup
-query reports PostgreSQL `42P01` (missing relation). Inspect the migration
-provider, migration files, schema and the optional backup worker. A previous
-FUTO file URL rewrite alone left the missing relation error and was reverted.
-Preserve the test database and Immich authentication. Apply a tested fix in
-`scripts/renshi-windows/`, rebuild the bundle and verify sustained uptime.
+The FUTO Backup migration file URL patch in `76abce7` is applied in the
+running Windows bundle. The API remained available beyond the earlier
+worker failure and came back after a tray restart. The browser opened
+Photos and the Pixel reconnected without copying a new address.
 
-Two seed photos were uploaded through the API, their hashes matched and
-thumbnails were generated. The Pixel received a pong through Iroh before
-the worker stopped. Timeline display and camera backup remain unverified.
-Leave selection of personal camera folders and Android permissions to the user.
+Two desktop seed IDs reached the Pixel database. The Android share action
+uploaded one test image. With only `Pictures/RenshiTest` selected, Android
+background backup picked up two more files. All three SHA-256 checks matched
+the Windows originals. A read-only count returned five active assets, five
+thumbnails and five previews. Do not select personal albums on the user's behalf.
 
 ## Source and build paths
 
@@ -37,8 +34,10 @@ Leave selection of personal camera folders and Android permissions to the user.
 These local files are disposable and may be absent from another clone.
 Rebuild from the tracked sources above if needed.
 
-- The original failure trace and filtered diagnostic launcher are
-  `target/renshi/service-events.txt` and `target/renshi/diag-preview.cjs`.
+- `target/renshi-preview/Start-Renshi.cmd` is the local shortcut for
+  `scripts/renshi-windows/start-preview.ps1`. Its two public IDs and the
+  local database helper are specific to this machine. Launch only one tray.
+  `target/renshi/check-preview.ps1` returns database counts on this machine.
 - The bundle is `target/renshi/bundle/`. The installer is under
   `target/renshi/setup/`. The four signed Preview APKs are in
   `target/renshi-preview/apk/` and `target/renshi-preview/Tsunagi-Preview-Android-arm64.zip`.
@@ -56,9 +55,10 @@ Rebuild from the tracked sources above if needed.
 - Select the Pixel explicitly using `adb devices -l`. Read the public
   `RENSHI_PREVIEW_PEER` with `adb -s SERIAL shell run-as cy.hexor.tsunagi.preview cat no_backup/renshi-device`.
   Set `RENSHI_PREVIEW_FILE` to the absolute path of `target/renshi-preview/host.json`.
-  After each server restart wait for a fresh file, then copy only that public
+  For initial setup wait for a fresh file, then copy only that public
   address via ADB into the host's private `no_backup/renshi-host.json`.
   Restart the preview host `cy.hexor.tsunagi.preview/cy.hexor.tsunagi.MainActivity`
   and open `cy.hexor.tsunagi.preview.renshi/app.alextran.immich.MainActivity`.
   Verify `GET http://127.0.0.1:28163/api/server/ping` on the phone.
-  This out-of-band pin is temporary for the demo.
+  The pin is temporary for this demo. The tray keeps the per-profile key
+  across restarts. Repeat the initial copy if the public identity changes.

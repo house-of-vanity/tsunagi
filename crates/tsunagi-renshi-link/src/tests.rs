@@ -2,6 +2,41 @@
 use super::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[tokio::test]
+async fn pinned_phone_reconnects_to_a_restarted_preview_without_a_new_address() {
+    timeout(Duration::from_secs(12), async {
+        let phone = local().await;
+        let bind = |port| preview_endpoint(&[11; 32], port, iroh::RelayMode::Disabled);
+        let host = bind(0).await.unwrap();
+        let port = host
+            .bound_sockets()
+            .iter()
+            .find(|a| a.is_ipv4())
+            .unwrap()
+            .port();
+        let addr = host.addr().with_ip_addr(([127, 0, 0, 1], port).into());
+        let task = tokio::spawn(accept(
+            host.clone(),
+            phone.id(),
+            1,
+            Zeroizing::new("first".into()),
+        ));
+        let (connection, token) = authorize(&phone, addr.clone()).await.unwrap();
+        assert!(token.as_str() == "first");
+        host.close().await;
+        task.await.unwrap();
+        connection.closed().await;
+        drop(host);
+        let next = bind(port).await.unwrap();
+        let task = tokio::spawn(accept(next, phone.id(), 1, Zeroizing::new("next".into())));
+        let (_, token) = authorize(&phone, addr).await.unwrap();
+        assert!(token.as_str() == "next");
+        task.abort();
+    })
+    .await
+    .unwrap();
+}
+
 async fn local() -> Endpoint {
     Endpoint::builder(presets::Minimal)
         .alpns(vec![ALPN.to_vec()])

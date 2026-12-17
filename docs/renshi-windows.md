@@ -49,11 +49,27 @@ pg_trgm, cube, earthdistance, unaccent and uuid-ossp. PostgreSQL provisioning
 and backups remain external. The bundle disables automatic Immich database
 dumps because its upstream paths target Linux PostgreSQL binaries.
 
-FUTO Backups is unavailable in this Windows preview. Its separate migration
-loader rejects drive-letter paths. A first attempt to port it exposed a missing
-jobs relation on restart, so this build leaves that component unchanged.
-Immich can log a Yucca startup error while serving the media API. Back up
-PostgreSQL and the associated profile files separately.
+The FUTO Backups migration provider also imports Windows paths as file URLs.
+The media API was tested across restarts with this patch. FUTO backup and
+restore operations have not been verified. Back up PostgreSQL and the
+associated profile files separately.
+
+## Paired development preview
+
+The optional `scripts/renshi-windows/start-preview.ps1` launcher expects a
+provisioned isolated agent in `target/renshi-preview` and an existing identity
+under `%LOCALAPPDATA%/tsunagi/renshi-preview`. Supply `-ProfileId` and
+`-PhoneId` as public hex IDs and `-DatabaseHelper` as the path to a trusted
+local PowerShell script. The script must define `Start-RenshiPreviewDatabase`
+which accepts a ProcessStartInfo, places the private database URI in its
+`RENSHI_DB_URL` environment entry and returns the owned forwarding process.
+The launcher scopes this value to the verified profile and closes that
+forward when the tray exits. Keep the helper and credentials local.
+
+`--open-immich` requests a one-time browser login after the first profile is
+ready. A manual command or profile change cancels a pending launch. Closing
+the window leaves the tray active. Use **Open Immich** to reopen Photos.
+After a server restart use the new browser tab since HTTP ports can change.
 
 The tray passes a fresh login key, profile, data directory, database URL and
 loopback port to `node.exe launch.cjs`. Its startup barrier releases on

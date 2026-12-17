@@ -19,9 +19,25 @@ const MAX_TOKEN: usize = 8192;
 const MAX_STREAMS: usize = 48;
 type Key = Zeroizing<String>;
 
-/// Optional desktop preview. Each supervised process has a fresh transport
-/// identity. Publish just its public address in the selected local file.
-pub async fn serve(port: u16, token: String) {
+async fn preview_endpoint(
+    key: &[u8; 32],
+    port: u16,
+    relay: iroh::RelayMode,
+) -> io::Result<Endpoint> {
+    Endpoint::builder(presets::Minimal)
+        .secret_key(iroh::SecretKey::from_bytes(key))
+        .alpns(vec![ALPN.to_vec()])
+        .relay_mode(relay)
+        .bind_addr((Ipv4Addr::UNSPECIFIED, port))
+        .map_err(io::Error::other)?
+        .bind()
+        .await
+        .map_err(io::Error::other)
+}
+
+/// Reuse the profile's pinned identity and LAN port. The local Immich
+/// process still uses a fresh loopback port and login on each startup.
+pub async fn serve(identity: Zeroizing<[u8; 32]>, port: u16, token: String) {
     let token = Zeroizing::new(token);
     let Some(peer) = std::env::var("RENSHI_PREVIEW_PEER")
         .ok()
@@ -35,13 +51,14 @@ pub async fn serve(port: u16, token: String) {
     if token.is_empty() || token.len() > MAX_TOKEN {
         return;
     }
-    let Ok(host) = Endpoint::builder(presets::Minimal)
-        .alpns(vec![ALPN.to_vec()])
-        .relay_mode(iroh::RelayMode::Default)
-        .bind()
-        .await
-    else {
-        return;
+    let host = match preview_endpoint(&identity, 28164, iroh::RelayMode::Default).await {
+        Ok(host) => host,
+        Err(_) => {
+            let Ok(host) = preview_endpoint(&identity, 0, iroh::RelayMode::Default).await else {
+                return;
+            };
+            host
+        }
     };
     let _ = timeout(Duration::from_secs(6), host.online()).await;
     let Ok(data) = serde_json::to_vec(&host.addr()) else {
