@@ -468,6 +468,9 @@ impl Agent {
     }
 
     pub(super) async fn set_plugin(&self, plugin: Plugin, enabled: bool) -> Result<()> {
+        if enabled && !self.inner.config.installed_plugins.enabled(plugin) {
+            return Err(reject("Install the plugin before enabling it"));
+        }
         let _life = self.inner.lifecycle.lock().await;
         let next = self
             .edit_group(move |l, _, _| {
@@ -482,6 +485,7 @@ impl Agent {
     }
 
     async fn apply_plugins(&self, next: Plugins) -> Result<()> {
+        let next = next.available(self.inner.config.installed_plugins);
         let previous = self.inner.group.subscriptions.send_replace(next);
         let ids: Vec<_> = self.inner.networks.read().await.keys().copied().collect();
         if previous.vpn != next.vpn {

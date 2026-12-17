@@ -196,6 +196,14 @@ impl Default for Plugins {
 }
 
 impl Plugins {
+    /// Intersect device preferences with locally available implementations.
+    pub fn available(self, installed: Self) -> Self {
+        Self {
+            vpn: self.vpn && installed.vpn,
+            airs: self.airs && installed.airs,
+        }
+    }
+
     /// Local subscription to an installed service.
     pub fn enabled(self, plugin: Plugin) -> bool {
         match plugin {

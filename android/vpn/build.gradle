@@ -1,0 +1,10 @@
+plugins { id 'com.android.application' version '9.2.1' }
+apply from: rootProject.file('packages.gradle')
+
+repositories { google(); mavenCentral() }
+android {
+    namespace 'cy.hexor.tsunagi.vpn'
+    compileSdk 35
+    buildFeatures.aidl = true
+    sourceSets.main.aidl.srcDir(rootProject.file('vpn-api'))
+}

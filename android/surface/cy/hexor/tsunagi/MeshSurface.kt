@@ -16,7 +16,7 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 /** Surface, input connection and clipboard bridge for egui. */
-class MeshSurface(private val activity: MainActivity) : GLSurfaceView(activity), GLSurfaceView.Renderer {
+open class MeshSurface(private val activity: android.app.Activity) : GLSurfaceView(activity), GLSurfaceView.Renderer {
     private val density get() = resources.displayMetrics.density
     private val imm = activity.getSystemService(InputMethodManager::class.java)
     @Volatile private var paused = false
@@ -28,6 +28,8 @@ class MeshSurface(private val activity: MainActivity) : GLSurfaceView(activity),
     private var widthPx = 0
     private var heightPx = 0
     private val repaint = Runnable { requestRender() }
+    open val serviceStarted: Boolean get() = false
+    open val packages: Int get() = 0
     private val pickExit = java.util.concurrent.atomic.AtomicBoolean()
     fun openExitPicker() { pickExit.set(true); requestRender() }
     init {
@@ -44,7 +46,7 @@ class MeshSurface(private val activity: MainActivity) : GLSurfaceView(activity),
         if (paused) return
         if (pickExit.getAndSet(false)) Native.input(6, "")
         val landscape = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-        val delay = Native.draw(this, widthPx, heightPx, density, MeshVpn.started, landscape)
+        val delay = Native.draw(this, widthPx, heightPx, density, serviceStarted, landscape, packages)
         removeCallbacks(repaint)
         postDelayed(repaint, delay.coerceAtLeast(16))
     }
@@ -74,17 +76,6 @@ class MeshSurface(private val activity: MainActivity) : GLSurfaceView(activity),
         return true
     }
 
-    fun startAgent() { post { activity.requestAgent() } }
-    fun stopAgent() { post { activity.stopAgent() } }
-    fun restartAgent() { post { activity.restartAgent() } }
-    fun scanPair() { post { activity.scanPair() } }
-    fun pastePair() { post {
-        val clip = activity.getSystemService(ClipboardManager::class.java).primaryClip
-        val code = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
-        if (code != null && code.length <= Native.INVITATION_LIMIT) input(7, code.toString())
-        else input(5, "Clipboard does not contain a pairing code")
-    } }
-    fun requestExitNotifications() { post { activity.requestExitNotifications() } }
     fun closeScreen() { post { activity.finish() } }
     fun openUrl(url: String) { post {
         val uri = android.net.Uri.parse(url)

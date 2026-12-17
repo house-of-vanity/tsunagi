@@ -1,10 +1,12 @@
 # Android client
 
-Download `tsunagi-android-<version>-arm64-v8a.apk` from the project's GitHub release and open it on an ARM64 phone running Android 8 or later. If prompted, allow the app that opened the file to install it. Later releases can update the installed app and preserve the mesh identity. A prototype signed with a local debug key requires a fresh install to switch to the release signer. Uninstalling the prototype removes its local identity and saved networks. [GitHub Releases](https://github.com/house-of-vanity/tsunagi/releases)
+Tsunagi owns the device identity, profile, pairing, foreground mesh agent and plugin settings. The Android UI uses one active profile. It does not expose a profile switcher. Removing the host deletes its local identity. Removing an add-on preserves the host's data and the saved plugin choice.
 
-The home screen profile selector switches the active identity or creates a new profile. **AI settings** uses the same catalog and forms as desktop: HTTP endpoints, tokenless servers, Codex and Claude workers on paired desktops, model discovery, tests and network sharing. See [AI endpoints](../docs/ai-endpoints.md) for addresses, model checks and network sharing.
+Install the optional APKs with the same signing certificate and package family as the host. A missing, disabled, incorrectly signed or incompatible add-on appears dimmed. Hold its name for the requirement. **Plugins** enables or disables installed features. The base app can run without either APK.
 
-Open **Airs** in the top bar to chat through your paired devices and shared providers. Chats use horizontally scrolling tabs at the top. The same conversation, drawings and code follow the active profile across Android and desktop.
+- **VPN** supplies the Android consent activity and VPN interface service. Its private Binder connection passes the local interface plan and file descriptor. The host retains the existing shared VPN controls, routing, transport and keys.
+- **Airs** opens the separate conversation and endpoint screen. A signature-protected provider exposes the active profile's Airs commands. The host retains the endpoint registry, local gateway and network service. See [AI endpoints](../docs/ai-endpoints.md).
+- **Renshi** requires VPN. A companion may open **My devices** with an invitation for review. Joining still requires confirmation. Pairing alone grants no Immich session.
 
 ## Pair devices
 
@@ -23,11 +25,15 @@ From the repository root, with Cargo and cargo-ndk on your PATH:
 rustup target add aarch64-linux-android
 cargo install cargo-ndk --version 4.1.2 --locked
 cd android
-./gradlew :app:assembleDebug
+./gradlew :app:assembleDebug :vpn:assembleDebug :airs:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r vpn/build/outputs/apk/debug/vpn-debug.apk
+adb install -r airs/build/outputs/apk/debug/airs-debug.apk
 ```
 
-Open **tsunagi** to start the agent. On first launch, accept Android’s VPN permission prompt so the agent can create its mesh interface. Join with the existing network name and secret. The service continues when the activity closes. Mesh changes update split DNS and the selected-exit notification in the background. Opening the activity also requests live traffic counters. **About → Stop Tsunagi Agent** keeps it stopped across launches. After stopping or declining consent, tap **Start Tsunagi Agent** to enable automatic startup again. The app-private state directory holds the device identity and its saved networks.
+To keep an installed release intact, add `-PtsunagiPreview=true` to the build. Install from each module's `build/preview/outputs/apk/debug` directory. **Tsunagi Preview** uses the separate package family `cy.hexor.tsunagi.preview` and creates its own identity. Tap **Allow VPN** explicitly in Preview. Android may disconnect another active VPN when you grant consent.
+
+Open **Tsunagi** to start the agent. Android asks for permission when the VPN APK is present. If declined, the agent can still serve Airs. Tap **Allow VPN** to retry. The foreground service continues after the activity closes. **About → Stop agent** keeps it stopped across launches. The app-private state directory holds the device identity and its saved networks.
 
 The Rust agent owns one interface across the active networks. The Android service establishes the TUN and supplies its descriptor when addresses or exit routes change. Discovery and transport sockets use the selected physical network. TCP health checks bind to the VPN and the address of their own mesh network. The per-network transport selector offers `wg`, `awg`, `wg-quic` and `tcp-tls` in the same default order as the desktop. Each network retains its saved selection and priority. An advertised remote exit can carry the phone’s IPv4 internet traffic.
 
@@ -37,9 +43,9 @@ Applications using Android’s system resolver can connect to `<member>.<network
 
 The tray and Android use the same egui network tiles, join form, device list, VIP editor and live traffic diagram from `crates/tsunagi-ui`. On Android, the Rust activity view opens each form in the current viewport. Kotlin handles the service, connectivity, rendering surface, input and clipboard.
 
-Rotate the phone to select a network on the left and see its settings on the right. **Devices** opens a table sized to the screen. Tap a peer for its version, data path and traffic. A green check marks a ready data channel, an amber spinning arc indicates a pending connection, and a red warning opens the error details. Hold an icon for its label. Rotating the phone keeps the selected peer and any edits in the VIP editor.
+Rotate the phone to select a network on the left and see its settings on the right. **Devices** opens a table sized to the screen. Tap a peer for its version, data path and traffic. Connected peers with the same verified profile share a subtle background tint. Unverified or offline rows keep their ordinary striping. A green check marks a ready data channel, an amber spinning arc indicates a pending connection, and a red warning opens the error details. Hold an icon for its label. Rotating the phone keeps the selected peer and any edits in the VIP editor.
 
-Tap the round exit button at the bottom right of the home screen. The list groups available gateways by network and shows each peer’s measured data RTT and path. **No exit node** returns to this phone’s internet connection. Tap a row and confirm to route IPv4 internet traffic through it. The selected exit has an ongoing notification, including when the peer is offline. **Disconnect exit node** restores the ordinary internet route and keeps mesh access and DNS active. Mesh-only mode has no persistent app notification. Android controls the system VPN indicator. Android 13 and later request notification permission for the exit notice. Starting with Android 14, an unlocked device allows an individual swipe to dismiss an ongoing VPN notification. [Android notification behavior](https://developer.android.com/about/versions/14/behavior-changes-all#non-dismissable-notifications)
+Tap the round exit button at the bottom right of the home screen. The list groups available gateways by network and shows each peer’s measured data RTT and path. **No exit node** returns to this phone’s internet connection. Tap a row and confirm to route IPv4 internet traffic through it. The selected exit has an ongoing notification, including when the peer is offline. **Disconnect exit node** restores the ordinary internet route and keeps mesh access and DNS active. The host keeps a foreground notification while running. Android controls the system VPN indicator. Android 13 and later request notification permission for the exit notice. Starting with Android 14, an unlocked device allows an individual swipe to dismiss an ongoing VPN notification. [Android notification behavior](https://developer.android.com/about/versions/14/behavior-changes-all#non-dismissable-notifications)
 
 Tap the speedometer beside a network name in the exit list to test its compatible online exits one at a time. Each row shows download and upload in Mbit/s. The stop button ends the test and skips queued peers. Testing keeps the current exit selection.
 
@@ -47,19 +53,20 @@ To switch the exit from the notification shade, edit Android Quick Settings and 
 
 ## Check two networks on an emulator
 
-Use a disposable ARM64 emulator. The test establishes a temporary VPN, sends UDP and system pings through the production TUN adapter to a local echo peer in each subnet, and checks that the originating applications receive their replies. Set `ANDROID_SERIAL` to that emulator's serial and run from the `android` directory.
+Use a disposable ARM64 emulator. For a native x86_64 emulator, install the Rust target `x86_64-linux-android`, add `-PtsunagiEmulator=true` and use `app/build/emulator` in place of `app/build`. The test establishes a temporary VPN, sends UDP and system pings through the production TUN adapter to a local echo peer in each subnet, and checks that the originating applications receive their replies. Set `ANDROID_SERIAL` to that emulator's serial and run from the `android` directory.
 
 ```sh
-./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :vpn:assembleDebug
 adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-adb -s "$ANDROID_SERIAL" shell appops set cy.hexor.tsunagi ACTIVATE_VPN allow
+adb -s "$ANDROID_SERIAL" install -r vpn/build/outputs/apk/debug/vpn-debug.apk
+adb -s "$ANDROID_SERIAL" shell appops set cy.hexor.tsunagi.vpn ACTIVATE_VPN allow
 adb -s "$ANDROID_SERIAL" shell am instrument -w cy.hexor.tsunagi.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 ## Configure GitHub release signing
 
-Pushing a release tag such as `v2.0.1` builds and signs the ARM64 APK on macOS. Its Android version name is `2.0.1`. The workflow run number supplies the Android version code. A rerun of the same workflow run keeps that code. The publish job attaches the verified APK alongside the desktop packages.
+The release workflow currently publishes only the host. Companion packaging and publication are separate. Pushing a release tag such as `v2.0.1` builds and signs the ARM64 APK on macOS. Its Android version name is `2.0.1`. The workflow run number supplies the Android version code. A rerun of the same workflow run keeps that code. The publish job attaches the verified APK alongside the desktop packages.
 
 Before the first release, configure two repository Actions secrets. Use a dedicated single-key PKCS12 keystore with the same password for the keystore and key. Keep a private backup of the file and password so future releases can update existing installations. To create the first key, run this command once.
 

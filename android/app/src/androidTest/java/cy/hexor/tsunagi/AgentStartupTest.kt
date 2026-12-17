@@ -3,7 +3,6 @@ package cy.hexor.tsunagi
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
-import android.net.VpnService
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Test
@@ -13,7 +12,6 @@ class AgentStartupTest {
     @Test fun launchStartsAgentAndExplicitStopSurvivesReopening() {
         val test = InstrumentationRegistry.getInstrumentation()
         val context = test.targetContext
-        check(VpnService.prepare(context) == null) { "Grant VPN consent on the test emulator first" }
         val manager = context.getSystemService(ActivityManager::class.java)
         fun running() = manager.getRunningServices(Int.MAX_VALUE).any {
             it.service.className == MeshVpn::class.java.name && it.started
@@ -60,5 +58,19 @@ class AgentStartupTest {
             awaitRunning(false)
             settings.edit().putBoolean("auto_start", old).commit()
         }
+    }
+
+    @Test fun onlyInstalledSignedPluginsAreOffered() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        check(Addons.VPN == context.packageName + ".vpn")
+        check(Addons.AIRS == context.packageName + ".airs")
+        check(Addons.RENSHI == context.packageName + ".renshi")
+        check(context.packageManager.resolveContentProvider(context.packageName + ".airs.bridge", 0)?.packageName == context.packageName)
+        check(!Addons.installed(context, "android"))
+        check(!Addons.installed(context, "cy.hexor.tsunagi.unknown"))
+        val mask = Addons.mask(context)
+        check((mask and 1 != 0) == Addons.installed(context, Addons.VPN))
+        check((mask and 2 != 0) == Addons.installed(context, Addons.AIRS))
+        check((mask and 4 != 0) == Addons.installed(context, Addons.RENSHI))
     }
 }

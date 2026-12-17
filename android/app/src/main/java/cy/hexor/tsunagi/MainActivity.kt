@@ -2,7 +2,7 @@ package cy.hexor.tsunagi
 
 import android.app.Activity
 import android.content.Intent
-import android.net.VpnService
+import android.content.BroadcastReceiver
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowInsets
@@ -21,7 +21,24 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 2)
         }
     }
-    private lateinit var surface: MeshSurface
+    private lateinit var surface: HostSurface
+    private var packagesReceiver: BroadcastReceiver? = null
+
+    internal fun launchAddon(pkg: String) {
+        val intent = if (Addons.installed(this, pkg)) packageManager.getLaunchIntentForPackage(pkg) else null
+        if (intent != null) {
+            try { startActivity(intent); return }
+            catch (_: android.content.ActivityNotFoundException) { /* Removed while opening. */ }
+            catch (_: SecurityException) { /* Disabled while opening. */ }
+        }
+        refreshPackages()
+        surface.input(5, "Plugin is unavailable")
+    }
+
+    private fun refreshPackages() {
+        surface.installed = Addons.mask(this)
+        surface.requestRender()
+    }
     internal fun scanPair() {
         val options = com.journeyapps.barcodescanner.ScanOptions()
             .setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE)
@@ -33,7 +50,14 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         consentPending = savedInstanceState?.getBoolean("consent_pending") == true
         tileRequested = savedInstanceState?.getBoolean("exit_tile") ?: (intent.component == ExitTile.entry(this))
-        surface = MeshSurface(this)
+        surface = HostSurface(this)
+        refreshPackages()
+        if (intent.action == "cy.hexor.tsunagi.PAIR_RENSHI" &&
+            callingPackage == Addons.RENSHI && Addons.installed(this, Addons.RENSHI)) {
+            val code = intent.getStringExtra("code").orEmpty()
+            intent.removeExtra("code")
+            surface.pair(code.takeIf { it.length <= Native.INVITATION_LIMIT }.orEmpty())
+        }
         val root = FrameLayout(this)
         if (Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(false)
@@ -55,7 +79,10 @@ class MainActivity : Activity() {
         }
         if (checkedAutoStart) return
         checkedAutoStart = true
-        if (!MeshVpn.started && settings.getBoolean("auto_start", true)) requestAgent()
+        if (!MeshVpn.started && settings.getBoolean("auto_start", true) && !consentPending) {
+            // An isolated preview can coexist with a release that already owns the VPN.
+            if (BuildConfig.PREVIEW) startAgent() else requestAgent()
+        }
     }
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
@@ -68,15 +95,21 @@ class MainActivity : Activity() {
     }
     internal fun requestAgent() {
         if (consentPending) return
-        val consent = VpnService.prepare(this)
-        if (consent == null) startAgent() else {
-            consentPending = true
-            startActivityForResult(consent, 1)
+        if (Addons.installed(this, Addons.VPN) && !MeshVpn.vpnAllowed) {
+            try {
+                consentPending = true
+                startActivityForResult(Intent().setClassName(Addons.VPN, "cy.hexor.tsunagi.vpn.ConsentActivity"), 1)
+                return
+            } catch (_: android.content.ActivityNotFoundException) { refreshPackages() }
+              catch (_: SecurityException) { surface.input(5, "VPN permission unavailable") }
+            consentPending = false
         }
+        startAgent()
     }
     private fun startAgent() {
         settings.edit().putBoolean("auto_start", true).apply()
         val service = Intent(this, MeshVpn::class.java)
+        if (!MeshVpn.vpnAllowed) tileRequested = false
         if (tileRequested) {
             tileRequested = false
             if (ExitTile.last(this) != null) service.action = MeshVpn.RESTORE_EXIT
@@ -101,15 +134,23 @@ class MainActivity : Activity() {
         }
         if (request == 1) {
             consentPending = false
-            if (result == RESULT_OK) startAgent() else {
-                tileRequested = false
-                settings.edit().putBoolean("auto_start", false).apply()
-                surface.input(5, "Android VPN permission was declined")
-            }
+            MeshVpn.vpnAllowed = result == RESULT_OK && Addons.installed(this, Addons.VPN)
+            if (!MeshVpn.vpnAllowed) surface.input(5, "Android VPN permission was declined")
+            startAgent()
         }
     }
     @Deprecated("Forward system Back to the current Rust view")
     override fun onBackPressed() { surface.dispatchBack() }
-    override fun onResume() { super.onResume(); surface.onResume() }
-    override fun onPause() { surface.onPause(); super.onPause() }
+    override fun onResume() {
+        super.onResume()
+        refreshPackages()
+        packagesReceiver = Addons.watch(this, ::refreshPackages)
+        surface.onResume()
+    }
+    override fun onPause() {
+        packagesReceiver?.let { unregisterReceiver(it) }
+        packagesReceiver = null
+        surface.onPause()
+        super.onPause()
+    }
 }

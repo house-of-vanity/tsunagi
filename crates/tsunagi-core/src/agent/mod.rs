@@ -521,7 +521,9 @@ impl Agent {
         }
         let storage = Storage::open(&config.paths)?;
         let identity = storage.device_identity().await?;
-        let group = group::Runtime::load(&storage, identity.endpoint_id()).await?;
+        let group =
+            group::Runtime::load(&storage, identity.endpoint_id(), config.installed_plugins)
+                .await?;
         let adapter = EndpointAdapter::bind(&config, &identity).await?;
 
         let hostname = resolve_hostname(&config, &storage, identity.endpoint_id())?;

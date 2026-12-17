@@ -71,9 +71,29 @@ fn warning(ui: &mut Ui, title: &str, detail: &str) {
 }
 
 impl GroupMenu {
+    /// Open code entry for review. A paired device will show its existing group.
+    pub fn enter_code(&mut self, code: &str) {
+        self.page = Page::Enter;
+        self.pairing = Default::default();
+        if !code.is_empty() {
+            self.pairing.receive(code);
+        }
+    }
+
     /// Switch pages in place. The number of visible rows depends on the roster,
     /// so entering a code or reviewing a destructive action never shifts the menu.
     pub fn contents(&mut self, ui: &mut Ui, group: &DeviceGroup) -> Option<GroupAction> {
+        self.contents_for(ui, group, Default::default())
+    }
+
+    /// Restrict new subscriptions to the installed platform plugins.
+    pub fn contents_for(
+        &mut self,
+        ui: &mut Ui,
+        group: &DeviceGroup,
+        installed: tsunagi::identity::Plugins,
+    ) -> Option<GroupAction> {
+        self.pairing.plugins = self.pairing.plugins.available(installed);
         let find_device = |id| group.members.iter().find(|d| d.id == id);
         let find_invite = |id, nonce| {
             group
@@ -114,7 +134,9 @@ impl GroupMenu {
             .auto_shrink([false, false])
             .min_scrolled_height(height)
             .max_height(height)
-            .show(ui, |ui| self.body(ui, group, page, mobile, &mut action));
+            .show(ui, |ui| {
+                self.body(ui, group, page, mobile, installed, &mut action)
+            });
         action
     }
 
@@ -234,6 +256,7 @@ impl GroupMenu {
         group: &DeviceGroup,
         page: Page,
         mobile: bool,
+        installed: tsunagi::identity::Plugins,
         action: &mut Option<GroupAction>,
     ) {
         match page {
@@ -246,8 +269,16 @@ impl GroupMenu {
             Page::Enter => {
                 ui.horizontal(|ui| {
                     ui.label("Subscribe");
-                    ui.checkbox(&mut self.pairing.plugins.vpn, "VPN");
-                    ui.checkbox(&mut self.pairing.plugins.airs, "Airs");
+                    for (name, present, subscribed) in [
+                        ("VPN", installed.vpn, &mut self.pairing.plugins.vpn),
+                        ("Airs", installed.airs, &mut self.pairing.plugins.airs),
+                    ] {
+                        if present {
+                            ui.checkbox(subscribed, name);
+                        } else {
+                            super::missing(ui, name, &format!("Requires the {name} plugin"));
+                        }
+                    }
                 });
                 if let Some(claim) = self.pairing.entry(ui) {
                     *action = Some(claim);

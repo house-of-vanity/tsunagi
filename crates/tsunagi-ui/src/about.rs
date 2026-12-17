@@ -47,6 +47,10 @@ pub fn show(
                     });
                     ui.small(plugin.description);
                 }
+                for name in extensions.missing() {
+                    crate::pairing::missing(ui, name, &format!("Requires the {name} plugin"));
+                }
+                if extensions.has_renshi() { ui.strong("Renshi"); }
                 if group.is_none() {
                     ui.weak("Plugin status unavailable");
                 }

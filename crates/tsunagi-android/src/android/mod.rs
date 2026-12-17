@@ -141,6 +141,7 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_start(
     cache_dir: JString,
     addresses: JString,
     metered: jni::sys::jboolean,
+    packages: jni::sys::jint,
 ) -> jlong {
     let result = (|| -> Result<i64, Box<dyn std::error::Error>> {
         // Keep the application (never an activity) alive for DNS throughout the process.
@@ -221,17 +222,20 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_start(
                         .worker_threads(2)
                         .enable_all()
                         .build()?;
-                    runtime.block_on(async {
+                    let state = state.clone();
+                    let result = runtime.block_on(async move {
                         let wg = WireguardPlugin::open(WireguardConfig::new(
                             paths.state_dir.join("wg-quic"),
                         ))
                         .await?;
                         let ai_path = paths.state_dir.join("ai.sqlite");
-                        let config = AgentConfig::new(paths)
+                        let installed = crate::plugins::Installed::from_mask(packages);
+                        let mut config = AgentConfig::new(paths)
                             .with_transport(TransportPolicy::N0Defaults)
                             .with_dht(MainlineDiscovery::default())
                             .with_interface(Arc::new(factory), "tsunagi-vpn", DEFAULT_MTU)
                             .with_tunnel(wg.clone());
+                        config.installed_plugins = installed.effective(Default::default());
                         let (config, carriers) = tsunagi_runtime::Carriers::configure(
                             config,
                             &[],
@@ -241,15 +245,24 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_start(
                         .await?;
                         let agent = Agent::spawn(config).await?;
                         let _listeners = carriers.listen(&agent);
-                        airs.send_replace(Some(
-                            crate::chat::Gateway::open(agent.clone(), ai_path).await,
-                        ));
+                        if installed.airs {
+                            let owner = agent.clone();
+                            tokio::spawn(async move {
+                                airs.send_replace(Some(
+                                    crate::chat::Gateway::open(owner, ai_path).await,
+                                ));
+                            });
+                        }
                         crate::service::serve(agent, wg, dns, rx, &state, updates, |notice| {
                             update_exit_notification(&notice_vm, &notice_service, id, notice);
                         })
                         .await;
                         Ok(())
-                    })
+                    });
+                    // Platform DNS and other blocking jobs can outlive shutdown.
+                    // The agent has released the directory before its runtime drains.
+                    runtime.shutdown_timeout(std::time::Duration::from_secs(3));
+                    result
                 };
                 if let Err(e) = run() {
                     state.send_replace(State::Error(e.to_string()));
@@ -476,4 +489,46 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_networkChanged(
             .commands
             .try_send((Request::NetworkChanged, oneshot::channel().0));
     }
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_cy_hexor_tsunagi_Native_airsRequest(
+    env: JNIEnv,
+    _: JObject,
+    bytes: jni::objects::JByteArray,
+) -> jni::sys::jbyteArray {
+    // Binder authenticates the add-on. Never block the UI or hold SESSION across the request.
+    let response = (|| {
+        if env.get_array_length(&bytes).unwrap_or(-1) as usize > crate::settings::IPC_LIMIT {
+            return Err("Invalid Airs request".to_owned());
+        }
+        let request = zeroize::Zeroizing::new(
+            env.convert_byte_array(bytes)
+                .map_err(|_| "Invalid Airs input")?,
+        );
+        let gateway = current()
+            .as_ref()
+            .and_then(|s| s.chat.borrow().clone())
+            .ok_or("Start Tsunagi and enable Airs")??;
+        gateway.dispatch(request)
+    })();
+    let mut buffer = zeroize::Zeroizing::new(Vec::new());
+    match response {
+        Ok(mut data) => {
+            buffer.push(1);
+            buffer.append(&mut data);
+        }
+        Err(error) => {
+            buffer.push(0);
+            buffer.extend_from_slice(
+                error
+                    .as_bytes()
+                    .get(..error.len().min(4096))
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    env.byte_array_from_slice(&buffer)
+        .map(|a| a.into_raw())
+        .unwrap_or_default()
 }

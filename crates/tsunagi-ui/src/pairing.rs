@@ -104,6 +104,23 @@ impl Form {
 
 /// Edit one local subscription at a time; the next agent snapshot acknowledges the change.
 pub fn plugin_menu(ui: &mut Ui, group: Option<&DeviceGroup>, busy: bool) -> Option<GroupAction> {
+    plugin_menu_for(ui, group, busy, Default::default(), |_| {})
+}
+
+/// A missing APK is informational. Keep the hit target active for touch hints.
+pub fn missing(ui: &mut Ui, name: &str, reason: &str) {
+    let label = egui::Label::new(egui::RichText::new(name).weak()).sense(egui::Sense::click());
+    hint(ui.add(label), reason);
+}
+
+/// Only installed implementations can change the local subscription.
+pub fn plugin_menu_for(
+    ui: &mut Ui,
+    group: Option<&DeviceGroup>,
+    busy: bool,
+    installed: tsunagi::identity::Plugins,
+    extra: impl FnOnce(&mut Ui),
+) -> Option<GroupAction> {
     let mut action = None;
     ui.menu_button("Plugins", |ui| {
         ui.set_min_width(170.);
@@ -112,10 +129,13 @@ pub fn plugin_menu(ui: &mut Ui, group: Option<&DeviceGroup>, busy: bool) -> Opti
             for &(plugin, manifest) in crate::INSTALLED {
                 let mut enabled = plugins.enabled(plugin);
                 let name = manifest.name;
-                if ui.checkbox(&mut enabled, name).changed() {
+                if !installed.enabled(plugin) {
+                    missing(ui, name, &format!("Requires the {name} plugin"));
+                } else if ui.checkbox(&mut enabled, name).changed() {
                     action = Some(GroupAction::SetPlugin(plugin, enabled));
                 }
             }
+            extra(ui);
         });
     });
     action

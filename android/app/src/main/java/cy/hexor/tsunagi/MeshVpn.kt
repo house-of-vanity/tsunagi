@@ -11,17 +11,18 @@ import android.net.Network
 import android.net.LinkProperties
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
-import android.net.VpnService
+import android.app.Service
 import android.os.Handler
 import android.os.Build
 import android.os.CancellationSignal
 import android.os.Looper
 import android.os.ParcelFileDescriptor
-import android.system.OsConstants
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
-class MeshVpn : VpnService() {
+// The agent owns the underlay and the Rust runtime. The VPN APK owns VpnService.
+class MeshVpn : Service() {
+    override fun onBind(intent: Intent) = null
     companion object {
         const val STOP_VPN = "cy.hexor.tsunagi.STOP_VPN"
         const val RESTART_AGENT = "cy.hexor.tsunagi.RESTART_AGENT"
@@ -29,13 +30,40 @@ class MeshVpn : VpnService() {
         private const val DISCONNECT_EXIT = "cy.hexor.tsunagi.DISCONNECT_EXIT"
         private const val NOTIFICATION_ID = 1
         private const val EXIT_CHANNEL = "exit-node"
+        @Volatile var vpnAllowed = false
         @Volatile var started = false
             private set
     }
     private val main = Handler(Looper.getMainLooper())
     private val notifications by lazy { getSystemService(NotificationManager::class.java) }
     @Volatile private var instance = 0L
+    private var packages = 0
+    @Volatile private var vpn: VpnLink? = null
+    private var receiver: android.content.BroadcastReceiver? = null
     private var closed = false
+
+    private fun available(): Int {
+        val mask = Addons.mask(this)
+        if (mask and Addons.VPN_BIT == 0) vpnAllowed = false
+        return if (vpnAllowed) mask else mask and Addons.VPN_BIT.inv()
+    }
+
+    private fun refreshPackages(force: Boolean = false) {
+        if (closed) return
+        val next = available()
+        if (!force && next == packages) return
+        ExitTile.reset(this)
+        if (instance != 0L) Native.stop(instance)
+        instance = 0L
+        vpn?.close()
+        packages = next
+        vpn = if (packages and Addons.VPN_BIT == 0) null else VpnLink(this) {
+            vpnAllowed = false
+            restore = null
+            refreshPackages()
+        }
+        upstream?.let(::useUnderlay)
+    }
     private var restore: ExitTile.Target? = null
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     @Volatile private var upstream: Network? = null
@@ -52,7 +80,7 @@ class MeshVpn : VpnService() {
             upstream = null
             // Keep the binding to the lost network until its replacement is ready.
             // Falling back to the default network here could send iroh into its own TUN.
-            setUnderlyingNetworks(emptyArray())
+            vpn?.update(null)
             physicalAddresses = ""
             Native.setMetered(instance, true)
             Native.networkChanged(instance, "")
@@ -75,12 +103,12 @@ class MeshVpn : VpnService() {
     @Synchronized private fun useUnderlay(network: Network) {
         if (closed || !connectivity.bindProcessToNetwork(network)) return
         upstream = network
-        setUnderlyingNetworks(arrayOf(network))
+        vpn?.update(network)
         physicalAddresses = addresses(connectivity.getLinkProperties(network))
         val metered = isMetered(connectivity.getNetworkCapabilities(network))
         if (instance == 0L) {
             Native.trust(applicationContext)
-            instance = Native.start(this, applicationContext, noBackupFilesDir.absolutePath, cacheDir.absolutePath, physicalAddresses, metered)
+            instance = Native.start(this, applicationContext, noBackupFilesDir.absolutePath, cacheDir.absolutePath, physicalAddresses, metered, packages)
         } else {
             Native.setMetered(instance, metered)
             Native.networkChanged(instance, physicalAddresses)
@@ -105,12 +133,7 @@ class MeshVpn : VpnService() {
             }
         }
         if (started) {
-            if (intent?.action == RESTART_AGENT || Native.failed(instance)) {
-                ExitTile.reset(this)
-                Native.stop(instance)
-                instance = 0
-                upstream?.let(::useUnderlay)
-            }
+            refreshPackages(intent?.action == RESTART_AGENT || Native.failed(instance))
             return START_NOT_STICKY
         }
         closed = false
@@ -120,6 +143,8 @@ class MeshVpn : VpnService() {
         if (Build.VERSION.SDK_INT >= 31) startup.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_DEFERRED)
         startForeground(NOTIFICATION_ID, startup.build())
         started = true
+        receiver = Addons.watch(this) { refreshPackages() }
+        refreshPackages(true)
         connectivity.requestNetwork(NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), changes, Handler(Looper.getMainLooper()))
@@ -134,9 +159,7 @@ class MeshVpn : VpnService() {
             .setCategory(Notification.CATEGORY_SERVICE)
     }
 
-    // Rust publishes a change even when the activity is closed. Android holds its
-    // own service binding for an established TUN, so mesh-only mode can leave
-    // foreground promotion and remove the app's notification.
+    // The host has its own foreground lifetime even when no VPN is installed.
     fun updateExitNotification(session: Long, network: String, peer: String, title: String, text: String, name: String, online: Boolean) {
         main.post {
             if (closed || session != instance) return@post
@@ -144,7 +167,7 @@ class MeshVpn : VpnService() {
             ExitTile.publish(this, session, selected, online)
             restore?.let { if (ExitTile.restoreIfReady(this, it)) restore = null }
             if (peer.isEmpty()) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                startForeground(NOTIFICATION_ID, notification("vpn").setContentTitle("Tsunagi Agent").build())
                 return@post
             }
             val target = android.net.Uri.Builder().scheme("tsunagi").authority("exit")
@@ -160,18 +183,8 @@ class MeshVpn : VpnService() {
     }
 
     // Called from Rust with the exhaustive local plan; detachFd transfers ownership.
-    @Synchronized fun establishTun(addresses: String, routes: String, dns: String, mtu: Int, fullTunnel: Boolean): Int {
-        if (closed) return -1
-        val builder = Builder().setSession("tsunagi").setMtu(mtu).setBlocking(false)
-        builder.setUnderlyingNetworks(upstream?.let { arrayOf(it) } ?: emptyArray())
-        addresses.split(',').forEach { builder.addAddress(it.substringBefore('/'), it.substringAfter('/').toInt()) }
-        routes.split(',').forEach { builder.addRoute(it.substringBefore('/'), it.substringAfter('/').toInt()) }
-        if (dns.isNotEmpty()) builder.addDnsServer(dns)
-        // Mesh exits currently carry IPv4. Android blocks an unconfigured family
-        // unless explicitly allowed. In split mode ordinary IPv6 should pass.
-        if (!fullTunnel) builder.allowFamily(OsConstants.AF_INET6)
-        return builder.establish()?.detachFd() ?: -1
-    }
+    fun establishTun(addresses: String, routes: String, dns: String, mtu: Int, fullTunnel: Boolean): Int =
+        vpn?.establish(addresses, routes, dns, mtu, fullTunnel, upstream) ?: -1
 
     // Called on a bounded Rust blocking worker, never on the UI or TUN reader.
     @android.annotation.TargetApi(29)
@@ -208,11 +221,16 @@ class MeshVpn : VpnService() {
         } catch (_: java.io.IOException) { false }
     }
 
-    override fun onRevoke() { shutdown(); stopSelf() }
     override fun onDestroy() { shutdown(); super.onDestroy() }
     @Synchronized private fun shutdown() {
         if (closed) return
         closed = true
+        receiver?.let { unregisterReceiver(it) }
+        receiver = null
+        vpnAllowed = false
+        vpn?.close()
+        vpn = null
+        packages = 0
         restore = null
         ExitTile.reset(this)
         if (started) connectivity.unregisterNetworkCallback(changes)

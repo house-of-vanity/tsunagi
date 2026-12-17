@@ -117,7 +117,7 @@ async fn restore_exit(agent: &Agent, network: &str, peer: &str) -> Result<Outcom
 // On cold start the first snapshot often precedes peer discovery. Wait on the
 // service's roster notifications, outside the command loop, then let the usual
 // serialized command validate the selection again before touching the route.
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(all(target_os = "android", not(feature = "airs-apk")), test))]
 pub(crate) async fn wait_for_exit_offer(
     state: &mut watch::Receiver<State>,
     network: &str,

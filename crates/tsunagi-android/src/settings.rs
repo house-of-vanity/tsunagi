@@ -1,14 +1,19 @@
-//! Profile and endpoint management in the phone's single viewport.
+//! Airs endpoint management for the active Tsunagi profile.
+#[cfg(any(test, feature = "airs-apk"))]
 use std::time::{Duration, Instant};
-use tsunagi::identity::{ProfileAction, Profiles};
+use tsunagi::identity::Profiles;
 use tsunagi_ai::Command;
 
+/// Binder payload limit, leaving room for other calls in the shared transaction buffer.
+pub const IPC_LIMIT: usize = 256 * 1024;
+
 /// A local settings gesture, executed by the service-owned gateway.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Action {
+    /// Open the active profile's loopback conversation gateway.
+    Workspace,
     /// Refresh the active profile and its endpoint catalog together.
     Refresh,
-    /// Select or create a signing profile.
-    Profile(ProfileAction),
     /// Apply an endpoint command only to the profile shown when it was issued.
     Ai {
         /// Expected signing profile.
@@ -19,6 +24,7 @@ pub enum Action {
 }
 
 /// Public management state; never includes saved API keys.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
     /// Local profile choices and active identity.
     pub profiles: Profiles,
@@ -28,6 +34,7 @@ pub struct Snapshot {
 /// Bounded, asynchronous acknowledgement from the gateway.
 pub type Response = tokio::sync::oneshot::Receiver<Result<Snapshot, String>>;
 
+#[cfg(any(test, feature = "airs-apk"))]
 #[derive(Default)]
 pub(crate) struct Settings {
     pub(crate) snapshot: Option<Snapshot>,
@@ -41,6 +48,7 @@ pub(crate) struct Settings {
     checking: Option<String>,
 }
 
+#[cfg(any(test, feature = "airs-apk"))]
 impl Settings {
     pub(crate) fn error(&self) -> Option<&str> {
         self.error.as_deref()
@@ -192,6 +200,7 @@ impl Settings {
     }
 }
 
+#[cfg(any(test, feature = "airs-apk"))]
 fn on_device(local: &str, host: &str, command: Command) -> Command {
     if host == local {
         command

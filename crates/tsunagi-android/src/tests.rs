@@ -4,6 +4,76 @@ use super::plan::VpnPlan;
 use std::net::{IpAddr, Ipv4Addr};
 use tsunagi::overlay::Cidr;
 
+#[tokio::test]
+async fn removing_an_apk_suspends_it_without_overwriting_other_subscriptions() {
+    use tsunagi::{
+        Agent,
+        identity::{GroupAction, Plugin},
+        testing::local_config,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = local_config(dir.path());
+    config.installed_plugins.airs = false;
+    let agent = Agent::spawn(config).await.unwrap();
+    assert!(!agent.plugins().airs);
+    assert!(
+        agent
+            .device_group(GroupAction::SetPlugin(Plugin::Airs, true))
+            .await
+            .is_err()
+    );
+    agent
+        .device_group(GroupAction::SetPlugin(Plugin::Vpn, false))
+        .await
+        .unwrap();
+    assert!(!agent.plugins().airs);
+    agent.shutdown().await;
+    drop(agent);
+    let agent = Agent::spawn(local_config(dir.path())).await.unwrap();
+    assert!(agent.plugins().airs);
+    assert!(!agent.plugins().vpn);
+    agent.shutdown().await;
+}
+
+#[test]
+fn missing_addons_mask_subscriptions_without_changing_the_saved_choice() {
+    use crate::plugins::Installed;
+    use tsunagi::identity::Plugins;
+    let saved = Plugins::default();
+    let none = Installed::from_mask(0);
+    assert!(!none.effective(saved).airs);
+    assert!(!none.effective(saved).vpn);
+    let photos_only = Installed::from_mask(4);
+    assert_eq!(
+        photos_only.renshi_blocker(saved),
+        Some("Requires the VPN plugin")
+    );
+    let all = Installed::from_mask(7);
+    assert_eq!(all.effective(saved), saved);
+    assert_eq!(all.renshi_blocker(saved), None);
+    let vpn_off = Plugins {
+        vpn: false,
+        airs: true,
+    };
+    assert_eq!(
+        all.renshi_blocker(vpn_off),
+        Some("Enable VPN to use Renshi")
+    );
+    assert!(all.effective(vpn_off).airs);
+    let denied = Installed::from_mask(7 | 8);
+    assert!(denied.vpn);
+    assert!(!denied.effective(saved).vpn);
+    assert!(denied.effective(saved).airs);
+    assert_eq!(
+        denied.renshi_blocker(saved),
+        Some("Allow VPN to use Renshi")
+    );
+    assert_eq!(
+        none.renshi_blocker(saved),
+        Some("Requires the Renshi plugin")
+    );
+}
+
 fn addr(octet: u8) -> Cidr {
     Cidr::new(IpAddr::V4(Ipv4Addr::new(10, octet, 42, 19)), 24).unwrap()
 }
@@ -712,6 +782,7 @@ async fn network_cards_start_closed_and_keep_exit_traffic_visible_when_folded() 
     let ctx = egui::Context::default();
     configure(&ctx);
     let mut phone = Phone::default();
+    phone.installed_packages(1);
     let mut frame = |events| {
         ctx.run(
             egui::RawInput {
@@ -816,6 +887,7 @@ fn the_system_tile_waits_for_the_agent_and_distinguishes_networks_with_the_same_
     let ctx = egui::Context::default();
     configure(&ctx);
     let mut phone = Phone::default();
+    phone.installed_packages(1);
     let draw = |phone: &mut Phone, state: &State| {
         let out = ctx.run(egui::RawInput::default(), |ctx| {
             phone.draw(ctx, state, |_| panic!("opening the tile selected a route"));
@@ -920,6 +992,7 @@ fn rotating_the_phone_keeps_the_selected_network_and_unsaved_vip_draft() {
     let ctx = egui::Context::default();
     configure(&ctx);
     let mut phone = Phone::default();
+    phone.installed_packages(1);
     let size = std::cell::Cell::new(egui::vec2(360., 800.));
     let mut frame = |events| {
         ctx.run(

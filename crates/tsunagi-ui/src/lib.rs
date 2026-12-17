@@ -13,6 +13,8 @@ pub mod profiles;
 /// Persistent, compiled-in UI extensions shared by the desktop and phone shells.
 #[derive(Default)]
 pub struct Extensions {
+    available: tsunagi::identity::Plugins,
+    renshi: Option<bool>,
     extras: Vec<(
         &'static deck::Manifest,
         Box<dyn deck::PluginUi + Send + Sync>,
@@ -20,6 +22,24 @@ pub struct Extensions {
 }
 
 impl Extensions {
+    /// Update the platform inventory without changing the saved choices.
+    pub fn set_available(&mut self, available: tsunagi::identity::Plugins, renshi: Option<bool>) {
+        self.available = available;
+        self.renshi = renshi;
+    }
+
+    pub(crate) fn missing(&self) -> impl Iterator<Item = &'static str> + '_ {
+        INSTALLED
+            .iter()
+            .filter(|(id, _)| !self.available.enabled(*id))
+            .map(|(_, m)| m.name)
+            .chain((self.renshi == Some(false)).then_some("Renshi"))
+    }
+
+    pub(crate) fn has_renshi(&self) -> bool {
+        self.renshi == Some(true)
+    }
+
     /// Mount an enabled extension once. Namespaces must be unique.
     pub fn register(
         &mut self,
@@ -65,6 +85,7 @@ impl Extensions {
     ) -> impl Iterator<Item = (&'static deck::Manifest, Option<bool>)> + '_ {
         INSTALLED
             .iter()
+            .filter(|(id, _)| self.available.enabled(*id))
             .map(move |(id, manifest)| (*manifest, subscriptions.map(|s| s.enabled(*id))))
             .chain(
                 self.extras

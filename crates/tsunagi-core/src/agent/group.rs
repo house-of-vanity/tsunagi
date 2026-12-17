@@ -136,7 +136,11 @@ pub(super) struct Runtime {
     online: Mutex<BTreeMap<EndpointId, std::time::Instant>>,
 }
 impl Runtime {
-    pub(super) async fn load(storage: &Storage, id: EndpointId) -> Result<Self> {
+    pub(super) async fn load(
+        storage: &Storage,
+        id: EndpointId,
+        installed: Plugins,
+    ) -> Result<Self> {
         let mut local = storage
             .with_state(move |s| match s.get_setting("device_group_v1")? {
                 Some(raw) if raw.starts_with("v2:") => {
@@ -161,7 +165,7 @@ impl Runtime {
             .await?;
         local.normalize(id)?;
         Ok(Self {
-            subscriptions: tokio::sync::watch::channel(local.extra.plugins).0,
+            subscriptions: tokio::sync::watch::channel(local.extra.plugins.available(installed)).0,
             online: Default::default(),
             local: Mutex::new(local),
             wake: Notify::new(),

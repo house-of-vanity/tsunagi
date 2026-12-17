@@ -365,6 +365,9 @@ impl Default for DiscoveryPolicy {
 /// Everything needed to start an [`crate::Agent`].
 #[derive(Clone)]
 pub struct AgentConfig {
+    /// Application backends installed on this device for this run. Unavailable
+    /// plugins remain suspended without overwriting the user's subscription.
+    pub installed_plugins: crate::identity::Plugins,
     /// Where the mandatory state and the disposable cache live.
     pub paths: StoragePaths,
     /// Explicit local bind addresses. Empty means iroh's defaults.
@@ -434,6 +437,7 @@ impl AgentConfig {
     /// Creates a configuration with local-only transport and default limits.
     pub fn new(paths: StoragePaths) -> Self {
         Self {
+            installed_plugins: Default::default(),
             paths,
             bind_addrs: Vec::new(),
             transport: TransportPolicy::default(),

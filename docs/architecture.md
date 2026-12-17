@@ -38,6 +38,19 @@ renderer in its content area. VPN and Airs own their screens in
 manifest and renderer in `tsunagi_ui::Extensions` at the shared composition
 root. Native services can supply platform adapters.
 
+On Android the host owns one identity and one agent. The local package
+inventory limits saved subscriptions without rewriting them. Separate APKs
+must match a known package, the host signer and a supported API version.
+The VPN service controls the Android interface through a signed Binder
+adapter. Airs renders its own screens and uses a signed provider for its
+restricted commands. No add-on is loaded into the host as executable code.
+See [Android build and lifecycle](../android/README.md).
+
+The optional local StatusWithProfiles operation supplies the verified keys
+for the devices view. Older v30 clients retain the original status encoding.
+The tray falls back to ordinary status without tints on older agents. The
+network handshake and peer protocol versions are unchanged.
+
 ## Two independent planes
 
 **Control plane.** iroh provides connections between agents and carries control

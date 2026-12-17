@@ -1,0 +1,17 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <permission android:name="${tsunagiHost}.vpn.permission.CONTROL" android:protectionLevel="signature" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <queries><package android:name="${tsunagiHost}" /></queries>
+    <application android:allowBackup="false" android:label="${appTitle}">
+        <meta-data android:name="cy.hexor.tsunagi.PLUGIN_API" android:value="1" />
+        <activity android:name=".ConsentActivity" android:exported="true"
+            android:permission="${tsunagiHost}.vpn.permission.CONTROL"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service android:name=".VpnBridge" android:exported="true"
+            android:permission="${tsunagiHost}.vpn.permission.CONTROL" />
+        <service android:name=".Tunnel" android:permission="android.permission.BIND_VPN_SERVICE" android:exported="false">
+            <intent-filter><action android:name="android.net.VpnService" /></intent-filter>
+            <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="false" />
+        </service>
+    </application>
+</manifest>

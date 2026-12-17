@@ -20,14 +20,35 @@ enum Page {
     #[default]
     Home,
     About,
-    Chat,
-    AiSettings,
     Pairing,
     Join,
     Devices(String),
     Vips(String),
     Exits,
     Leave(String),
+}
+
+#[cfg(test)]
+#[test]
+fn addon_pairing_waits_for_the_host_and_never_joins_silently() {
+    let mut phone = Phone::default();
+    phone.installed_packages(5);
+    phone.request_pairing("not-a-code".into());
+    let ctx = egui::Context::default();
+    let render = |phone: &mut Phone, state: &State| {
+        let _ = ctx.run(Default::default(), |ctx| {
+            phone.draw(ctx, state, |_| unreachable!());
+        });
+    };
+    render(&mut phone, &State::Starting);
+    assert!(phone.pair_requested.is_some());
+    render(
+        &mut phone,
+        &State::Ready(Default::default(), std::time::Instant::now()),
+    );
+    assert!(phone.page == Page::Pairing);
+    assert!(phone.pair_requested.is_none());
+    assert!(phone.group_action.is_none());
 }
 impl Page {
     fn network(&self) -> Option<&str> {
@@ -39,8 +60,6 @@ impl Page {
     fn title(&self) -> &'static str {
         match self {
             Self::Home => "tsunagi",
-            Self::Chat => "Airs",
-            Self::AiSettings => "AI settings",
             Self::About => "About",
             Self::Pairing => "My devices",
             Self::Join => "Join a network",
@@ -67,23 +86,19 @@ pub enum SystemAction {
     ScanPair,
     /// Paste a pairing code using the Android clipboard.
     PastePair,
+    /// Open the separately installed Airs screen.
+    OpenAirs,
+    /// Open the signed Renshi application.
+    OpenRenshi,
     /// Return to the previous Android activity.
     Finish,
 }
 
 struct Actions {
     command: RefCell<Option<Command>>,
-    ai_peer: RefCell<Option<String>>,
-    ai_peers: std::collections::BTreeSet<String>,
     busy: bool,
 }
 impl Client for Actions {
-    fn ai_peer(&self, ui: &mut egui::Ui, _network: &str, peer: &str) {
-        let response = ui.add_enabled(self.ai_peers.contains(peer), egui::Button::new(icon::CPU));
-        if tsunagi_ui::widgets::hint(response, "AI endpoints from this peer").clicked() {
-            self.ai_peer.replace(Some(peer.into()));
-        }
-    }
     fn send(&self, cmd: Command) {
         if !self.busy() {
             self.command.replace(Some(cmd));
@@ -104,9 +119,7 @@ struct Pending {
 #[derive(Default)]
 pub struct Phone {
     page: Page,
-    chat: Option<tsunagi_ui::chat::Chat>,
-    chat_error: Option<String>,
-    settings: crate::settings::Settings,
+    installed: crate::plugins::Installed,
     monitor: Option<crate::monitor::Monitor>,
     cache_dir: Option<std::path::PathBuf>,
     forms: UiState,
@@ -119,6 +132,7 @@ pub struct Phone {
     pick_exit: bool,
     before_picker: Option<Page>,
     pairing: tsunagi_ui::pairing::GroupMenu,
+    pair_requested: Option<Zeroizing<String>>,
     group_pending: Option<Response>,
     group_action: Option<tsunagi::identity::GroupAction>,
     group_checked: Option<std::time::Instant>,
@@ -139,66 +153,33 @@ pub fn configure(ctx: &Context) {
 }
 
 impl Phone {
-    #[cfg(target_os = "android")]
-    pub(crate) fn active_chat(&mut self) -> Option<&mut tsunagi_ui::chat::Chat> {
-        self.chat
-            .as_mut()
-            .filter(|_| self.page == Page::Chat || self.deck.contains("airs", "chat"))
-    }
-    #[cfg(target_os = "android")]
-    pub(crate) fn needs_chat(&self) -> bool {
-        (self.page == Page::Chat || self.deck.contains("airs", "chat")) && self.chat.is_none()
-    }
-    #[cfg(any(target_os = "android", test))]
-    pub(crate) fn attach_chat(
-        &mut self,
-        ctx: &Context,
-        gateway: Result<&std::sync::Arc<crate::chat::Gateway>, &String>,
-    ) {
-        match gateway {
-            Ok(gateway) => {
-                self.chat = Some(gateway.screen(ctx));
-                self.chat_error = None;
+    /// Reconcile the signed packages visible to the host on resume.
+    pub fn installed_packages(&mut self, mask: i32) {
+        let installed = crate::plugins::Installed::from_mask(mask);
+        if self.installed != installed {
+            if self.installed.vpn && (!installed.vpn || installed.needs_consent) {
+                self.deck = Default::default();
+                self.forms = Default::default();
+                self.pick_exit = false;
+                self.before_picker = None;
+                self.home();
             }
-            Err(error) => self.chat_error = Some(error.clone()),
+            self.installed = installed;
         }
+        self.extensions
+            .set_available(installed.packages(), Some(installed.renshi));
     }
-    /// Poll settings only while their catalog or controls are visible.
-    pub fn poll_settings(
-        &mut self,
-        submit: impl FnOnce(crate::settings::Action) -> crate::settings::Response,
-    ) {
-        if !matches!(self.page, Page::Home | Page::AiSettings | Page::Devices(_)) {
-            return;
-        }
-        self.settings.poll(submit);
-        if self
-            .snapshot
-            .profiles
-            .as_ref()
-            .and_then(|p| p.as_ref().ok())
-            .is_some_and(|p| {
-                self.settings
-                    .snapshot
-                    .as_ref()
-                    .is_some_and(|s| p.active != s.profiles.active)
-            })
-        {
-            self.forms = Default::default();
-            self.chat = None;
-            self.traffic = Default::default();
-        }
-        self.snapshot.profiles = self
-            .settings
-            .snapshot
-            .as_ref()
-            .map(|s| Ok(std::sync::Arc::new(s.profiles.clone())));
-    }
+
     /// Accept text returned by the camera or clipboard only on the pairing page.
     pub fn pairing_input(&mut self, text: &str) {
         if self.page == Page::Pairing {
             self.pairing.pairing.receive(text);
         }
+    }
+
+    /// A signed companion can prefill the ordinary form. Confirmation stays here.
+    pub fn request_pairing(&mut self, text: String) {
+        self.pair_requested = Some(Zeroizing::new(text));
     }
     /// Refresh pending requests while the agent is running, on every screen.
     pub fn poll_group(
@@ -252,8 +233,7 @@ impl Phone {
     }
     fn home(&mut self) {
         self.monitor = None;
-        self.chat = None;
-        self.chat_error = None;
+
         if let Some(previous) = self.before_picker.take() {
             self.forms.exit_confirm = None;
             self.page = previous;
@@ -270,11 +250,6 @@ impl Phone {
 
     /// System Back and toolbar Back use the same draft and confirmation state.
     pub fn back(&mut self) -> Option<SystemAction> {
-        if (self.page == Page::Chat || self.deck.contains("airs", "chat"))
-            && self.chat.as_mut().is_some_and(|chat| chat.back())
-        {
-            return None;
-        }
         if let Some(("vpn", screen)) = self.deck.active()
             && screen.kind == "vip"
         {
@@ -287,8 +262,6 @@ impl Phone {
             self.forms.vip_windows.remove(&screen.resource);
         }
         if self.deck.back() {
-            self.chat = None;
-            self.chat_error = None;
             return None;
         }
         if self.pending.is_some() {
@@ -428,6 +401,11 @@ impl Phone {
         self.acknowledge();
         self.landscape = tsunagi_ui::widgets::landscape(ctx);
         let report = if let State::Ready(report, at) = state {
+            if let Some(code) = self.pair_requested.take() {
+                self.deck = Default::default();
+                self.page = Page::Pairing;
+                self.pairing.enter_code(&code);
+            }
             if self.snapshot.at != Some(*at) {
                 self.snapshot.generation = self.snapshot.generation.wrapping_add(1);
                 self.snapshot.at = Some(*at);
@@ -456,10 +434,7 @@ impl Phone {
             Some(report)
         } else {
             if self.page.network().is_some()
-                || matches!(
-                    self.page,
-                    Page::Join | Page::Exits | Page::Pairing | Page::Chat | Page::AiSettings
-                )
+                || matches!(self.page, Page::Join | Page::Exits | Page::Pairing)
             {
                 self.home();
             }
@@ -475,26 +450,11 @@ impl Phone {
                 },
                 ..Default::default()
             };
-            self.settings = Default::default();
             self.traffic = Traffic::default();
             None
         };
         let actions = Actions {
             command: RefCell::default(),
-            ai_peer: RefCell::default(),
-            ai_peers: self
-                .settings
-                .snapshot
-                .as_ref()
-                .map(|s| {
-                    s.ai.rows
-                        .iter()
-                        .chain(&s.ai.mine)
-                        .filter(|r| r.online)
-                        .map(|r| r.peer.clone())
-                        .collect()
-                })
-                .unwrap_or_default(),
             busy: self.pending.is_some(),
         };
         let roster = self
@@ -504,7 +464,9 @@ impl Phone {
             .and_then(|r| r.as_ref().ok())
             .cloned();
         let group = roster.as_deref();
-        let plugins = group.map(|g| g.plugins).unwrap_or_default();
+        let saved = group.map(|g| g.plugins).unwrap_or_default();
+        let plugins = self.installed.effective(saved);
+        let installed = self.installed.packages();
         let mut system = None;
         if let Some(action) =
             tsunagi_ui::pairing::approval_banner(ctx, group, self.group_action.is_some())
@@ -539,8 +501,10 @@ impl Phone {
                             {
                                 self.page = Page::Pairing;
                             }
-                            ui.selectable_value(&mut self.forms.unit, Unit::Bytes, "bytes");
-                            ui.selectable_value(&mut self.forms.unit, Unit::Packets, "pkts");
+                            if plugins.vpn {
+                                ui.selectable_value(&mut self.forms.unit, Unit::Bytes, "bytes");
+                                ui.selectable_value(&mut self.forms.unit, Unit::Packets, "pkts");
+                            }
                         }
                     });
                 } else if self.page == Page::About {
@@ -568,10 +532,19 @@ impl Phone {
             if self.page == Page::Home && plugin_screen.is_none() && report.is_some() {
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(action) = tsunagi_ui::pairing::plugin_menu(
+                        if let Some(action) = tsunagi_ui::pairing::plugin_menu_for(
                             ui,
                             group,
                             self.group_pending.is_some() || self.group_action.is_some(),
+                            installed,
+                            |ui| {
+                                if let Some(reason) = self.installed.renshi_blocker(saved) {
+                                    tsunagi_ui::pairing::missing(ui, "Renshi", reason);
+                                } else if ui.button("Open Renshi").clicked() {
+                                    system = Some(SystemAction::OpenRenshi);
+                                    ui.close_menu();
+                                }
+                            },
                         ) {
                             self.group_action = Some(action);
                         }
@@ -590,48 +563,12 @@ impl Phone {
         if self.page == Page::Home
             && let Some(report) = report
         {
-            let view = self.settings.catalog.view.clone();
-            let error = self.settings.error().map(str::to_owned);
-            let unavailable = match self.settings.snapshot.as_ref() {
-                Some(s) if tsunagi_ui::airs::chat_available(&s.ai) => None,
-                Some(_) => Some("Configure an AI endpoint to open Airs"),
-                None => Some("Checking AI endpoints…"),
-            };
-            let mut draw = |ctx: &Context, screen: &tsunagi_ui::deck::Screen| {
-                match screen.kind {
-                    "chat" => {
-                        if let Some(chat) = &mut self.chat {
-                            chat.show(ctx);
-                        } else {
-                            egui::CentralPanel::default().show(ctx, |ui| {
-                                if let Some(e) = &self.chat_error {
-                                    ui.label(e);
-                                } else {
-                                    ui.spinner();
-                                }
-                            });
-                        }
-                    }
-                    "endpoints" => {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            egui::ScrollArea::vertical().show(ui, |ui| self.settings.show(ui))
-                        });
-                    }
-                    _ => return false,
-                }
-                true
-            };
-            let mut airs = tsunagi_ui::airs::Panel {
-                view: view.as_deref(),
-                unavailable,
-                error: error.as_deref(),
-                draw: &mut draw,
-            };
             if plugin_screen.is_none() {
                 egui::TopBottomPanel::top("identity").show(ctx, |ui| {
                     home::draw_header(ui, &actions, &mut self.forms, report)
                 });
             }
+            let mut open = None;
             let mut vpn = tsunagi_ui::vpn::Panel {
                 client: &actions,
                 state: &mut self.forms,
@@ -655,7 +592,10 @@ impl Phone {
                 },
                 offer_exit: false,
             };
-            let mut mounted = self.extensions.mounted(plugins, &mut airs, &mut vpn);
+            let mut mounted: Vec<&mut dyn tsunagi_ui::deck::PluginUi> = Vec::new();
+            if plugins.vpn {
+                mounted.push(&mut vpn);
+            }
             if plugin_screen.is_some() {
                 self.deck.windows(ctx, true, &mut mounted);
             } else {
@@ -663,43 +603,53 @@ impl Phone {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                if !installed.vpn {
+                                    tsunagi_ui::pairing::missing(
+                                        ui,
+                                        "VPN",
+                                        "Requires the VPN plugin",
+                                    );
+                                } else if saved.vpn
+                                    && self.installed.needs_consent
+                                    && ui.button("Allow VPN").clicked()
+                                {
+                                    open = Some(SystemAction::Start);
+                                }
+                                if plugins.airs && ui.button("Open Airs").clicked() {
+                                    open = Some(SystemAction::OpenAirs);
+                                }
+                                if !installed.airs {
+                                    tsunagi_ui::pairing::missing(
+                                        ui,
+                                        "Airs",
+                                        "Requires the Airs plugin",
+                                    );
+                                }
+                                if let Some(reason) = self.installed.renshi_blocker(saved) {
+                                    tsunagi_ui::pairing::missing(ui, "Renshi", reason);
+                                } else if ui.button("Open Renshi").clicked() {
+                                    open = Some(SystemAction::OpenRenshi);
+                                }
+                            });
                             self.deck.home(ui, &mut mounted);
                             ui.add_space(64.);
                         });
                 });
             }
+            system = open.or(system);
             if self.deck.active().is_none() && plugins.vpn && self.forms.exit_confirm.is_none() {
                 self.exit_button(ctx, !actions.busy());
             }
             devices::confirm_exit(ctx, &actions, &mut self.forms.exit_confirm, None);
         } else {
             match (&self.page, selected) {
-                (Page::AiSettings, _) => {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| self.settings.show(ui));
-                    });
-                }
-                (Page::Chat, _) => {
-                    if let Some(chat) = &mut self.chat {
-                        chat.show(ctx);
-                    } else {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            if let Some(error) = &self.chat_error {
-                                ui.label(error);
-                            } else {
-                                ui.spinner();
-                            }
-                        });
-                    }
-                }
                 (Page::About, _) => about::show(ctx, None, &self.snapshot, &self.extensions),
                 (Page::Pairing, _) => {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         if let Some(g) = group {
                             ui.add_enabled_ui(self.group_action.is_none(), |ui| {
-                                if let Some(action) = self.pairing.contents(ui, g) {
+                                if let Some(action) = self.pairing.contents_for(ui, g, installed) {
                                     self.group_action = Some(action);
                                 }
                             });
@@ -796,12 +746,6 @@ impl Phone {
             let _ = self.notices.channel().send(Err(error));
         }
         self.notices.show(ctx);
-        if let Some(peer) = actions.ai_peer.into_inner() {
-            self.settings.catalog.manage = false;
-            self.settings.catalog.filter = Some(peer);
-            self.settings.catalog.selected = None;
-            self.page = Page::AiSettings;
-        }
         if let Some(command) = actions.command.into_inner() {
             self.error = None;
             if let Command::Leave { network_id } = &command

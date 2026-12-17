@@ -57,23 +57,16 @@ fn click(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
 }
 
 #[test]
-fn airs_tile_opens_its_settings_on_portrait_and_landscape() {
-    use crate::{
-        service::State,
-        view::{Phone, configure},
-    };
+fn airs_apk_opens_its_settings_on_portrait_and_landscape() {
+    use crate::{airs_app::AirsPhone, view::configure};
     for (width, height) in [(320., 640.), (720., 360.)] {
         let ctx = egui::Context::default();
         configure(&ctx);
-        let mut phone = Phone::default();
+        let mut phone = AirsPhone::default();
         let peer = tsunagi::DeviceIdentity::generate().endpoint_id();
-        phone.poll_settings(|_| ready(Ok(snapshot(peer))));
-        phone.poll_settings(|_| panic!("unexpected refresh"));
-        let state = State::Ready(
-            std::sync::Arc::new(tsunagi::ipc::StatusReport::default()),
-            Instant::now(),
-        );
-        let draw = |phone: &mut Phone, events| {
+        phone.settings.poll(|_| ready(Ok(snapshot(peer))));
+        phone.settings.poll(|_| panic!("unexpected refresh"));
+        let draw = |phone: &mut AirsPhone, events| {
             ctx.run(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -84,14 +77,14 @@ fn airs_tile_opens_its_settings_on_portrait_and_landscape() {
                     ..Default::default()
                 },
                 |ctx| {
-                    phone.draw(ctx, &state, |_| panic!("unexpected network mutation"));
+                    phone.draw(ctx);
                 },
             )
         };
         draw(&mut phone, vec![]);
         let frame = draw(&mut phone, vec![]);
         let settings = position(&frame, "Endpoints");
-        assert!(settings.x < width && position(&frame, "Plugins").x < width);
+        assert!(settings.x < width);
         for pressed in [true, false] {
             draw(&mut phone, click(settings, pressed));
         }
@@ -102,7 +95,7 @@ fn airs_tile_opens_its_settings_on_portrait_and_landscape() {
         }
         let frame = draw(&mut phone, vec![]);
         assert!(position(&frame, "API base URL").x < width);
-        assert!(phone.back().is_none());
+        assert!(!phone.back());
         draw(&mut phone, vec![]);
         let frame = draw(&mut phone, vec![]);
         assert!(position(&frame, "Endpoints").y < height);

@@ -1,0 +1,97 @@
+import groovy.json.JsonSlurper
+
+def addon = project.name == 'airs'
+apply from: rootProject.file('packages.gradle')
+
+def workspace = rootProject.projectDir.parentFile
+def emulator = providers.gradleProperty('tsunagiEmulator').getOrElse('false').toBoolean()
+def abi = emulator ? 'x86_64' : 'arm64-v8a'
+def triple = emulator ? 'x86_64-linux-android' : 'aarch64-linux-android'
+if (emulator) layout.buildDirectory.set(file('build/emulator'))
+android {
+    namespace 'cy.hexor.tsunagi'
+    compileSdk 35
+    sourceSets.main.kotlin.srcDir(rootProject.file('surface'))
+    if (!addon) {
+        buildFeatures.aidl = true
+        sourceSets.main.aidl.srcDir(rootProject.file('vpn-api'))
+    }
+    def cargoNdk = providers.environmentVariable('ANDROID_NDK_HOME')
+    if (cargoNdk.isPresent()) {
+        ndkPath = cargoNdk.get()
+        def ndkProperties = new Properties()
+        file("$ndkPath/source.properties").withInputStream { ndkProperties.load(it) }
+        ndkVersion = ndkProperties.getProperty('Pkg.Revision')
+    }
+
+    // Cargo also builds standalone cdylibs for these dependencies. Their code
+    // is linked into tsunagi_android; the JVM loads only the application library.
+    packaging.jniLibs.excludes += ['**/libboringtun.so', '**/libiroh.so', '**/libiroh_relay.so']
+    defaultConfig {
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        ndk { abiFilters abi }
+    }
+}
+
+// rustls ships its Android trust manager as an AAR in the locked Cargo package.
+def metadata = providers.exec {
+    workingDir workspace
+    commandLine 'cargo', 'metadata', '--locked', '--format-version', '1', '--filter-platform', triple
+}.standardOutput.asText.get()
+def cargoMetadata = new JsonSlurper().parseText(metadata)
+def verifier = cargoMetadata.packages.find { it.name == 'rustls-platform-verifier-android' }
+repositories {
+    maven {
+        url new File(new File(verifier.manifest_path).parent, 'maven')
+        metadataSources { mavenPom() }
+        content { includeModule 'rustls', 'rustls-platform-verifier' }
+    }
+    google()
+    mavenCentral()
+}
+dependencies {
+    if (project.name == 'app') implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    implementation "rustls:rustls-platform-verifier:${verifier.version}"
+    androidTestImplementation 'androidx.test:runner:1.5.2'
+    androidTestImplementation 'junit:junit:4.13.2'
+}
+
+abstract class BuildRust extends Exec {
+    @OutputDirectory abstract DirectoryProperty getJniLibs()
+}
+
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    def mode = variant.buildType
+    def libs = layout.buildDirectory.dir("generated/rust/${mode}")
+    def nativeBuild = tasks.register("cargo${mode.capitalize()}", BuildRust) {
+        workingDir workspace
+        inputs.property('apk', project.name)
+        inputs.property('architecture', abi)
+        if (addon) mustRunAfter(":app:cargo${mode.capitalize()}")
+        inputs.files(fileTree(workspace) {
+            include 'Cargo.toml', 'Cargo.lock', '.cargo/**', 'crates/**/Cargo.toml', 'crates/**/src/**', 'crates/**/build.rs', 'crates/tsunagi-ui-kit/fonts/**', 'crates/tsunagi-airs-ui/assets/**', 'vendor/**'
+        })
+        jniLibs.set(libs)
+        commandLine 'cargo', 'ndk', '--target', abi, '--platform', '26', '-o', libs.get().asFile,
+            'build', '--locked', '--lib', '-p', 'tsunagi-android'
+        if (project.name == 'airs') args '--features', 'airs-apk'
+        if (mode == 'release') args '--release'
+    }
+    variant.sources.jniLibs.addGeneratedSourceDirectory(nativeBuild) { it.jniLibs }
+    if (project.name == "app" && variant.androidTest != null) {
+        def probe = tasks.register('cargoVpnSourceProbe', BuildRust) {
+            workingDir workspace
+            jniLibs.set(layout.buildDirectory.dir('generated/rust/vpnSourceTest'))
+            inputs.files(nativeBuild.map { it.inputs.files }, fileTree("${workspace}/crates/tsunagi-android/examples"))
+            commandLine 'cargo', 'ndk', '--target', abi, '--platform', '26',
+                'build', '--locked', '--example', 'vpn_source_probe', '-p', 'tsunagi-android'
+            doLast {
+                project.copy {
+                    from "${cargoMetadata.target_directory}/${triple}/debug/examples/libvpn_source_probe.so"
+                    into jniLibs.dir(abi)
+                }
+            }
+        }
+        variant.androidTest.sources.jniLibs.addGeneratedSourceDirectory(probe) { it.jniLibs }
+    }
+}

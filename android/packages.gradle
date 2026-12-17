@@ -1,0 +1,18 @@
+// A locally signed preview must never replace a release install or its identity.
+def preview = providers.gradleProperty('tsunagiPreview').getOrElse('false').toBoolean()
+def host = preview ? 'cy.hexor.tsunagi.preview' : 'cy.hexor.tsunagi'
+def title = [app: 'Tsunagi', airs: 'Airs', vpn: 'Tsunagi VPN'][project.name]
+if (preview) layout.buildDirectory.set(file('build/preview'))
+android {
+    buildFeatures.buildConfig = true
+    defaultConfig {
+        applicationId project.name == 'app' ? host : host + '.' + project.name
+        buildConfigField 'String', 'HOST_PACKAGE', '"' + host + '"'
+        buildConfigField 'boolean', 'PREVIEW', preview.toString()
+        manifestPlaceholders = [tsunagiHost: host, appTitle: preview ? title + ' Preview' : title]
+        minSdk 26
+        targetSdk 35
+        versionCode providers.gradleProperty('tsunagiVersionCode').getOrElse('1').toInteger()
+        versionName providers.gradleProperty('tsunagiVersionName').getOrElse('2.0.1')
+    }
+}

@@ -1,8 +1,9 @@
 //! Android owns the GLES surface, keyboard and clipboard. egui owns the widgets.
-use crate::{
-    touch::TouchInput,
-    view::{Phone, SystemAction},
-};
+#[cfg(feature = "airs-apk")]
+use crate::airs_app::AirsPhone as Phone;
+#[cfg(not(feature = "airs-apk"))]
+use crate::view::Phone;
+use crate::{touch::TouchInput, view::SystemAction};
 use egui::{Event, ImeEvent, Key, Modifiers, Pos2, TouchPhase};
 use egui_glow::{Painter, glow};
 use jni::{
@@ -32,6 +33,7 @@ struct Display {
     ime: i32,
     draft_session: jlong,
     draft: Option<(egui::Id, String, [usize; 2])>,
+    #[cfg(not(feature = "airs-apk"))]
     exit_active: bool,
 }
 thread_local! { static DISPLAY: RefCell<Option<Display>> = const {RefCell::new(None)}; }
@@ -42,6 +44,7 @@ fn with_display<T: Default>(f: impl FnOnce(&mut Display) -> T) -> T {
 
 #[unsafe(no_mangle)]
 extern "system" fn Java_cy_hexor_tsunagi_Native_pauseTraffic(_: JNIEnv, _: JObject) {
+    #[cfg(not(feature = "airs-apk"))]
     with_display(|d| d.ui.pause_monitor());
 }
 #[unsafe(no_mangle)]
@@ -63,10 +66,14 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_surface(
     };
     let ctx = egui::Context::default();
     crate::view::configure(&ctx);
+    #[cfg(not(feature = "airs-apk"))]
     let cache = env.get_string(&cache).ok().map(String::from);
+    #[cfg(feature = "airs-apk")]
+    let _ = cache;
     DISPLAY.with_borrow_mut(|d| {
         // If Android discarded the old EGL context, its GPU resources are already gone.
         let draft_session = d.as_ref().map_or(0, |old| old.draft_session);
+        #[allow(unused_mut)]
         let mut ui = d
             .take()
             .map(|old| {
@@ -77,6 +84,7 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_surface(
                 old.ui
             })
             .unwrap_or_default();
+        #[cfg(not(feature = "airs-apk"))]
         if let Some(cache) = cache {
             ui.set_cache_dir(cache.into());
         }
@@ -90,6 +98,7 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_surface(
             ime: -1,
             draft_session,
             draft: None,
+            #[cfg(not(feature = "airs-apk"))]
             exit_active: false,
         });
     });
@@ -104,6 +113,7 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_draw(
     scale: jfloat,
     service_started: jboolean,
     landscape: jboolean,
+    packages: jint,
 ) -> jlong {
     with_display(|d| {
         tsunagi_ui::widgets::set_landscape(&d.ctx, landscape != 0);
@@ -118,40 +128,51 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_draw(
             info.native_pixels_per_point = Some(scale);
         }
         let mut action = None;
-        let state = match super::status() {
-            crate::service::State::Off if service_started != 0 => crate::service::State::Starting,
-            state => state,
+        #[cfg(not(feature = "airs-apk"))]
+        let state = {
+            d.ui.installed_packages(packages);
+            let state = match super::status() {
+                crate::service::State::Off if service_started != 0 => {
+                    crate::service::State::Starting
+                }
+                state => state,
+            };
+            let exit_active = matches!(&state, crate::service::State::Ready(report, _) if report.networks.iter().any(|n| n.active && n.exit.via.is_some()));
+            if exit_active && !d.exit_active {
+                let _ = env.call_method(&host, "requestExitNotifications", "()V", &[]);
+            }
+            d.exit_active = exit_active;
+            state
         };
-        let exit_active = matches!(&state, crate::service::State::Ready(report, _) if report.networks.iter().any(|n| n.active && n.exit.via.is_some()));
-        if exit_active && !d.exit_active {
-            let _ = env.call_method(&host, "requestExitNotifications", "()V", &[]);
-        }
-        d.exit_active = exit_active;
-        let gateway = super::current()
-            .as_ref()
-            .and_then(|s| s.chat.borrow().clone());
-        if let Some(Ok(gateway)) = &gateway {
-            d.ui.poll_settings(|action| gateway.settings(action));
-        } else if let Some(Err(error)) = &gateway {
-            d.ui.error(error.clone());
-        }
-        if d.ui.needs_chat()
-            && let Some(ready) = &gateway
+        #[cfg(feature = "airs-apk")]
         {
-            d.ui.attach_chat(&d.ctx, ready.as_ref());
+            let _ = (service_started, packages);
+            super::poll(&mut d.ui, &d.ctx);
         }
         let output = d.ctx.run(input, |ctx| {
             if !d.events.is_empty() {
                 ctx.request_repaint();
             }
-            action = d.ui.draw(ctx, &state, super::send).or(action);
+            #[cfg(not(feature = "airs-apk"))]
+            {
+                action = d.ui.draw(ctx, &state, super::send).or(action);
+            }
+            #[cfg(feature = "airs-apk")]
+            if d.ui.draw(ctx) {
+                action = Some(SystemAction::Finish);
+            }
         });
-        d.ui.poll_monitor(|| super::submit(crate::service::Request::WatchTraffic));
-        if matches!(state, crate::service::State::Ready(..)) {
-            d.ui.poll_group(super::submit);
+        #[cfg(not(feature = "airs-apk"))]
+        {
+            d.ui.poll_monitor(|| super::submit(crate::service::Request::WatchTraffic));
+            if matches!(state, crate::service::State::Ready(..)) {
+                d.ui.poll_group(super::submit);
+            }
         }
         if let Some(action) = action {
             let method = match action {
+                SystemAction::OpenAirs => "openAirs",
+                SystemAction::OpenRenshi => "openRenshi",
                 SystemAction::Start => "startAgent",
                 SystemAction::Stop => "stopAgent",
                 SystemAction::Restart => "restartAgent",
@@ -162,6 +183,7 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_draw(
             };
             let _ = env.call_method(&host, method, "()V", &[]);
         }
+        #[cfg(not(feature = "airs-apk"))]
         if let Some(secret) = d.ui.take_copied_secret()
             && let Ok(text) = env.new_string(secret.as_str())
         {
@@ -187,8 +209,17 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_draw(
                 );
             }
         }
+        #[cfg(not(feature = "airs-apk"))]
+        let (draft, secret) = (
+            None::<(egui::Id, &str, [usize; 2])>,
+            d.ui.secret_focused(&d.ctx),
+        );
+        #[cfg(feature = "airs-apk")]
+        let secret = false;
+        #[cfg(feature = "airs-apk")]
         let draft =
-            d.ui.active_chat()
+            d.ui.chat
+                .as_mut()
                 .and_then(|chat| chat.focused_draft(&d.ctx));
         let ime = if output.platform_output.ime.is_none() {
             0
@@ -215,7 +246,7 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_draw(
                 d.draft = Some((id, value.to_owned(), selection));
             }
             3
-        } else if d.ui.secret_focused(&d.ctx) {
+        } else if secret {
             2
         } else {
             1
@@ -250,6 +281,9 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_editDraft(
     anchor: jint,
     caret: jint,
 ) {
+    #[cfg(not(feature = "airs-apk"))]
+    let _ = (&mut env, session, value, anchor, caret);
+    #[cfg(feature = "airs-apk")]
     with_display(|d| {
         let Some((id, text, range)) = d.draft.as_mut() else {
             return;
@@ -263,7 +297,8 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_editDraft(
         let value = String::from(value);
         let selection = [anchor as usize, caret as usize];
         if d.ui
-            .active_chat()
+            .chat
+            .as_mut()
             .is_some_and(|chat| chat.edit_draft(&d.ctx, *id, value.clone(), selection))
         {
             *text = value;
@@ -310,10 +345,16 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_input(
             d.events.push(Event::Ime(ImeEvent::Commit(text)));
             d.events.push(Event::Ime(ImeEvent::Disabled));
         }
+        #[cfg(not(feature = "airs-apk"))]
         4 => d.ui.paste_secret(text),
+        #[cfg(not(feature = "airs-apk"))]
         5 => d.ui.error(text),
+        #[cfg(not(feature = "airs-apk"))]
         6 => d.ui.request_exit_picker(),
+        #[cfg(not(feature = "airs-apk"))]
         7 => d.ui.pairing_input(&text),
+        #[cfg(not(feature = "airs-apk"))]
+        8 => d.ui.request_pairing(text),
         _ => {}
     });
 }
@@ -343,7 +384,11 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_key(_: JNIEnv, _: JObject, key: 
 #[unsafe(no_mangle)]
 extern "system" fn Java_cy_hexor_tsunagi_Native_back(mut env: JNIEnv, _: JObject, host: JObject) {
     with_display(|d| {
-        if d.ui.back() == Some(SystemAction::Finish) {
+        #[cfg(not(feature = "airs-apk"))]
+        let finish = d.ui.back() == Some(SystemAction::Finish);
+        #[cfg(feature = "airs-apk")]
+        let finish = d.ui.back();
+        if finish {
             let _ = env.call_method(&host, "closeScreen", "()V", &[]);
         }
     });

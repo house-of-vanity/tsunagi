@@ -17,7 +17,7 @@ class ExitTile : TileService() {
     private data class Snapshot(val session: Long, val active: Target?, val online: Boolean)
 
     companion object {
-        internal fun entry(context: Context) = ComponentName(context, "${context.packageName}.OpenExit")
+        internal fun entry(context: Context) = ComponentName(context, "cy.hexor.tsunagi.OpenExit")
         private var live = Snapshot(0, null, false)
         private var pending = false
         private val main = Handler(Looper.getMainLooper())
@@ -75,16 +75,18 @@ class ExitTile : TileService() {
         displayed = live
         remembered = last(this)
         val tile = qsTile ?: return
+        val installed = Addons.installed(this, Addons.VPN)
         val active = displayed.active
         val peer = active ?: remembered
         val subtitle = when {
+            !installed -> "Requires the VPN plugin"
             pending -> "Updating…"
             active != null && !displayed.online -> "${active.name} · offline"
             peer != null -> peer.name
             else -> "Choose exit node"
         }
         tile.state = when {
-            pending -> Tile.STATE_UNAVAILABLE
+            !installed || pending -> Tile.STATE_UNAVAILABLE
             active != null -> Tile.STATE_ACTIVE
             else -> Tile.STATE_INACTIVE
         }
@@ -97,9 +99,9 @@ class ExitTile : TileService() {
     @Suppress("DEPRECATION")
     override fun onClick() {
         super.onClick()
-        if (pending || displayed != live) { onStartListening(); return }
+        if (pending || displayed != live || !Addons.installed(this, Addons.VPN)) { onStartListening(); return }
         val target = displayed.active ?: remembered
-        if (displayed.session != 0L && target != null) {
+        if (MeshVpn.vpnAllowed && displayed.session != 0L && target != null) {
             change(this, displayed.session, target, displayed.active == null)
             return
         }
