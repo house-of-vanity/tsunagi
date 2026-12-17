@@ -6486,6 +6486,8 @@ dependencies = [
  "jni 0.22.4",
  "rand 0.10.3",
  "rustls-platform-verifier",
+ "serde",
+ "serde_json",
  "simple-dns",
  "smoltcp",
  "tempfile",
@@ -6561,6 +6563,21 @@ dependencies = [
  "windows-sys 0.61.2",
  "zbus",
  "zeroize",
+]
+
+[[package]]
+name = "tsunagi-renshi"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6663,7 +6680,9 @@ dependencies = [
  "tray-icon",
  "tsunagi-ai",
  "tsunagi-core",
+ "tsunagi-renshi",
  "tsunagi-ui",
+ "webbrowser",
  "winit",
  "winresource",
 ]

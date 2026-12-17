@@ -192,7 +192,15 @@ pub(crate) fn draw(
                     },
                     offer_exit: true,
                 };
+                let mut renshi = agent.renshi.as_ref().map(|client| crate::renshi::Panel {
+                    client,
+                    agent,
+                    snapshot,
+                });
                 let mut extensions = extensions.mounted(plugins, &mut airs, &mut vpn);
+                if let Some(panel) = &mut renshi {
+                    extensions.insert(0, panel);
+                }
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| deck.home(ui, &mut extensions));

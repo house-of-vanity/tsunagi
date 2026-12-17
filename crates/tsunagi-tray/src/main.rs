@@ -16,6 +16,7 @@ mod app;
 mod chat;
 mod monitor;
 mod profiles;
+mod renshi;
 use tsunagi_ui::devices;
 mod icon;
 use tsunagi_ui::stats;

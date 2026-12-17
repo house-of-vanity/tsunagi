@@ -1,0 +1,164 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use super::*;
+use std::io::Read;
+
+const MANIFEST: &str = r#"{"ref":"v4.0.0-rc.0","commit":"a703878dd77033f004c065951ab13622e35190bf","entry":"launch.cjs"}"#;
+
+#[test]
+fn only_one_tray_can_supervise_the_library_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let load = || {
+        Supervisor::new(
+            Bundle {
+                root: dir.path().into(),
+                reference: "test".into(),
+            },
+            dir.path().into(),
+        )
+    };
+    let first = load().unwrap();
+    assert!(load().is_err());
+    drop(first);
+    assert!(load().is_ok());
+}
+
+#[test]
+fn rejects_partial_manifest_and_arbitrary_entrypoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let load = || Bundle::load(dir.path().into());
+    let manifest = dir.path().join("manifest.json");
+    std::fs::write(&manifest, MANIFEST).unwrap();
+    assert!(load().is_err());
+    std::fs::write(dir.path().join("node.exe"), []).unwrap();
+    std::fs::write(dir.path().join("launch.cjs"), []).unwrap();
+    assert_eq!(load().unwrap().reference, "v4.0.0-rc.0");
+    for invalid in [
+        MANIFEST.replace("launch.cjs", "../launch.cjs"),
+        MANIFEST.replace("a703", "XXXX"),
+        "x".repeat(8193),
+    ] {
+        std::fs::write(&manifest, invalid).unwrap();
+        assert!(load().is_err());
+    }
+}
+
+#[test]
+fn unscoped_database_stays_bound_to_the_first_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = [3; 32];
+    assert!(pin_database(dir.path(), profile).is_ok());
+    assert!(pin_database(dir.path(), [7; 32]).is_err());
+    assert!(pin_database(dir.path(), profile).is_ok());
+    std::fs::write(dir.path().join("default-profile"), []).unwrap();
+    assert!(pin_database(dir.path(), profile).is_err());
+}
+
+#[tokio::test]
+async fn readiness_checks_real_loopback_and_rejects_bad_json_redirects_and_maintenance() {
+    for (status, body, ready) in [
+        ("200 OK", r#"{"res":"pong"}"#, true),
+        ("200 OK", r#"{"res":"wrong"}"#, false),
+        ("200 OK", "another application", false),
+        ("503 Unavailable", r#"{"res":"pong"}"#, false),
+        ("302 Found", r#"{"res":"pong"}"#, false),
+        ("200 OK", "maintenance", false),
+        ("200 OK", "setup", false),
+    ] {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            for _ in 0..if ready || matches!(body, "maintenance" | "setup") {
+                2
+            } else {
+                1
+            } {
+                let mut client = loop {
+                    match listener.accept() {
+                        Ok((client, _)) => break client,
+                        Err(e)
+                            if e.kind() == io::ErrorKind::WouldBlock
+                                && Instant::now() < deadline =>
+                        {
+                            std::thread::sleep(Duration::from_millis(5))
+                        }
+                        Err(e) => panic!("missing local health probe: {e}"),
+                    }
+                };
+                client.set_nonblocking(false).unwrap();
+                client
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut buf = [0; 2048];
+                let count = client.read(&mut buf).unwrap();
+                let request = String::from_utf8_lossy(&buf[..count]);
+                let content = if request.starts_with("GET /api/server/config ") {
+                    if ready {
+                        r#"{"maintenanceMode":false,"isInitialized":true}"#
+                    } else if body == "setup" {
+                        r#"{"maintenanceMode":false,"isInitialized":false}"#
+                    } else {
+                        r#"{"maintenanceMode":true,"isInitialized":true}"#
+                    }
+                } else {
+                    assert!(request.starts_with("GET /api/server/ping "));
+                    if matches!(body, "maintenance" | "setup") {
+                        r#"{"res":"pong"}"#
+                    } else {
+                        body
+                    }
+                };
+                write!(
+                    client,
+                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{content}",
+                    content.len()
+                )
+                .unwrap();
+            }
+        });
+        assert_eq!(probe(port).await == Readiness::Ready, ready);
+        server.join().unwrap();
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires RENSHI_TEST_NODE pointing at a local Windows node.exe"]
+async fn launch_waits_for_job_and_closes_the_child_on_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::copy(
+        std::env::var_os("RENSHI_TEST_NODE").unwrap(),
+        root.join("node.exe"),
+    )
+    .unwrap();
+    std::fs::write(root.join("manifest.json"), MANIFEST).unwrap();
+    std::fs::write(root.join("launch.cjs"), r#"
+const env = process.env;
+if (env.IMMICH_HOST !== "127.0.0.1" || env.RENSHI_WAIT_FOR_START !== "1" ||
+    env.DB_URL !== "postgresql://test@localhost/test" || !env.RENSHI_DATA_DIR.endsWith(env.RENSHI_PROFILE)) process.exit(1);
+process.stdin.once("data", (line) => {
+    if (line.toString() !== "start\n") process.exit(2);
+    require("node:http").createServer((req, res) => {
+        res.end(JSON.stringify(req.url.endsWith('/ping') ? {res:"pong"} : {maintenanceMode:false,isInitialized:true}));
+    }).listen(Number(env.IMMICH_PORT), env.IMMICH_HOST);
+});
+process.stdin.on("end", () => {require("fs").writeFileSync("stopped","ok");process.exit(0)});
+"#).unwrap();
+    let bundle = Bundle::load(root.into()).unwrap();
+    let mut process =
+        Process::launch(&bundle, root, [1; 32], "postgresql://test@localhost/test").unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while probe(process.port).await != Readiness::Ready {
+            assert!(process.child.try_wait().unwrap().is_none());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let port = process.port;
+    drop(process);
+    assert_eq!(std::fs::read(root.join("stopped")).unwrap(), b"ok");
+    assert_ne!(probe(port).await, Readiness::Ready);
+}

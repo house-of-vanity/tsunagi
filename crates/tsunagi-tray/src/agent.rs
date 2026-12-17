@@ -38,6 +38,7 @@ impl Client for AgentClient {
 pub(crate) struct AgentClient {
     notices: Arc<Mutex<Notifications>>,
     pub(crate) ai: crate::ai::AiUi,
+    pub(crate) renshi: Option<crate::renshi::Client>,
     tx: mpsc::UnboundedSender<DesktopCommand>,
     shared: Arc<Mutex<Snapshot>>,
     /// A secret fetched for the clipboard, taken by the UI thread which owns
@@ -61,6 +62,7 @@ impl AgentClient {
             ..Snapshot::default()
         }));
         let pending_copy = Arc::new(Mutex::new(None));
+        let renshi = crate::renshi::Client::window(&ctx);
         runtime.spawn(worker(
             rx,
             Arc::clone(&shared),
@@ -71,6 +73,7 @@ impl AgentClient {
         Self {
             notices: Arc::new(Mutex::new(notices)),
             ai: crate::ai::AiUi::new(runtime),
+            renshi,
             tx,
             shared,
             pending_copy,

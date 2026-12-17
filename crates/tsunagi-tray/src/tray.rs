@@ -22,16 +22,25 @@ pub(crate) fn background(cmd: &mut std::process::Command) {
     #[cfg(not(windows))]
     let _ = cmd;
 }
-fn read_requests(pipe: impl std::io::Read, open_chat: impl Fn()) {
+fn read_requests(
+    pipe: impl std::io::Read,
+    open_chat: impl Fn(),
+    mut reply: impl std::io::Write,
+    renshi: Option<crate::renshi::Client>,
+) {
     use std::io::{BufRead, BufReader, Read};
     let mut pipe = BufReader::new(pipe);
     loop {
         let mut line = String::new();
-        if (&mut pipe).take(160).read_line(&mut line).is_err() || !line.ends_with('\n') {
+        if (&mut pipe).take(256).read_line(&mut line).is_err() || !line.ends_with('\n') {
             break;
         }
         if line.trim_end() == "chat-open" {
             open_chat();
+        } else if let Some(client) = &renshi
+            && client.handle(line.trim_end(), &mut reply).is_err()
+        {
+            break;
         }
     }
 }
@@ -40,9 +49,17 @@ fn read_requests(pipe: impl std::io::Read, open_chat: impl Fn()) {
 #[derive(Default)]
 struct Window {
     child: Mutex<Option<Child>>,
+    renshi: Option<crate::renshi::Client>,
 }
 
 impl Window {
+    fn main() -> Self {
+        Self {
+            child: Mutex::new(None),
+            renshi: crate::renshi::Client::tray(),
+        }
+    }
+
     /// Starts the window unless one is already open.
     ///
     /// Raising an existing one is not something a process can ask for on
@@ -60,6 +77,19 @@ impl Window {
             .and_then(|exe| {
                 let mut cmd = Command::new(exe);
                 background(&mut cmd);
+                if chat.is_some() {
+                    cmd.stdin(std::process::Stdio::piped());
+                }
+                // Only the supervisor needs the temporary DB credentials.
+                for (key, _) in std::env::vars_os() {
+                    if key
+                        .to_string_lossy()
+                        .to_ascii_uppercase()
+                        .starts_with("RENSHI_DB_URL")
+                    {
+                        cmd.env_remove(key);
+                    }
+                }
                 cmd.arg(if chat.is_some() {
                     crate::TRAY_WINDOW_ARG
                 } else {
@@ -71,8 +101,13 @@ impl Window {
             });
         match started {
             Ok(mut child) => {
-                if let (Some(pipe), Some(chat)) = (child.stdout.take(), chat) {
-                    std::thread::spawn(move || read_requests(pipe, || chat.open(None)));
+                if let (Some(pipe), Some(chat), Some(reply)) =
+                    (child.stdout.take(), chat, child.stdin.take())
+                {
+                    let renshi = self.renshi.clone();
+                    std::thread::spawn(move || {
+                        read_requests(pipe, || chat.open(None), reply, renshi)
+                    });
                 }
                 *slot = Some(child);
             }
@@ -95,6 +130,7 @@ struct Built {
     icon: TrayIcon,
     open: MenuId,
     chat: MenuItem,
+    renshi: MenuItem,
     menu: Menu,
     chat_window: Arc<Window>,
     quit: MenuId,
@@ -103,6 +139,7 @@ struct Built {
 fn build() -> Result<Built, String> {
     let open = MenuItem::new("Open tsunagi", true, None);
     let chat = MenuItem::new("Airs", true, None);
+    let renshi = MenuItem::new("Open Immich", false, None);
     let quit = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
     menu.append(&open).map_err(|err| err.to_string())?;
@@ -120,6 +157,7 @@ fn build() -> Result<Built, String> {
         icon,
         open: open.id().clone(),
         chat,
+        renshi,
         menu,
         chat_window: Arc::default(),
         quit: quit.id().clone(),
@@ -148,6 +186,9 @@ fn build_checked() -> Result<Built, String> {
 
 /// Shows a state on the icon, if it is a different one than is showing.
 fn show(built: &Built, shown: &mut Option<TrayStatus>, status: TrayStatus, window: &Window) {
+    if let Some(client) = &window.renshi {
+        built.renshi.set_enabled(client.ready());
+    }
     if *shown == Some(status) {
         return;
     }
@@ -172,6 +213,10 @@ fn show(built: &Built, shown: &mut Option<TrayStatus>, status: TrayStatus, windo
 fn handle_menu(built: &Built, window: Arc<Window>) {
     let chat = built.chat_window.clone();
     let chat_menu = built.chat.id().clone();
+    let photos_menu = built.renshi.id().clone();
+    if window.renshi.is_some() {
+        let _ = built.menu.insert(&built.renshi, 0);
+    }
     // A desktop launcher may request the same owned window as the Open menu.
     if std::env::args_os().any(|arg| arg == "--open") {
         window.open(Some(chat.clone()));
@@ -182,9 +227,16 @@ fn handle_menu(built: &Built, window: Arc<Window>) {
             window.open(Some(chat.clone()));
         } else if event.id == chat_menu {
             chat.open(None);
+        } else if event.id == photos_menu {
+            if let Some(client) = &window.renshi {
+                client.open();
+            }
         } else if event.id == quit {
             chat.close();
             window.close();
+            if let Some(client) = &window.renshi {
+                client.shutdown();
+            }
             std::process::exit(0);
         }
     }));
@@ -198,7 +250,7 @@ fn handle_menu(built: &Built, window: Arc<Window>) {
 pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     gtk::init().map_err(|err| format!("cannot initialise GTK: {err}"))?;
     let built = build_checked()?;
-    let window = Arc::new(Window::default());
+    let window = Arc::new(Window::main());
     handle_menu(&built, window.clone());
 
     // The icon belongs to this thread, so the answers come to it: the poller
@@ -275,9 +327,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
         let _ = proxy.send_event(health);
     });
     let mut pump = Pump {
-        window: Arc::new(Window {
-            child: Mutex::new(None),
-        }),
+        window: Arc::new(Window::main()),
         icon: None,
         shown: None,
     };
