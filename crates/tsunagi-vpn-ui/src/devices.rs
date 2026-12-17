@@ -37,6 +37,7 @@ pub fn title(network: &NetworkReport) -> String {
 
 /// One row of the device table, built from a tunnel and/or a signed member.
 struct Device<'a> {
+    tint: Option<egui::Color32>,
     /// Observed claim version, if this row came from signed membership.
     record_version: Option<u64>,
     /// The agent's own answer to whether it can be reached by any path.
@@ -618,6 +619,14 @@ pub fn known_count(network: &NetworkReport, own_id: &str) -> usize {
 
 /// Builds the device list: every endpoint known from a live tunnel or the
 /// signed membership, online ones first.
+// A visual grouping only. Never infer a profile from a hostname or device key.
+fn profile_tint(key: [u8; 32]) -> egui::Color32 {
+    let hash = key.into_iter().fold(0x811c9dc5u32, |h, byte| {
+        (h ^ u32::from(byte)).wrapping_mul(0x01000193)
+    });
+    egui::ecolor::Hsva::new(hash as f32 / u32::MAX as f32, 0.80, 0.80, 0.16).into()
+}
+
 fn devices<'a>(network: &'a NetworkReport, own_id: &str) -> Vec<Device<'a>> {
     // The signed members carry the last name seen, so a device that is away
     // is still called by it; a live announcement is fresher and wins.
@@ -673,6 +682,7 @@ fn devices<'a>(network: &'a NetworkReport, own_id: &str) -> Vec<Device<'a>> {
             });
             let hostname = hostnames.get(id).copied();
             Device {
+                tint: peer.and_then(|p| p.profile).map(profile_tint),
                 record_version: member.map(|m| m.record_version),
                 online,
                 path,
@@ -972,11 +982,13 @@ fn device_table(
         }
     });
     for (index, device) in devices.iter().enumerate() {
-        crate::table::row(
+        crate::table::row_with_bg(
             ui,
             device.id,
             widths,
-            index % 2 == 0,
+            device
+                .tint
+                .or_else(|| (index % 2 == 0).then_some(ui.visuals().faint_bg_color)),
             |column, ui| match column {
                 0 => {
                     if table.short_identity {
@@ -1147,6 +1159,41 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
     use tsunagi::ipc::{HostnameConflictReport, MemberReport};
+
+    #[test]
+    fn devices_share_only_verified_profile_tints_regardless_of_order() {
+        let mut network = NetworkReport::default();
+        for (id, profile) in [
+            ("phone", Some([1; 32])),
+            ("laptop", Some([1; 32])),
+            ("guest", Some([2; 32])),
+            ("legacy", None),
+        ] {
+            network.peers.push(tsunagi::ipc::PeerReport {
+                endpoint_id: id.into(),
+                profile,
+                ..Default::default()
+            });
+        }
+        network
+            .members
+            .push(member("offline", false, DataPathReport::None));
+        let colors = |net: &NetworkReport| {
+            devices(net, "local")
+                .into_iter()
+                .map(|d| (d.id.to_string(), d.tint))
+                .collect::<HashMap<_, _>>()
+        };
+        let first = colors(&network);
+        assert_eq!(first["phone"], first["laptop"]);
+        assert_ne!(first["phone"], first["guest"]);
+        assert!((1..64).contains(&first["phone"].unwrap().a()));
+        assert_eq!(first["legacy"], None);
+        assert_eq!(first["offline"], None);
+        network.peers.reverse();
+        network.peers[0].hostname = Some("phone".into());
+        assert_eq!(first, colors(&network));
+    }
 
     fn member(id: &str, online: bool, path: DataPathReport) -> MemberReport {
         MemberReport {

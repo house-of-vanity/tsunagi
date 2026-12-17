@@ -71,3 +71,28 @@ fn legacy_local_agent_and_tray_operations_keep_their_discriminants() {
         [15, 1, b'x']
     );
 }
+
+#[test]
+fn profile_status_is_opt_in_and_leaves_existing_status_frames_unchanged() {
+    use tsunagi::ipc::{NetworkReport, PeerReport, StatusReport};
+    let mut report = StatusReport {
+        networks: vec![NetworkReport {
+            peers: vec![PeerReport::default(), PeerReport::default()],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let legacy = postcard::to_stdvec(&Response::Status(Box::new(report.clone()))).unwrap();
+    report.networks[0].peers[1].profile = Some([42; 32]);
+    assert_eq!(
+        legacy,
+        postcard::to_stdvec(&Response::Status(Box::new(report.clone()))).unwrap()
+    );
+    let extended = Response::StatusWithProfiles(Box::new(report));
+    let encoded = postcard::to_stdvec(&extended).unwrap();
+    assert_eq!(
+        postcard::from_bytes::<Response>(&encoded).unwrap(),
+        extended
+    );
+    assert!(postcard::from_bytes::<Response>(&encoded[..encoded.len() - 1]).is_err());
+}

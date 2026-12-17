@@ -134,7 +134,8 @@ async fn worker(
     notices: tokio::sync::broadcast::Sender<Notice>,
     ctx: egui::Context,
 ) {
-    refresh(&shared, &notices, &ctx).await;
+    let mut legacy = false;
+    refresh(&shared, &notices, &ctx, &mut legacy).await;
     loop {
         let interval = {
             let snapshot = lock(&shared);
@@ -148,7 +149,7 @@ async fn worker(
         };
         tokio::select! {
             _ = tokio::time::sleep(interval) => {
-                refresh(&shared, &notices, &ctx).await;
+                refresh(&shared, &notices, &ctx, &mut legacy).await;
             }
             command = rx.recv() => {
                 let Some(command) = command else { return };
@@ -160,7 +161,7 @@ async fn worker(
                         if let Err(e) = result { let _ = notices.send(Err(e.to_string())); }
                     }
                 }
-                refresh(&shared, &notices, &ctx).await;
+                refresh(&shared, &notices, &ctx, &mut legacy).await;
                 lock(&shared).busy = false;
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
             }
@@ -177,9 +178,10 @@ async fn refresh(
     shared: &Arc<Mutex<Snapshot>>,
     notices: &tokio::sync::broadcast::Sender<Notice>,
     ctx: &egui::Context,
+    legacy: &mut bool,
 ) {
     let socket = resolve_socket();
-    let status = ipc::request_status(&socket)
+    let status = ipc::request_profile_status(&socket, legacy)
         .await
         .map_err(|err| err.to_string());
     let (profiles, group) = if status.is_ok() {

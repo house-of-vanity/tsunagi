@@ -111,6 +111,7 @@ pub fn networks(
                     .peers
                     .iter()
                     .map(|peer| PeerReport {
+                        profile: peer.profile.map(|key| *key.as_bytes()),
                         agent_version: peer.agent_version.clone(),
                         data_error: peer.data_error.clone(),
                         endpoint_id: peer.endpoint_id.to_string(),

@@ -210,14 +210,14 @@ pub(super) fn roster(
             selected = (selected.as_deref() != Some(member.id)).then(|| member.id.to_owned());
         }
         let open = selected.as_deref() == Some(member.id);
-        if open || index % 2 == 0 {
+        if open || member.tint.is_some() || index % 2 == 0 {
             ui.painter().rect_filled(
                 row,
                 2.,
                 if open {
                     ui.visuals().widgets.hovered.weak_bg_fill
                 } else {
-                    ui.visuals().faint_bg_color
+                    member.tint.unwrap_or(ui.visuals().faint_bg_color)
                 },
             );
         }
@@ -327,7 +327,7 @@ fn details(
     forget: &mut Option<ForgetConfirm>,
 ) {
     egui::Frame::new()
-        .fill(ui.visuals().faint_bg_color)
+        .fill(member.tint.unwrap_or(ui.visuals().faint_bg_color))
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());

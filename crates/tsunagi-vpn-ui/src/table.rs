@@ -18,14 +18,29 @@ pub(crate) fn row(
     id: impl std::hash::Hash,
     widths: &[f32],
     stripe: bool,
+    cell: impl FnMut(usize, &mut egui::Ui),
+) {
+    row_with_bg(
+        ui,
+        id,
+        widths,
+        stripe.then_some(ui.visuals().faint_bg_color),
+        cell,
+    );
+}
+
+pub(crate) fn row_with_bg(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash,
+    widths: &[f32],
+    background: Option<egui::Color32>,
     mut cell: impl FnMut(usize, &mut egui::Ui),
 ) {
     let height = row_height(ui.ctx(), ui.style());
     let width = widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    if stripe {
-        ui.painter()
-            .rect_filled(rect, 2.0, ui.visuals().faint_bg_color);
+    if let Some(color) = background {
+        ui.painter().rect_filled(rect, 2.0, color);
     }
     let mut x = rect.left();
     for (column, width) in widths.iter().enumerate() {

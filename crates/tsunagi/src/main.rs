@@ -5490,6 +5490,7 @@ mod status_tests {
             relay_sent_via: 0,
             relay_received_via: 0,
             peers: vec![PeerReport {
+                profile: None,
                 uses_our_exit: false,
                 agent_version: None,
                 data_error: None,

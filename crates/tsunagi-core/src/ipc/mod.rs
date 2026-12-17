@@ -312,6 +312,8 @@ pub enum Request {
     DeviceGroup(crate::identity::GroupAction),
     /// Check whether an enabled network belongs to any profile on this agent.
     NetworkOwner(crate::NetworkId),
+    /// Optional status extension for local clients that group peers by profile.
+    StatusWithProfiles,
 }
 
 impl std::fmt::Debug for Request {
@@ -350,6 +352,7 @@ impl std::fmt::Debug for Request {
             Request::NetworkOwner(id) => write!(f, "NetworkOwner({id})"),
             Request::WatchTraffic => f.write_str("WatchTraffic"),
             Request::Status => f.write_str("Status"),
+            Request::StatusWithProfiles => f.write_str("StatusWithProfiles"),
             Request::SetBroadcast {
                 network_id,
                 enabled,
@@ -422,6 +425,45 @@ pub enum Response {
     DeviceGroup(crate::identity::DeviceGroup),
     /// Device and agent process serving the enabled network, including when parked.
     NetworkOwner(Option<(iroh::EndpointId, u32)>),
+    /// A v30 status snapshot and the verified keys of its peers in traversal order.
+    StatusWithProfiles(#[serde(with = "profile_status")] Box<StatusReport>),
+}
+
+// Keep the bytes of Status unchanged for installed v30 clients. This extension
+// is part of the same snapshot, so a reconnect cannot move a key to another row.
+mod profile_status {
+    use super::StatusReport;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        report: &StatusReport,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let keys: Vec<_> = report
+            .networks
+            .iter()
+            .flat_map(|net| net.peers.iter().map(|p| p.profile))
+            .collect();
+        (report, keys).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Box<StatusReport>, D::Error> {
+        let (mut report, keys) =
+            <(Box<StatusReport>, Vec<Option<[u8; 32]>>)>::deserialize(deserializer)?;
+        let peers = report.networks.iter_mut().flat_map(|n| &mut n.peers);
+        let mut keys = keys.into_iter();
+        for peer in peers {
+            peer.profile = keys
+                .next()
+                .ok_or_else(|| serde::de::Error::custom("Missing profile observation"))?;
+        }
+        if keys.next().is_some() {
+            return Err(serde::de::Error::custom("Excess profile observations"));
+        }
+        Ok(report)
+    }
 }
 
 /// The durable result of an offline-node cleanup.
@@ -970,6 +1012,9 @@ pub struct MemberReport {
 /// One control plane peer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerReport {
+    /// Public profile key verified for this peer on this network, if supplied.
+    #[serde(skip)]
+    pub profile: Option<[u8; 32]>,
     /// The connected member has selected this gateway, or recently sent exit traffic on a legacy session.
     #[serde(default)]
     pub uses_our_exit: bool,
@@ -1422,6 +1467,9 @@ where
             Err(reason) => Response::Error(reason),
         },
         Request::Status => Response::Status(Box::new(source.report().await)),
+        Request::StatusWithProfiles => {
+            Response::StatusWithProfiles(Box::new(source.report().await))
+        }
         Request::SetBroadcast {
             network_id,
             enabled,
@@ -1525,6 +1573,33 @@ pub async fn request_status(path: impl AsRef<Path>) -> Result<StatusReport> {
         Response::Error(reason) => Err(Error::Storage(reason)),
         other => Err(Error::Storage(format!("unexpected answer: {other:?}"))),
     }
+}
+
+/// Request the optional profile-aware status operation. Older v30 agents close
+/// the connection for an unknown operation, so retry the original read once.
+pub async fn request_profile_status(
+    path: impl AsRef<Path>,
+    legacy: &mut bool,
+) -> Result<StatusReport> {
+    let path = path.as_ref();
+    if !*legacy {
+        match exchange(path, &Request::StatusWithProfiles, EXCHANGE_TIMEOUT).await {
+            Ok(Response::StatusWithProfiles(report)) => return Ok(*report),
+            Ok(Response::Error(reason)) => return Err(Error::Storage(reason)),
+            Ok(_) => return Err(Error::Storage("Unexpected status response".into())),
+            Err(Error::Io { source, .. })
+                if matches!(
+                    source.kind(),
+                    std::io::ErrorKind::UnexpectedEof
+                        | std::io::ErrorKind::BrokenPipe
+                        | std::io::ErrorKind::ConnectionReset
+                ) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let result = request_status(path).await;
+    *legacy = result.is_ok();
+    result
 }
 
 /// Asks a running agent to answer to a different name.
