@@ -34,18 +34,36 @@ export function prepare(source = resolve(here, '../../../immich'), name = 'src',
     for (const [pattern, replacement] of edits) text = one(text, pattern, replacement);
     writeFileSync(file, text);
   };
+  // Limit the linker option to the Android cdylib and leave the rest of the
+  // pinned Rust workspace reusable across hosts and non-Android targets.
+  change('../native/crates/native_core_ffi/build.rs',
+    ['fn main() {', `fn main() {
+    if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("android")) {
+        println!("cargo:rustc-link-arg-cdylib=-Wl,-z,max-page-size=16384");
+    }`]);
+  change('../native/native_core/hook/build.dart',
+    ["  '$_crate/Cargo.toml',", "  '$_crate/Cargo.toml',\n  '$_crate/build.rs',"]);
   change('android/app/build.gradle',
     ['applicationId "app.alextran.immich"', 'applicationId "' + host + '.renshi"'],
     ['resValue "string", "app_name", "Immich"', 'resValue "string", "app_name", "Renshi"'],
     [/      applicationIdSuffix '.debug'\n/, ''],
     [/      def prNumber = [\s\S]*?\n      \}\n/, ''],
     ['buildConfigField "boolean", "PASSKEYS", "true"', 'buildConfigField "boolean", "PASSKEYS", "false"']);
-  change('android/app/src/main/AndroidManifest.xml',
+  const appLabel = preview ? 'Renshi Preview' : 'Renshi';
+  change('android/app/src/debug/AndroidManifest.xml',
+    ['android:label="Immich-Debug"', `android:label="${appLabel}"`]);
+  const manifest = 'android/app/src/main/AndroidManifest.xml';
+  change(manifest,
     ['  <queries>', '  <queries>\n    <package android:name="' + host + '" />'],
     ['android:usesCleartextTraffic="true"', 'android:usesCleartextTraffic="false"'],
     ['    <profileable android:shell="true" />', '    <meta-data android:name="cy.hexor.tsunagi.PLUGIN_API" android:value="1" />'],
     [/      <!-- immich:\/\/ URL scheme handling -->[\s\S]*?android:pathPrefix="\/oauth-callback" \/>[\s\S]*?<\/activity>/,
       '    </activity>']);
+  const manifestPath = join(mobile, manifest);
+  const intents = readFileSync(manifestPath, 'utf8')
+    .replaceAll('android:label="Upload to Immich"', `android:label="Upload to ${appLabel}"`)
+    .replaceAll('android:label="View in Immich"', `android:label="View in ${appLabel}"`);
+  writeFileSync(manifestPath, intents);
   change('android/app/src/main/kotlin/app/alextran/immich/MainActivity.kt',
     ['    flutterEngine.plugins.add(PasskeyPlugin())', '    flutterEngine.plugins.add(PasskeyPlugin())\n    RenshiBridge(this).attach(flutterEngine)']);
   change('lib/pages/login/login.page.dart',
@@ -89,6 +107,66 @@ class LoginForm extends ConsumerWidget {
     ['              ...SettingSection.visible(ref).map(', '              const SliverToBoxAdapter(child: RenshiSettings()),\n              ...SettingSection.visible(ref).map('],
     ['SettingSection.values.first', 'SettingSection.visible(ref).first'],
     ['      body: section.widget,', '      body: visibleInRenshi(section.name) ? section.widget : const RenshiSettings(),']);
+  change('lib/widgets/common/app_bar_dialog/app_bar_profile_info.dart',
+    ["import 'package:immich_mobile/providers/user.provider.dart';", `import 'package:immich_mobile/providers/user.provider.dart';
+import 'package:immich_mobile/providers/websocket.provider.dart';`],
+    ['        authState.userEmail,', `        ref.watch(websocketProvider.select((state) => state.isConnected)) ? context.t.online : context.t.offline,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,`]);
+  // Material ListTile caps trailing height regardless of the total tile height.
+  // Keep the title and description at the system text size. Only scale down
+  // the compact counter when its natural height exceeds the remaining space.
+  const fitCounter = ['            trailing: Column(', `            trailing: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,`];
+  change('lib/widgets/backup/backup_info_card.dart',
+    fitCounter,
+    ['            ),\n          ),\n\n          if (onTap', '              ),\n            ),\n          ),\n\n          if (onTap']);
+  change('lib/pages/backup/backup.page.dart',
+    ['const _RemainderCard(),', 'const RemainderCard(),'],
+    ['class _RemainderCard extends ConsumerWidget {\n  const _RemainderCard();',
+      'class RemainderCard extends ConsumerWidget {\n  const RemainderCard({super.key});'],
+    fitCounter,
+    ['            ),\n          ),\n          const Divider(height: 0),\n          const _PreparingStatus(),',
+      '              ),\n            ),\n          ),\n          const Divider(height: 0),\n          const _PreparingStatus(),'],
+    ['if (syncSuccess == null) {', 'if (syncSuccess != true || error == BackupError.syncFailed) {'],
+    ['if (syncSuccess == false) {', 'if (syncSuccess != true) {'],
+    ['      await backupNotifier.startForegroundBackup(currentUser.id);', `      if (mounted && ref.read(appConfigProvider).backup.enabled) {
+        await backupNotifier.startForegroundBackup(currentUser.id);
+      }`],
+    ['                  const _BackupFooter(),', `                  if (error == BackupError.syncFailed)
+                    Center(child: TextButton.icon(
+                      onPressed: startBackup,
+                      icon: const Icon(Icons.refresh),
+                      label: Text(context.t.retry),
+                    )),
+                  const _BackupFooter(),`]);
+  change('lib/pages/common/splash_screen.page.dart',
+    ["import 'package:immich_mobile/providers/app_life_cycle.provider.dart';", `import 'package:immich_mobile/platform/renshi.g.dart';
+import 'package:immich_mobile/presentation/renshi/session.dart';
+import 'package:immich_mobile/providers/api.provider.dart';
+import 'package:immich_mobile/providers/app_life_cycle.provider.dart';`],
+    ['      final infoProvider = ref.read(serverInfoProvider.notifier);', `      var restored = false;
+      try {
+        restored = await restoreSession(
+          ref.read(apiServiceProvider),
+          RenshiSession(apiUrl: endpoint, accessToken: accessToken),
+        );
+      } catch (_) {
+        log.warning('Could not restore the Tsunagi session');
+      }
+      if (!mounted || Store.tryGet(StoreKey.accessToken) != accessToken) {
+        return;
+      }
+      if (!restored) {
+        unawaited(context.router.replaceAll([const LoginRoute()]));
+        return;
+      }
+      final infoProvider = ref.read(serverInfoProvider.notifier);`],
+    [/        authNotifier\n            \.setOpenApiServiceEndpoint\(\)[\s\S]*?            \.then\(\n              \(sessionResumed\) async \{/,
+      `        authNotifier.saveAuthInfo(accessToken: accessToken).then(
+              (sessionResumed) async {`]);
   change('test/domain/services/background_worker_service_test.dart',
     ['useSequentialUpload: true,', 'useSequentialUpload: false,'],
     ["    test('syncs again and adds the uploads", `    test('retries an interrupted parallel batch before the next media change', () async {

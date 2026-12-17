@@ -17,6 +17,13 @@ background backup picked up two more files. All three SHA-256 checks matched
 the Windows originals. A read-only count returned five active assets, five
 thumbnails and five previews. Do not select personal albums on the user's behalf.
 
+The Android launcher shows **Renshi Preview**. A force-stop and cold start
+restored Photos without pairing again. The Pixel's Backup screen retained
+**RenshiTest**, backup enabled, 3 total, 3 backed up and 0 remaining.
+To repeat with one new photo, copy it into `Pictures/RenshiTest` on the
+phone or use **Share → Upload to Renshi Preview** for a manual upload.
+Reopen the app after a force-stop before testing background uploads.
+
 ## Source and build paths
 
 - Windows build and installer instructions live in `docs/renshi-windows.md`,

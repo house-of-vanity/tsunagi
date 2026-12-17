@@ -14,15 +14,24 @@ bool acceptEndpoint(String endpoint) {
       endpoint == 'http://127.0.0.1:${uri.port}/api';
 }
 
-Future<bool> validateSession(ApiService api, RenshiSession session) async {
+/// Restore the same scoped cookie used by the API, sync stream and upload
+/// workers before the router starts its normal server-side token validation.
+Future<bool> restoreSession(ApiService api, RenshiSession session) async {
   if (!acceptEndpoint(session.apiUrl) || session.accessToken.isEmpty) {
+    return false;
+  }
+  api.setEndpoint(session.apiUrl);
+  await api.setDeviceInfoHeader();
+  await NetworkRepository.setHeaders(const {}, [session.apiUrl], token: session.accessToken);
+  return true;
+}
+
+Future<bool> validateSession(ApiService api, RenshiSession session) async {
+  if (!await restoreSession(api, session)) {
     return false;
   }
   var authorized = false;
   try {
-    api.setEndpoint(session.apiUrl);
-    await api.setDeviceInfoHeader();
-    await NetworkRepository.setHeaders(const {}, [session.apiUrl], token: session.accessToken);
     final result = await api.authenticationApi.validateAccessToken().timeout(const Duration(seconds: 10));
     authorized = result?.authStatus == true;
     return authorized;

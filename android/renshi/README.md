@@ -26,6 +26,10 @@ The login form accepts an optional one-time code. The client checks the Tsunagi 
 
 The client waits for a verified provider at `content://<host-package>.renshi.bridge`. The call `session.v1` returns a bundle with `apiUrl` and `accessToken` for the active Tsunagi profile. The endpoint must match `http://127.0.0.1:<port>/api`. A working session requires a host-side gateway and a valid authenticated Immich session. The gateway must stay available for background uploads and enforce profile and device authorization. The current client does not implement that host service or issue credentials. Absent or incompatible providers leave the pairing page visible.
 
+On restart Renshi restores the saved token in Immich's Android cookie jar before opening the timeline. Immich still validates it with the server. An existing session keeps its sync cursor. The profile subtitle reports the live WebSocket state. The underlying profile ID and account email stay unchanged.
+
+If remote sync fails, **Retry** on the backup screen requests a fresh sync. Uploads start only after a successful sync and while backup remains enabled. This lets users retry a connection without toggling their backup preference.
+
 The mobile and tablet settings menus filter managed sections by stable enum name, so new upstream sections remain visible by default. Backup retains the Immich Drift candidate query, MediaStore observer and WorkManager jobs. Background uploads now reuse the bounded three-worker pool and request a retry after a cancelled batch. Recovery works at file boundaries. No new byte-range resume protocol is introduced.
 
 To change the Immich version, update the tag and commit in `prepare.mjs`, verify the generator checksum, and rerun the tests. Each transformation requires a single matching anchor. Review changes to login, background workers and settings before shipping a new revision. Follow the upstream AGPL terms when distributing the derived APK and its corresponding source.

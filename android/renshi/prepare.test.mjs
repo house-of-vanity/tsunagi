@@ -27,6 +27,21 @@ test('pinned Android overlay is separate, signable and uses Tsunagi for pairing'
   assert.doesNotMatch(form, /serverEndpointController|passwordController/);
   assert.match(form, /syncLocal\(full: true\)/);
   assert.match(read('lib/pages/common/settings.page.dart'), /visibleInRenshi/);
+  const profile = read('lib/widgets/common/app_bar_dialog/app_bar_profile_info.dart');
+  assert.doesNotMatch(profile, /authState\.userEmail/);
+  assert.match(profile, /websocketProvider\.select/);
+  assert.match(profile, /context\.t\.online : context\.t\.offline/);
+  const splash = read('lib/pages/common/splash_screen.page.dart');
+  assert.match(splash, /await restoreSession\([\s\S]*authNotifier\.saveAuthInfo\(accessToken: accessToken\)\.then/);
+  assert.doesNotMatch(splash, /setOpenApiServiceEndpoint\(/);
+  const backupPage = read('lib/pages/backup/backup.page.dart');
+  assert.match(backupPage, /class RemainderCard extends ConsumerWidget[\s\S]*trailing: FittedBox\(/);
+  const nativeFfi = read('../native/crates/native_core_ffi/build.rs');
+  assert.match(nativeFfi, /CARGO_CFG_TARGET_OS[\s\S]*"android"[\s\S]*cargo:rustc-link-arg-cdylib=-Wl,-z,max-page-size=16384/);
+  assert.match(read('../native/native_core/hook/build.dart'), /\$_crate\/build\.rs/);
+  assert.doesNotMatch(backupPage, /if \(syncSuccess == null\)/);
+  assert.match(backupPage, /syncSuccess != true[\s\S]*await backupSyncManager\.syncRemote\(\)/);
+  assert.match(backupPage, /context\.t\.retry/);
   const backup = read('lib/domain/services/background_worker.service.dart');
   assert.match(backup, /useSequentialUpload: false/);
   assert.match(backup, /failed > 0 \|\| _cancellationToken.isCompleted/);
@@ -45,6 +60,10 @@ test('pinned Android overlay is separate, signable and uses Tsunagi for pairing'
 test('preview package can coexist with release and still verifies its own host', () => {
   const root = prepare(process.env.IMMICH_SOURCE, 'test', true);
   const read = path => readFileSync(root + '/mobile/android/app/' + path, 'utf8');
+  assert.match(read('src/debug/AndroidManifest.xml'), /android:label="Renshi Preview"/);
+  const manifest = read('src/main/AndroidManifest.xml');
+  assert.doesNotMatch(manifest, /android:label="[^"]*Immich"/);
+  assert.match(manifest, /android:label="Upload to Renshi Preview"/);
   assert.match(read('build.gradle'), /applicationId "cy\.hexor\.tsunagi\.preview\.renshi"/);
   assert.match(read('src/main/AndroidManifest.xml'), /package android:name="cy\.hexor\.tsunagi\.preview"/);
   const bridge = read('src/main/kotlin/app/alextran/immich/RenshiBridge.kt');

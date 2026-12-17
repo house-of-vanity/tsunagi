@@ -6,16 +6,67 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:http/io_client.dart';
 import 'package:immich_mobile/infrastructure/repositories/network.repository.dart';
+import 'package:immich_mobile/pages/backup/backup.page.dart';
 import 'package:immich_mobile/platform/network_api.g.dart';
 import 'package:immich_mobile/platform/renshi.g.dart';
 import 'package:immich_mobile/presentation/renshi/login.dart';
 import 'package:immich_mobile/presentation/renshi/session.dart';
 import 'package:immich_mobile/presentation/renshi/settings.dart';
+import 'package:immich_mobile/providers/backup/backup.provider.dart';
+import 'package:immich_mobile/providers/sync_status.provider.dart';
 import 'package:immich_mobile/services/api.service.dart';
+import 'package:immich_mobile/utils/upload_speed_calculator.dart';
+import 'package:immich_mobile/widgets/backup/backup_info_card.dart';
+
+import 'providers/backup/backup_provider_test.dart' show MockBackgroundUploadService, MockForegroundUploadService;
+import 'widget_tester_extensions.dart';
 
 class _LoopbackHttp extends HttpOverrides {}
 
 void main() {
+  testWidgets('the separate Remainder tile fits while remote sync is spinning', (tester) async {
+    await tester.pumpConsumerWidget(
+      const MediaQuery(
+        data: MediaQueryData(textScaler: TextScaler.linear(1.5)),
+        child: Center(child: SizedBox(width: 312, child: RemainderCard())),
+      ),
+      overrides: [
+        backupProvider.overrideWith(
+          (_) => BackupNotifier(MockForegroundUploadService(), MockBackgroundUploadService(), UploadSpeedManager()),
+        ),
+      ],
+    );
+    final scope = ProviderScope.containerOf(tester.element(find.byType(RemainderCard)), listen: false);
+    scope.read(syncStatusProvider.notifier).startRemoteSync();
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byType(ListTile), findsNWidgets(2));
+    scope.read(syncStatusProvider.notifier).completeRemoteSync();
+    await tester.pumpAndSettle();
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+
+  testWidgets('backup counters fit narrow screens with large text', (tester) async {
+    for (final scale in [1.15, 1.5, 2.0]) {
+      await tester.pumpConsumerWidget(
+        MediaQuery(
+          data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+          child: const Center(
+            child: SizedBox(
+              width: 312,
+              child: BackupInfoCard(title: 'Pending', subtitle: 'Photos to upload', info: '3,000'),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.text('3,000'), findsOneWidget);
+      final card = tester.getRect(find.byType(Card));
+      expect(card.contains(tester.getRect(find.text('3,000')).center), isTrue);
+    }
+  });
+
   test('a delegated session populates the native cookie jar before validation and clears it on denial', () async {
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     const channel = 'dev.flutter.pigeon.immich_mobile.NetworkApi';
@@ -43,10 +94,16 @@ void main() {
     });
     try {
       final session = RenshiSession(apiUrl: url, accessToken: 'test');
+      final restarted = ApiService();
+      expect(await restoreSession(restarted, RenshiSession(apiUrl: 'http://example.org/api', accessToken: 'test')), isFalse);
+      expect(await restoreSession(restarted, session), isTrue);
+      expect(restarted.apiClient.basePath, url);
+      expect((await restarted.authenticationApi.validateAccessToken())?.authStatus, isTrue);
       expect(await validateSession(ApiService(), session), isTrue);
       status = false;
       expect(await validateSession(ApiService(), session), isFalse);
       expect(requests, [
+        [{}, [url], 'test'], 'POST /api/auth/validateToken',
         [{}, [url], 'test'], 'POST /api/auth/validateToken',
         [{}, [url], 'test'], 'POST /api/auth/validateToken', 'clear',
       ]);
