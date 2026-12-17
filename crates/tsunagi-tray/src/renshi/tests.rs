@@ -2,6 +2,53 @@
 use super::*;
 
 #[test]
+fn photo_tile_keeps_setup_and_version_details_in_the_tooltip() {
+    let ctx = egui::Context::default();
+    for (state, caption) in [
+        (State::Ready, "Running"),
+        (State::Stopped, "Stopped"),
+        (State::DatabaseRequired, "Setup required"),
+        (State::RequiresVpn, "Setup required"),
+        (State::Failed, "Stopped"),
+    ] {
+        let frame = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(490., 110.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let area = ui.available_rect_before_wrap();
+                    let row = ui.horizontal(|ui| {
+                        summary(ui, state, "v4.0.0-rc.0");
+                        ui.small_button("Pair device").on_hover_text("Pair");
+                    });
+                    assert!(area.contains_rect(row.response.rect));
+                    assert!(row.response.rect.height() < 32.);
+                });
+            },
+        );
+        let labels: Vec<_> = frame
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.contains(&caption));
+        assert!(
+            !labels
+                .iter()
+                .any(|t| t.contains("RENSHI_") || t.contains("rc.0"))
+        );
+    }
+}
+
+#[test]
 fn progress_stays_in_its_profile_and_incomplete_updates_are_ignored() {
     let dir = tempfile::tempdir().unwrap();
     let profile = [3; 32];

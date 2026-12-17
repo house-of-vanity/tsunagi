@@ -117,7 +117,8 @@ impl Client {
         std::thread::Builder::new()
             .name("renshi".into())
             .spawn(move || {
-                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
                     .enable_all()
                     .build()
                 else {
@@ -319,7 +320,9 @@ async fn reconcile(
     if *network == Some(Network::Failed(profile)) {
         return status(State::NetworkError);
     }
-    let (state, url) = supervisor.poll(profile).await;
+    let (state, url) = supervisor
+        .poll(profile, command == Some(Command::Open))
+        .await;
     if matches!(state, State::Failed | State::DatabaseRequired) {
         return status(state);
     }
@@ -363,6 +366,47 @@ pub(crate) struct Panel<'a> {
     pub snapshot: &'a crate::agent::Snapshot,
 }
 
+fn summary(ui: &mut egui::Ui, state: State, reference: &str) {
+    use egui::Color32;
+    let (label, color) = match state {
+        State::Ready => ("Running", Color32::from_rgb(89, 190, 143)),
+        State::Stopped | State::Failed => ("Stopped", ui.visuals().weak_text_color()),
+        State::Waiting | State::Starting => ("Starting", ui.visuals().hyperlink_color),
+        _ => ("Setup required", Color32::from_rgb(225, 170, 72)),
+    };
+    let title = ui.strong("Renshi");
+    let (mark, dot) = ui.allocate_exact_size(egui::Vec2::splat(10.), egui::Sense::hover());
+    if matches!(state, State::Waiting | State::Starting) {
+        egui::Spinner::new().size(10.).paint_at(ui, mark);
+    } else {
+        ui.painter().circle_filled(mark.center(), 3.4, color);
+    }
+    let text = ui.label(
+        egui::RichText::new(label)
+            .small()
+            .color(ui.visuals().text_color()),
+    );
+    title.union(dot).union(text).on_hover_ui(|ui| {
+        ui.set_max_width(260.);
+        ui.strong(format!("Renshi · Immich {reference}"));
+        ui.label(match state {
+            State::Ready => "Your library is available on this computer.",
+            State::Stopped => "Choose Start to run the library for this profile.",
+            State::Waiting => "Waiting for the local Tsunagi agent.",
+            State::Starting => "Starting the library and checking the local API.",
+            State::RequiresVpn => "Enable VPN in Plugins to start the library.",
+            State::NetworkError => "Could not create the photo network. Check VPN and retry.",
+            State::DatabaseRequired => {
+                "Set RENSHI_DB_URL to a dedicated PostgreSQL database and restart the tray."
+            }
+            State::NeedsSetup => "Waiting for a library account for this Tsunagi profile.",
+            State::Failed => {
+                "Immich stopped unexpectedly. Check the bundle and database connection, then retry."
+            }
+        });
+    });
+}
+
 impl PluginUi for Panel<'_> {
     fn id(&self) -> &'static str {
         "renshi"
@@ -380,69 +424,42 @@ impl PluginUi for Panel<'_> {
         let state = current.as_ref().map_or(State::Waiting, |s| s.state);
         tiles.tile("library", |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.strong("Renshi");
-                ui.small(self.client.reference.as_ref())
-                    .on_hover_text("Immich version");
-                let action = match state {
-                    State::Ready => Some(("Open Immich", Command::Open)),
-                    State::Stopped => Some(("Start", Command::Start)),
-                    State::NetworkError | State::Failed => Some(("Retry", Command::Start)),
-                    _ => None,
-                };
-                if let Some((label, command)) = action
-                    && ui.small_button(label).clicked()
-                {
-                    self.client.send(profile, command);
-                }
-                match state {
-                    State::Starting => {
-                        ui.spinner();
-                        ui.small("Starting Immich…");
+                summary(ui, state, self.client.reference.as_ref());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let action = match state {
+                        State::Ready => Some(("Open Immich", Command::Open)),
+                        State::Stopped => Some(("Start", Command::Start)),
+                        State::NetworkError | State::Failed => Some(("Retry", Command::Start)),
+                        _ => None,
+                    };
+                    if let Some((label, command)) = action
+                        && ui.small_button(label).clicked()
+                    {
+                        self.client.send(profile, command);
                     }
-                    State::Waiting => {
-                        ui.weak("Waiting for tray…");
+                    if matches!(state, State::Ready | State::Starting | State::NeedsSetup)
+                        && ui.small_button("Stop").clicked()
+                    {
+                        self.client.send(profile, Command::Stop);
                     }
-                    State::RequiresVpn => {
-                        ui.weak("Enable VPN in Plugins");
-                    }
-                    State::DatabaseRequired => {
-                        ui.small("Set RENSHI_DB_URL and restart the tray")
-                            .on_hover_text(format!(
-                                "For this profile use RENSHI_DB_URL_{}",
-                                hex::encode(profile)
-                            ));
-                    }
-                    State::NeedsSetup => {
-                        ui.small("Waiting for profile provisioning");
-                    }
-                    State::Failed => {
-                        ui.small("Check bundle and database");
-                    }
-                    State::NetworkError => {
-                        ui.small("Could not create VPN");
-                    }
-                    _ => {}
-                }
-                if matches!(state, State::Ready | State::Starting | State::NeedsSetup)
-                    && ui.small_button("Stop").clicked()
-                {
-                    self.client.send(profile, Command::Stop);
-                }
-                if let Some(Ok(group)) = &self.snapshot.group {
-                    ui.add_enabled_ui(!self.snapshot.busy, |ui| {
-                        ui.menu_button("Pair device", |ui| {
-                            ui.set_width((ui.ctx().screen_rect().width() - 24.).clamp(160., 280.));
-                            let id = ui.make_persistent_id("renshi-pair");
-                            let mut menu = ui
-                                .data_mut(|d| d.get_temp::<tsunagi_ui::pairing::GroupMenu>(id))
-                                .unwrap_or_default();
-                            if let Some(action) = menu.contents(ui, group) {
-                                self.agent.change_group(action);
-                            }
-                            ui.data_mut(|d| d.insert_temp(id, menu));
+                    if let Some(Ok(group)) = &self.snapshot.group {
+                        ui.add_enabled_ui(!self.snapshot.busy, |ui| {
+                            ui.menu_button("Pair device", |ui| {
+                                ui.set_width(
+                                    (ui.ctx().screen_rect().width() - 24.).clamp(160., 280.),
+                                );
+                                let id = ui.make_persistent_id("renshi-pair");
+                                let mut menu = ui
+                                    .data_mut(|d| d.get_temp::<tsunagi_ui::pairing::GroupMenu>(id))
+                                    .unwrap_or_default();
+                                if let Some(action) = menu.contents(ui, group) {
+                                    self.agent.change_group(action);
+                                }
+                                ui.data_mut(|d| d.insert_temp(id, menu));
+                            });
                         });
-                    });
-                }
+                    }
+                });
             });
             if let Some(p) = current.and_then(|s| s.progress) {
                 let speed = p.bytes_per_second as f64 / 1_048_576.;
