@@ -3,6 +3,19 @@ use super::*;
 use std::io::Read;
 
 #[test]
+fn move_requests_only_restart_their_own_ready_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    fs::write(a.with_extension("move"), []).unwrap();
+    assert!(move_requested(&a, &Readiness::Ready));
+    assert!(!move_requested(&a, &Readiness::Pending));
+    assert!(!move_requested(&b, &Readiness::Ready));
+    fs::rename(a.with_extension("move"), a.with_extension("moving")).unwrap();
+    assert!(!move_requested(&a, &Readiness::Ready));
+}
+
+#[test]
 fn healthy_checks_reset_the_grace_period_after_a_long_running_session() {
     let now = std::time::Instant::now();
     let mut grace = HealthWindow(now - Duration::from_secs(3600));
@@ -10,6 +23,18 @@ fn healthy_checks_reset_the_grace_period_after_a_long_running_session() {
     grace.healthy(now);
     assert!(grace.pending(now + Duration::from_secs(5)));
     assert!(!grace.pending(now + Duration::from_secs(301)));
+}
+
+#[test]
+fn library_identity_is_stable_across_transport_key_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (key, library) = auth::preview_identity(dir.path()).unwrap();
+    assert!(*key != library);
+    fs::remove_file(dir.path().join("preview.key")).unwrap();
+    let (new_key, same) = auth::preview_identity(dir.path()).unwrap();
+    assert!(*key != *new_key && same == library);
+    fs::write(dir.path().join("library.id"), [3; 7]).unwrap();
+    assert!(auth::preview_identity(dir.path()).is_err());
 }
 
 #[test]
@@ -173,6 +198,11 @@ async fn launch_waits_for_job_and_closes_the_child_on_stop() {
         include_bytes!("../immich/login.mjs"),
     )
     .unwrap();
+    std::fs::write(
+        root.join("storage.mjs"),
+        include_bytes!("../immich/storage.mjs"),
+    )
+    .unwrap();
     std::fs::write(root.join("launch.cjs"), r#"
 const env = process.env;
 if (env.IMMICH_HOST !== "127.0.0.1" || env.RENSHI_WAIT_FOR_START !== "1" ||
@@ -180,6 +210,8 @@ if (env.IMMICH_HOST !== "127.0.0.1" || env.RENSHI_WAIT_FOR_START !== "1" ||
 process.stdin.once("data", async (line) => {
     if (line.toString() !== "start\n") process.exit(2);
     const {Login} = await import('./login.mjs');
+    const {prepareStorage} = await import('./storage.mjs');
+    await prepareStorage(env.RENSHI_DATA_DIR);
     const login = new Login(Buffer.from(env.RENSHI_AUTH_KEY, 'hex'), env.RENSHI_PROFILE, env.IMMICH_PORT);
     require("node:http").createServer(async (req, res) => {
         if (req.url === '/api/auth/renshi') {
@@ -195,8 +227,15 @@ process.stdin.once("data", async (line) => {
 process.stdin.on("end", () => {require("fs").writeFileSync("stopped","ok");process.exit(0)});
 "#).unwrap();
     let bundle = Bundle::load(root.into()).unwrap();
-    let mut process =
-        Process::launch(&bundle, root, [1; 32], "postgresql://test@localhost/test").unwrap();
+    let mut process = Process::launch(
+        &bundle,
+        root,
+        [1; 32],
+        "postgresql://test@localhost/test",
+        &[2; 32],
+        None,
+    )
+    .unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         while probe(process.port).await != Readiness::Ready {
             assert!(process.child.try_wait().unwrap().is_none());
@@ -214,4 +253,36 @@ process.stdin.on("end", () => {require("fs").writeFileSync("stopped","ok");proce
     drop(process);
     assert_eq!(std::fs::read(root.join("stopped")).unwrap(), b"ok");
     assert_ne!(probe(port).await, Readiness::Ready);
+    let dest = tempfile::tempdir().unwrap();
+    let data = root.join(hex::encode([1; 32]));
+    let media = data.join("library");
+    fs::create_dir_all(&media).unwrap();
+    fs::write(media.join("sample"), b"original").unwrap();
+    fs::write(
+        data.with_extension("move"),
+        serde_json::to_vec(&serde_json::json!({
+            "kind":"media","source":media,"target":dest.path()
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut restarted = Process::launch(
+        &bundle,
+        root,
+        [1; 32],
+        "postgresql://test@localhost/test",
+        &[2; 32],
+        Some(port),
+    )
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while probe(port).await != Readiness::Ready {
+            assert!(restarted.child.try_wait().unwrap().is_none());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(fs::read(dest.path().join("sample")).unwrap(), b"original");
+    assert_eq!(fs::read(media.join("sample")).unwrap(), b"original");
 }

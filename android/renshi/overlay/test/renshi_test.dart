@@ -18,6 +18,7 @@ import 'package:immich_mobile/providers/sync_status.provider.dart';
 import 'package:immich_mobile/services/api.service.dart';
 import 'package:immich_mobile/utils/upload_speed_calculator.dart';
 import 'package:immich_mobile/widgets/backup/backup_info_card.dart';
+import 'package:immich_ui/immich_ui.dart' show SettingsActionTile, SettingsCard;
 
 import 'providers/backup/backup_provider_test.dart' show MockBackgroundUploadService, MockForegroundUploadService;
 import 'widget_tester_extensions.dart';
@@ -25,16 +26,18 @@ import 'widget_tester_extensions.dart';
 class _LoopbackHttp extends HttpOverrides {}
 
 void main() {
-  testWidgets('phone settings can mix Immich cards with the Tsunagi pairing tile', (tester) async {
+  testWidgets('Tsunagi uses the standard phone settings card and subpage', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpConsumerWidget(const SettingsPage());
     expect(tester.takeException(), isNull);
-    await tester.scrollUntilVisible(find.byType(RenshiSettings), 250);
-    expect(find.text('Tsunagi'), findsOneWidget);
-    expect(find.text('Pair a device'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Tsunagi'), 250);
+    expect(find.widgetWithText(SettingsCard, 'Tsunagi'), findsOneWidget);
+    expect(find.byType(RenshiSettings), findsNothing);
+    await tester.pumpConsumerWidget(const SettingsSubPage(SettingSection.tsunagi));
+    expect(find.widgetWithText(SettingsActionTile, 'Pair a device'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

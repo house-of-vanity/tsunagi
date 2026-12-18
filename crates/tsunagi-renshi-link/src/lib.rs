@@ -5,15 +5,25 @@ use iroh::{
     Endpoint, EndpointAddr, EndpointId,
     endpoint::{Connection, presets},
 };
-use std::{io, net::Ipv4Addr, sync::Arc, time::Duration};
+use std::{
+    io,
+    net::Ipv4Addr,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::watch,
     task::JoinSet,
     time::timeout,
 };
+use tsunagi::mesh::{Plugin, Resource, Role, Selection};
 use zeroize::Zeroizing;
-const ALPN: &[u8] = b"tsunagi/renshi-preview/1";
+// v2 prefixes the login response with the library identifier. Never downgrade
+// a client to a protocol that cannot check its existing library binding.
+const ALPN: &[u8] = b"tsunagi/renshi-preview/2";
+const PHOTOS: Plugin = Plugin("renshi");
 const CONNECT: Duration = Duration::from_secs(12);
 const MAX_TOKEN: usize = 8192;
 const MAX_STREAMS: usize = 48;
@@ -37,7 +47,7 @@ async fn preview_endpoint(
 
 /// Reuse the profile's pinned identity and LAN port. The local Immich
 /// process still uses a fresh loopback port and login on each startup.
-pub async fn serve(identity: Zeroizing<[u8; 32]>, port: u16, token: String) {
+pub async fn serve(identity: Zeroizing<[u8; 32]>, library: [u8; 32], port: u16, token: String) {
     let token = Zeroizing::new(token);
     let Some(peer) = std::env::var("RENSHI_PREVIEW_PEER")
         .ok()
@@ -65,11 +75,11 @@ pub async fn serve(identity: Zeroizing<[u8; 32]>, port: u16, token: String) {
         return;
     };
     if tokio::fs::write(file, data).await.is_ok() {
-        accept(host, peer, port, token).await;
+        accept(host, peer, port, PHOTOS.resource(library), token).await;
     }
 }
 
-async fn accept(host: Endpoint, peer: EndpointId, port: u16, key: Key) {
+async fn accept(host: Endpoint, peer: EndpointId, port: u16, library: Resource, key: Key) {
     let token = Arc::new(key);
     let mut tasks = JoinSet::new();
     loop {
@@ -93,7 +103,11 @@ async fn accept(host: Endpoint, peer: EndpointId, port: u16, key: Key) {
                                     let mut kind = [0];
                                     if !matches!(timeout(CONNECT,recv.read_exact(&mut kind)).await, Ok(Ok(_))) {return}
                                     match kind[0] {
-                                        0 => { let _=send.write_all(token.as_bytes()).await; let _=send.finish(); }
+                                        0 => {
+                                            if send.write_all(&library.id).await.is_err() {return}
+                                            let _=send.write_all(token.as_bytes()).await;
+                                            let _=send.finish();
+                                        }
                                         1 => {
                                             let Ok(mut api)=TcpStream::connect((Ipv4Addr::LOCALHOST,port)).await else {return};
                                             let mut pair=tokio::io::join(recv,send);
@@ -111,11 +125,16 @@ async fn accept(host: Endpoint, peer: EndpointId, port: u16, key: Key) {
     }
 }
 
-async fn authorize(phone: &Endpoint, addr: EndpointAddr) -> io::Result<(Connection, Key)> {
+async fn authorize(
+    phone: &Endpoint,
+    addr: EndpointAddr,
+) -> io::Result<(Connection, Resource, Key)> {
     let conn = phone.connect(addr, ALPN).await.map_err(io::Error::other)?;
     let (mut send, mut recv) = conn.open_bi().await.map_err(io::Error::other)?;
     send.write_all(&[0]).await.map_err(io::Error::other)?;
     send.finish().map_err(io::Error::other)?;
+    let mut id = [0; 32];
+    recv.read_exact(&mut id).await.map_err(io::Error::other)?;
     let body = recv
         .read_to_end(MAX_TOKEN)
         .await
@@ -124,7 +143,38 @@ async fn authorize(phone: &Endpoint, addr: EndpointAddr) -> io::Result<(Connecti
     if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok((conn, token))
+    Ok((conn, PHOTOS.resource(id), token))
+}
+
+// Called only after mutual Iroh authentication against the configured peer.
+// The path is fixed by the local app and is never derived from an offer.
+async fn remember(path: &Path, library: Resource) -> io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let saved = match tokio::fs::File::open(path).await {
+        Ok(mut file) => {
+            if file.metadata().await?.len() != 32 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let mut id = [0; 32];
+            file.read_exact(&mut id).await?;
+            Some(PHOTOS.resource(id))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    if PHOTOS.select(saved, [Role::Server(library)]) != Selection::Selected(library) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    if saved.is_none() {
+        let mut file = tokio::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(path)
+            .await?;
+        file.write_all(&library.id).await?;
+        file.sync_all().await?;
+    }
+    Ok(())
 }
 
 async fn forward(listener: &TcpListener, conn: Connection) {
@@ -165,6 +215,7 @@ impl Loopback {
         self,
         phone: Endpoint,
         addr: EndpointAddr,
+        binding: PathBuf,
         session: watch::Sender<Option<Arc<Zeroizing<String>>>>,
     ) {
         while !session.is_closed() {
@@ -172,7 +223,9 @@ impl Loopback {
                 _ = session.closed() => return,
                 result = timeout(CONNECT, authorize(&phone, addr.clone())) => result,
             };
-            if let Ok(Ok((conn, key))) = result {
+            if let Ok(Ok((conn, library, key))) = result
+                && remember(&binding, library).await.is_ok()
+            {
                 session.send_replace(Some(Arc::new(key)));
                 tokio::select! { _=session.closed()=>return, _=forward(&self.0,conn)=>{} }
                 session.send_replace(None);

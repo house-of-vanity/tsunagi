@@ -6590,7 +6590,9 @@ version = "0.1.0"
 dependencies = [
  "iroh",
  "serde_json",
+ "tempfile",
  "tokio",
+ "tsunagi-core",
  "zeroize",
 ]
 

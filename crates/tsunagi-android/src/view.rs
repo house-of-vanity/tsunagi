@@ -190,7 +190,7 @@ impl Phone {
             self.installed = installed;
         }
         self.extensions
-            .set_available(installed.packages(), Some(installed.renshi));
+            .set_available(installed.packages(), Some(installed.renshi.is_some()));
     }
 
     /// Accept text returned by the camera or clipboard only on the pairing page.
@@ -561,7 +561,7 @@ impl Phone {
                             self.group_pending.is_some() || self.group_action.is_some(),
                             installed,
                             |ui| {
-                                if let Some(reason) = self.installed.renshi_blocker(saved) {
+                                if let Some(reason) = self.installed.renshi_blocker() {
                                     tsunagi_ui::pairing::missing(ui, "Renshi", reason);
                                 } else if ui.button("Open Renshi").clicked() {
                                     system = Some(SystemAction::OpenRenshi);
@@ -648,7 +648,7 @@ impl Phone {
                                         "Requires the Airs plugin",
                                     );
                                 }
-                                if let Some(reason) = self.installed.renshi_blocker(saved) {
+                                if let Some(reason) = self.installed.renshi_blocker() {
                                     tsunagi_ui::pairing::missing(ui, "Renshi", reason);
                                 } else if ui.button("Open Renshi").clicked() {
                                     open = Some(SystemAction::OpenRenshi);

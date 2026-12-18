@@ -103,10 +103,10 @@ class LoginForm extends ConsumerWidget {
     ["import 'package:immich_mobile/data/store.dart';\n", ''],
     ["import 'package:immich_mobile/providers/auth.provider.dart';", "import 'package:immich_mobile/presentation/renshi/settings.dart';"],
     [/    final isLoggedIn = [\s\S]*?    return values\.where\(.*\);/, '    return values.where((section) => visibleInRenshi(section.name));'],
-    // The inferred List<SettingsCard> rejects a ListTile even through List<Widget>.
-    ['SettingSection.visible(ref)\n        .expand(', 'SettingSection.visible(ref)\n        .expand<Widget>('],
-    ['    settings.add(', '    settings.add(const RenshiSettings());\n    settings.add('],
-    ['              ...SettingSection.visible(ref).map(', '              const SliverToBoxAdapter(child: RenshiSettings()),\n              ...SettingSection.visible(ref).map('],
+    ['  beta(Icons.sync_outlined);', '  tsunagi(Icons.devices_outlined),\n  beta(Icons.sync_outlined);'],
+    ['    SettingSection.beta => t.sync_status,', "    SettingSection.tsunagi => 'Tsunagi',\n    SettingSection.beta => t.sync_status,"],
+    ['    SettingSection.beta => t.sync_status_subtitle,', "    SettingSection.tsunagi => 'Pair a device',\n    SettingSection.beta => t.sync_status_subtitle,"],
+    ['    SettingSection.beta => const SyncStatusAndActions(),', '    SettingSection.tsunagi => const RenshiSettings(),\n    SettingSection.beta => const SyncStatusAndActions(),'],
     ['SettingSection.values.first', 'SettingSection.visible(ref).first'],
     ['      body: section.widget,', '      body: visibleInRenshi(section.name) ? section.widget : const RenshiSettings(),']);
   change('lib/widgets/common/app_bar_dialog/app_bar_profile_info.dart',

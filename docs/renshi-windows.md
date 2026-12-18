@@ -1,5 +1,33 @@
 # Renshi on Windows x64
 
+The tray runs this profile's library independently of the VPN plugin.
+Open **Renshi → Open Immich** in the tray, then **Settings → Tsunagi**.
+Choose **Change folder** next to **Photos and videos** or **Renshi profile**.
+Select an empty private folder on a local disk with enough room for a full
+copy. Windows asks for confirmation with both paths. Cancelling leaves the
+running library alone. Keep the tray running while it pauses the server,
+copies and verifies the files, switches folders and restarts the server.
+
+The media folder contains originals under `upload`, previews, transcodes and
+other Immich storage. The profile includes private keys, models, the local
+queue and the media folder unless it was moved separately. External
+PostgreSQL stays where it is. Never share the profile directory.
+
+The desktop ticket exchange supplies a proof bound to the session cookie,
+profile and local port. Normal Immich authorization is also required. The
+browser can request a native picker for one of two roles. It never supplies
+a path. The mobile session never receives Windows paths.
+
+The tray releases the worker job before the next bootstrap processes the
+confirmed request. Windows directory junctions keep paths in PostgreSQL
+and pending jobs stable. Do not remove the junctions under the original
+profile. The settings page resolves them to show actual disk locations.
+After a crash during the switch, startup restores a missing original from
+its `.renshi-previous` sibling. A failed or interrupted copy can leave
+partial files in the destination. Check both locations before retrying,
+and choose an empty folder. Changed files left behind during cleanup are
+never deleted recursively.
+
 The optional photo component lives below the tray in the Inno Setup component tree.
 Its files go under `{app}\renshi`. The tray owns a single process tree per active
 profile. The desktop agent retains its usual service lifetime.

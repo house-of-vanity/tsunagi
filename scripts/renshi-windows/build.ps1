@@ -82,6 +82,7 @@ $file.Replace("regex(/^\//, 'Must be an absolute path')", "refine(isAbsolute, 'M
 Invoke-MiseTask run //server:install --filter immich-web --filter @immich/sdk --filter @immich/plugin-sdk --filter @immich/plugin-core --filter @immich/native-core
 Invoke-MiseTask run //:plugins
 $env:IMMICH_BUILD='v4.0.0-rc.0'
+Invoke-MiseTask exec '--' node "$PSScriptRoot\..\..\crates\tsunagi-renshi\immich\web.mjs" $src
 Invoke-MiseTask run //web:build
 
 # The upstream walkrs npm tarball contains no Windows binary.

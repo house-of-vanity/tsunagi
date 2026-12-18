@@ -14,6 +14,10 @@ class ConsentActivity : Activity() {
         if (consent == null) {
             setResult(RESULT_OK)
             finish()
+        } else if (intent.getBooleanExtra("checkOnly", false)) {
+            // Starting the host or a companion must not request VPN permission.
+            setResult(RESULT_FIRST_USER)
+            finish()
         } else startActivityForResult(consent, 1)
     }
 

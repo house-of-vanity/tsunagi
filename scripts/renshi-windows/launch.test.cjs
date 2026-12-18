@@ -9,6 +9,7 @@ const config = {
   RENSHI_DATA_DIR: path.resolve('profile with spaces'),
   RENSHI_PROFILE: 'ab'.repeat(32),
   RENSHI_AUTH_KEY: 'cd'.repeat(32),
+  RENSHI_FOLDER_KEY: 'ab'.repeat(32),
   RENSHI_DEMO_SEED_DIR: path.resolve('samples'),
   IMMICH_PORT: '23456',
   DB_URL: 'postgresql://test:secret@localhost/test',
@@ -26,6 +27,7 @@ test('only the API gets the database credential and all three services bind loca
   assert.equal(api.env.DB_URL, config.DB_URL);
   assert.equal(api.env.RENSHI_PROFILE, config.RENSHI_PROFILE);
   assert.equal(api.env.RENSHI_AUTH_KEY, config.RENSHI_AUTH_KEY);
+  assert.equal(api.env.RENSHI_FOLDER_KEY, config.RENSHI_FOLDER_KEY);
   assert.equal(api.env.RENSHI_DEMO_SEED_DIR, config.RENSHI_DEMO_SEED_DIR);
   assert.equal(api.env.IMMICH_HOST, '127.0.0.1');
   assert.equal(api.env.IMMICH_PORT, '23456');
@@ -43,6 +45,7 @@ test('only the API gets the database credential and all three services bind loca
   for (const spec of [redis, ml]) {
     assert.equal(spec.env.DB_URL, undefined);
     assert.equal(spec.env.RENSHI_AUTH_KEY, undefined);
+    assert.equal(spec.env.RENSHI_FOLDER_KEY, undefined);
     assert.equal(spec.env.RENSHI_DEMO_SEED_DIR, undefined);
     assert.equal(spec.env.REDIS_PASSWORD, undefined);
     assert.ok(!spec.args.join(' ').includes(api.env.REDIS_PASSWORD));

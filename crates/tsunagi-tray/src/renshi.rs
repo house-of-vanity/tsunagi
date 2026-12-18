@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use eframe::egui;
 use serde::{Deserialize, Serialize};
-use tsunagi::identity::{DeviceGroup, GroupAction, ProfileAction};
-use tsunagi::ipc::{self, StatusReport};
+use tsunagi::identity::ProfileAction;
+use tsunagi::ipc;
 use tsunagi_renshi::{Bundle, State, Supervisor};
 use tsunagi_ui::deck::{PluginUi, Screen, Tiles};
 
@@ -98,12 +98,6 @@ enum Message {
     Quit(mpsc::SyncSender<()>),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Network {
-    Active(Profile),
-    Failed(Profile),
-}
-
 #[derive(Clone)]
 pub(crate) struct Client {
     reference: Arc<str>,
@@ -152,7 +146,6 @@ impl Client {
                 let Ok(mut supervisor) = Supervisor::new(bundle, root.clone()) else {
                     return;
                 };
-                let mut network = None;
                 let mut request = None;
                 let mut launch = if std::env::args_os().any(|arg| arg == "--open-immich") {
                     LaunchOpen::Pending
@@ -160,12 +153,8 @@ impl Client {
                     LaunchOpen::Done
                 };
                 loop {
-                    let status = runtime.block_on(reconcile(
-                        &mut supervisor,
-                        &root,
-                        &mut network,
-                        request.take(),
-                    ));
+                    let status =
+                        runtime.block_on(reconcile(&mut supervisor, &root, request.take()));
                     if let Some(current) = &status {
                         request = launch.update(current);
                     } else {
@@ -292,31 +281,15 @@ impl Client {
     }
 }
 
-fn network_name(group: &DeviceGroup, status: &StatusReport, seed: u16) -> Option<String> {
-    if !group.plugins.vpn || !status.networks.is_empty() {
-        return None;
-    }
-    let taken: std::collections::HashSet<_> =
-        group.networks.iter().map(|(_, n)| n.as_str()).collect();
-    (0..=u16::MAX)
-        .map(|offset| format!("renshi-{:04x}", seed.wrapping_add(offset)))
-        .find(|name| !taken.contains(name.as_str()))
-}
-
 // Resolve the active profile and authorization afresh, including on Open. Never
 // accept a browser target, command line, or profile directory from a window.
 async fn reconcile(
     supervisor: &mut Supervisor,
     root: &Path,
-    network: &mut Option<Network>,
     request: Option<Request>,
 ) -> Option<Status> {
     let socket = crate::agent::resolve_socket();
-    let (profiles, group) = tokio::try_join!(
-        ipc::profiles(&socket, ProfileAction::List),
-        ipc::device_group(&socket, GroupAction::List)
-    )
-    .ok()?;
+    let profiles = ipc::profiles(&socket, ProfileAction::List).await.ok()?;
     let profile = *profiles.active.as_bytes();
     let status = |state| {
         Some(Status {
@@ -343,46 +316,18 @@ async fn reconcile(
             if pause.exists() && std::fs::remove_file(&pause).is_err() {
                 return status(State::Failed);
             }
-            *network = None;
         }
         _ => {}
     }
-    if pause.exists() || !group.plugins.vpn {
+    if pause.exists() {
         supervisor.stop();
-        return status(if pause.exists() {
-            State::Stopped
-        } else {
-            State::RequiresVpn
-        });
-    }
-    if *network == Some(Network::Failed(profile)) {
-        return status(State::NetworkError);
+        return status(State::Stopped);
     }
     let (state, url) = supervisor
         .poll(profile, command == Some(Command::Open))
         .await;
     if matches!(state, State::Failed | State::DatabaseRequired) {
         return status(state);
-    }
-    if *network != Some(Network::Active(profile)) {
-        let report = ipc::request_status(&socket).await.ok()?;
-        if let Some(name) = network_name(&group, &report, rand::random()) {
-            if ipc::profiles(&socket, ProfileAction::List)
-                .await
-                .ok()?
-                .active
-                != profiles.active
-            {
-                return None;
-            }
-            let secret = tsunagi::NetworkSecret::generate().encode();
-            if ipc::join_network(&socket, &name, &secret).await.is_err() {
-                supervisor.stop();
-                *network = Some(Network::Failed(profile));
-                return status(State::NetworkError);
-            }
-        }
-        *network = Some(Network::Active(profile));
     }
     if let (Some(Command::Open), Some(url)) = (command, url) {
         if ipc::profiles(&socket, ProfileAction::List)
@@ -432,8 +377,6 @@ fn summary(ui: &mut egui::Ui, state: State, reference: &str) {
             State::Stopped => "Choose Start to run the library for this profile.",
             State::Waiting => "Waiting for the local Tsunagi agent.",
             State::Starting => "Starting the library and checking the local API.",
-            State::RequiresVpn => "Enable VPN in Plugins to start the library.",
-            State::NetworkError => "Could not create the photo network. Check VPN and retry.",
             State::DatabaseRequired => {
                 "Set RENSHI_DB_URL to a dedicated PostgreSQL database and restart the tray."
             }
@@ -467,7 +410,7 @@ impl PluginUi for Panel<'_> {
                     let action = match state {
                         State::Ready => Some(("Open Immich", Command::Open)),
                         State::Stopped => Some(("Start", Command::Start)),
-                        State::NetworkError | State::Failed => Some(("Retry", Command::Start)),
+                        State::Failed => Some(("Retry", Command::Start)),
                         _ => None,
                     };
                     if let Some((label, command)) = action

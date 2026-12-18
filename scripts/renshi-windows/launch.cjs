@@ -8,6 +8,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 
 const host = '127.0.0.1';
 const payload = [
+  'server/dist/controllers/storage.mjs',
   'node.exe', 'server/dist/main.js', 'build/www/index.html', 'build/geodata/cities500.txt',
   'server/dist/controllers/renshi-login.mjs', 'build/plugins/immich-plugin-core/manifest.json',
   'build/plugins/immich-plugin-core/dist/plugin.wasm', 'python/python.exe',
@@ -29,7 +30,7 @@ function configuration(env) {
   if (!/^[a-f0-9]{64}$/i.test(auth ?? '')) throw Error('A per-launch authorization key is required');
   const seed = env.RENSHI_DEMO_SEED_DIR;
   if (seed && !path.isAbsolute(seed)) throw Error('Expected absolute sample directory');
-  return { data, port, db, profile, auth, seed };
+  return { data, port, db, profile, auth, seed, folderKey:env.RENSHI_FOLDER_KEY };
 }
 
 function checkPayload(root) {
@@ -40,7 +41,7 @@ function checkPayload(root) {
   }
 }
 
-function buildPlan(root, { data, port, db, profile, auth, seed }, manifest, redisPort, mlPort) {
+function buildPlan(root, { data, port, db, profile, auth, seed, folderKey }, manifest, redisPort, mlPort) {
   const password = randomBytes(32).toString('hex');
   const common = {
     PATH: [root, path.join(root, 'bin'), path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')].join(path.delimiter),
@@ -77,6 +78,7 @@ function buildPlan(root, { data, port, db, profile, auth, seed }, manifest, redi
       env: {
         ...common, NODE_ENV: 'production', IMMICH_ENV: 'production',
         RENSHI_PROFILE: profile, RENSHI_AUTH_KEY: auth,
+        ...(folderKey && { RENSHI_FOLDER_KEY: folderKey }),
         ...(seed && { RENSHI_DEMO_SEED_DIR: seed }),
         IMMICH_HOST: host, IMMICH_PORT: port, IMMICH_ALLOW_SETUP: 'false',
         DB_URL: db, DB_VECTOR_EXTENSION: 'pgvector',
@@ -182,11 +184,14 @@ function run() {
   async function start() {
     checkPayload(__dirname);
     const config = configuration(process.env);
+    const {prepareStorage} = await import('./server/dist/controllers/storage.mjs');
+    const result = await prepareStorage(config.data);
     const manifest = require('./manifest.json');
     const redis = await freePort([Number(config.port)]);
     const ml = await freePort([Number(config.port), redis]);
     if (stopped) return;
     const plan = buildPlan(__dirname, config, manifest, redis, ml);
+    plan.api.env.RENSHI_MOVE_RESULT = result;
     for (const dir of ['queue', 'library', 'models', 'temp']) {
       fs.mkdirSync(path.join(config.data, dir), { recursive: true });
     }

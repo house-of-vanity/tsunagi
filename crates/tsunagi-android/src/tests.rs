@@ -43,39 +43,26 @@ fn missing_addons_mask_subscriptions_without_changing_the_saved_choice() {
     let none = Installed::from_mask(0);
     assert!(!none.effective(saved).airs);
     assert!(!none.effective(saved).vpn);
-    let photos_only = Installed::from_mask(4);
-    assert_eq!(
-        photos_only.renshi_blocker(saved),
-        Some("Requires the VPN plugin")
-    );
     let all = Installed::from_mask(7);
     assert_eq!(all.effective(saved), saved);
-    assert_eq!(all.renshi_blocker(saved), None);
-    let vpn_off = Plugins {
-        vpn: false,
-        airs: true,
-    };
-    assert_eq!(
-        all.renshi_blocker(vpn_off),
-        Some("Enable VPN to use Renshi")
-    );
-    assert!(all.effective(vpn_off).airs);
     let denied = Installed::from_mask(7 | 8);
-    assert!(denied.vpn);
     assert!(!denied.effective(saved).vpn);
     assert!(denied.effective(saved).airs);
-    assert_eq!(
-        denied.renshi_blocker(vpn_off),
-        Some("Allow VPN to use Renshi")
-    );
-    assert_eq!(
-        denied.renshi_blocker(saved),
-        Some("Allow VPN to use Renshi")
-    );
-    assert_eq!(
-        none.renshi_blocker(saved),
-        Some("Requires the Renshi plugin")
-    );
+}
+
+#[test]
+fn photos_need_only_the_signed_renshi_package() {
+    for mask in 0..16 {
+        let installed = crate::plugins::Installed::from_mask(mask);
+        assert_eq!(
+            installed.renshi,
+            (mask & 4 != 0).then_some(tsunagi::mesh::Role::Client)
+        );
+        assert_eq!(
+            installed.renshi_blocker(),
+            (mask & 4 == 0).then_some("Requires the Renshi plugin")
+        );
+    }
 }
 
 fn addr(octet: u8) -> Cidr {

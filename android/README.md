@@ -6,7 +6,7 @@ Install the optional APKs with the same signing certificate and package family a
 
 - **VPN** supplies the Android consent activity and VPN interface service. Its private Binder connection passes the local interface plan and file descriptor. The host retains the existing shared VPN controls, routing, transport and keys.
 - **Airs** opens the separate conversation and endpoint screen. A signature-protected provider exposes the active profile's Airs commands. The host retains the endpoint registry, local gateway and network service. See [AI endpoints](../docs/ai-endpoints.md).
-- **Renshi** requires VPN. A companion may open **My devices** with an invitation for review. Joining still requires confirmation. Pairing alone grants no Immich session.
+- **Renshi** is a photo client. It requires the signed companion and a reachable library. No VPN APK, VPN consent or overlay network is required. The host checks for existing VPN consent silently on startup. Only an explicit VPN action can request it. A companion may open **My devices** with an invitation for review. Joining still requires confirmation. Pairing alone grants no Immich session.
 
 ## Pair devices
 

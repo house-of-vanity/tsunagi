@@ -101,7 +101,9 @@ class MainActivity : Activity() {
         if (Addons.installed(this, Addons.VPN) && !MeshVpn.vpnAllowed) {
             try {
                 consentPending = true
-                startActivityForResult(Intent().setClassName(Addons.VPN, "cy.hexor.tsunagi.vpn.ConsentActivity"), 1)
+                val intent = Intent().setClassName(Addons.VPN, "cy.hexor.tsunagi.vpn.ConsentActivity")
+                intent.putExtra("checkOnly", !enableVpn && !tileRequested)
+                startActivityForResult(intent, 1)
                 return
             } catch (_: android.content.ActivityNotFoundException) { refreshPackages() }
               catch (_: SecurityException) { surface.input(5, "VPN permission unavailable") }
@@ -140,7 +142,7 @@ class MainActivity : Activity() {
         if (request == 1) {
             consentPending = false
             MeshVpn.vpnAllowed = result == RESULT_OK && Addons.installed(this, Addons.VPN)
-            if (!MeshVpn.vpnAllowed) surface.input(5, "Android VPN permission was declined")
+            if (result == RESULT_CANCELED) surface.input(5, "Android VPN permission was declined")
             startAgent()
         }
     }

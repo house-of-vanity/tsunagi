@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:immich_mobile/platform/renshi.g.dart';
+import 'package:immich_ui/immich_ui.dart' show SettingsActionTile;
 
 final _managed = RegExp(r'^(networking|network|passkeys?|authentication|auth|oauth|serverUrl|login)$', caseSensitive: false);
 bool visibleInRenshi(String name) => !_managed.hasMatch(name);
@@ -9,15 +10,18 @@ class RenshiSettings extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListTile(
-      leading: const Icon(Icons.devices_outlined),
-      title: const Text('Tsunagi'),
-      subtitle: const Text('Pair a device'),
-      onTap: () async {
-        if (!await RenshiHost().pair('') && context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Requires Tsunagi')));
-        }
-      },
+    return ListView(
+      children: [
+        SettingsActionTile(
+          title: 'Pair a device',
+          subtitle: 'Open My devices in Tsunagi to enter an invitation code.',
+          onActionTap: () async {
+            if (!await RenshiHost().pair('') && context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Requires Tsunagi')));
+            }
+          },
+        ),
+      ],
     );
   }
 }

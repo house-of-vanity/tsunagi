@@ -235,7 +235,8 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_start(
                         let installed = crate::plugins::Installed::from_mask(packages);
                         // Agent startup can establish the Android VPN. Bind before
                         // that transition, independently of desktop availability.
-                        let photos_enabled = installed.renshi && packages & 16 != 0;
+                        let photos_enabled = installed.renshi == Some(tsunagi::mesh::Role::Client)
+                            && packages & 16 != 0;
                         let mut proxy = if photos_enabled {
                             tsunagi_renshi_link::Loopback::bind(28163).await.ok()
                         } else {
@@ -291,7 +292,14 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_start(
                                             serde_json::from_slice::<iroh::EndpointAddr>(&data)
                                         && let Some(listener) = proxy.take()
                                     {
-                                        listener.connect(endpoint, addr, login).await;
+                                        listener
+                                            .connect(
+                                                endpoint,
+                                                addr,
+                                                photo_root.join("renshi-library.id"),
+                                                login,
+                                            )
+                                            .await;
                                         break;
                                     }
                                     tokio::time::sleep(std::time::Duration::from_secs(2)).await;

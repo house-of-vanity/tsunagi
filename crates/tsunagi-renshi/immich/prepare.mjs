@@ -15,6 +15,7 @@ if (source.split(anchor).length !== 2 ||
   throw Error('The Immich login integration needs review for this ref');
 }
 copyFileSync(new URL('./login.mjs', import.meta.url), join(dist, 'controllers', 'renshi-login.mjs'));
+copyFileSync(new URL('./storage.mjs', import.meta.url), join(dist, 'controllers', 'storage.mjs'));
 if (!source.includes(marker)) {
   source = source.replace(anchor, marker + '\ninstallRenshi(AuthController, {Get, Post, Req, Res, Authenticated, respondWithCookie, ImmichCookie, AuthType});\n' + anchor);
   writeFileSync(target, source);

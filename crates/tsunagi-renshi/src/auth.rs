@@ -9,11 +9,22 @@ use zeroize::Zeroizing;
 
 // Kept under the supervised profile, outside Immich's library and the
 // public address file. The owner lock serializes first use across trays.
+pub(super) fn preview_identity(
+    dir: &std::path::Path,
+) -> std::io::Result<(Zeroizing<[u8; 32]>, [u8; 32])> {
+    let key = preview_key(dir)?;
+    let library = *load_or_create(&dir.join("library.id"))?;
+    Ok((key, library))
+}
+
 pub(super) fn preview_key(dir: &std::path::Path) -> std::io::Result<Zeroizing<[u8; 32]>> {
+    load_or_create(&dir.join("preview.key"))
+}
+
+fn load_or_create(path: &std::path::Path) -> std::io::Result<Zeroizing<[u8; 32]>> {
     use std::fs::{File, OpenOptions};
     use std::io::{Error, ErrorKind, Read, Write};
-    let path = dir.join("preview.key");
-    match File::open(&path) {
+    match File::open(path) {
         Ok(mut file) => {
             if file.metadata()?.len() != 32 {
                 return Err(ErrorKind::InvalidData.into());

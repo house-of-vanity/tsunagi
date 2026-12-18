@@ -1,12 +1,13 @@
 //! Android supplies only the packages whose signing identity and protocol match.
 use tsunagi::identity::Plugins;
+use tsunagi::mesh::Role;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Installed {
     pub vpn: bool,
     pub needs_consent: bool,
     pub airs: bool,
-    pub renshi: bool,
+    pub renshi: Option<Role>,
 }
 
 impl Installed {
@@ -15,7 +16,7 @@ impl Installed {
             vpn: mask & 1 != 0,
             needs_consent: mask & 8 != 0,
             airs: mask & 2 != 0,
-            renshi: mask & 4 != 0,
+            renshi: (mask & 4 != 0).then_some(Role::Client),
         }
     }
 
@@ -32,17 +33,9 @@ impl Installed {
         active
     }
 
-    pub fn renshi_blocker(self, saved: Plugins) -> Option<&'static str> {
-        if !self.renshi {
-            Some("Requires the Renshi plugin")
-        } else if !self.vpn {
-            Some("Requires the VPN plugin")
-        } else if self.needs_consent {
-            Some("Allow VPN to use Renshi")
-        } else if !saved.vpn {
-            Some("Enable VPN to use Renshi")
-        } else {
-            None
-        }
+    pub fn renshi_blocker(self) -> Option<&'static str> {
+        self.renshi
+            .is_none()
+            .then_some("Requires the Renshi plugin")
     }
 }

@@ -2,7 +2,8 @@
 // Normal Immich login, guards, cookies, revocation and media APIs stay intact.
 import { createCipheriv, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { opendir, open } from 'node:fs/promises';
-import { extname, isAbsolute, join } from 'node:path';
+import { dirname, extname, isAbsolute, join } from 'node:path';
+import { folders, requestMove } from './storage.mjs';
 
 const HEX_32 = /^[a-f0-9]{64}$/;
 function verify(condition) {
@@ -144,7 +145,8 @@ function page(res) {
     '<script nonce="' + nonce + '">(async()=>{' +
     "const ticket=location.hash.slice(1);history.replaceState(null,'',location.pathname);" +
     "try{const r=await fetch('/api/auth/renshi/redeem',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket})});" +
-    "if(r.ok){location.replace('/photos');return;}}catch{}" +
+    "if(r.ok){try{sessionStorage.setItem('renshi.folders',JSON.stringify(await r.json()));}catch{}" +
+    "location.replace('/photos');return;}}catch{}" +
     "document.querySelector('p').textContent='Open Immich from Tsunagi again.';" +
     '})()</script>');
 }
@@ -156,7 +158,7 @@ export function install(controller, {Get, Post, Req, Res, Authenticated, respond
   const host = '127.0.0.1:' + port;
   const origin = 'http://' + host;
 
-  const route = (method, name, path, handler) => {
+  const route = (method, name, path, handler, options = {public:true}) => {
     const target = controller.prototype;
     Object.defineProperty(target, name, {value: async function(req, res) {
       res.set('Cache-Control', 'no-store');
@@ -170,7 +172,7 @@ export function install(controller, {Get, Post, Req, Res, Authenticated, respond
     const descriptor = Object.getOwnPropertyDescriptor(target, name);
     Req()(target, name, 0);
     Res()(target, name, 1);
-    Authenticated({public:true})(target, name, descriptor);
+    Authenticated(options)(target, name, descriptor);
     method(path)(target, name, descriptor);
   };
   route(Post, 'renshiSession', 'renshi', async (service, req, res) => {
@@ -178,6 +180,11 @@ export function install(controller, {Get, Post, Req, Res, Authenticated, respond
     res.status(200).json(await login.request(service, req.body));
   });
   route(Get, 'renshiBrowser', 'renshi/open', async (_, req, res) => page(res));
+  const folderKey = process.env.RENSHI_FOLDER_KEY;
+  const media = process.env.IMMICH_MEDIA_LOCATION;
+  const enabled = HEX_32.test(folderKey) && media && isAbsolute(media);
+  const folderProof = token => createHmac('sha256',Buffer.from(folderKey,'hex'))
+    .update(profile + '\n' + port + '\n' + token).digest();
   route(Post, 'renshiRedeem', 'renshi/redeem', async (service, req, res) => {
     verify(req.headers.origin === origin && req.is('application/json'));
     const session = await login.redeem(service, req.body?.ticket);
@@ -186,6 +193,29 @@ export function install(controller, {Get, Post, Req, Res, Authenticated, respond
       {key: ImmichCookie.AuthType, value:AuthType.Code},
       {key: ImmichCookie.IsAuthenticated, value:'true'},
     ]});
-    res.status(204).end();
+    res.status(200).json(enabled ? {proof:folderProof(session.accessToken).toString('hex')} : {});
   });
+  let choosing = false;
+  const generation = randomBytes(12).toString('hex');
+  route(Post, 'renshiFolders', 'renshi/folders', async (_,req,res) => {
+    const token = req.cookies?.[ImmichCookie.AccessToken];
+    const {proof,action,kind} = req.body ?? {};
+    verify(enabled && req.headers.origin === origin && req.is('application/json') &&
+      typeof token === 'string' && token && typeof proof === 'string' && HEX_32.test(proof) &&
+      timingSafeEqual(folderProof(token),Buffer.from(proof,'hex')));
+    const data = dirname(media);
+    if (action === 'status') {
+      res.status(200).json({...await folders(data),generation,result:process.env.RENSHI_MOVE_RESULT ?? 'ready'});
+      return;
+    }
+    verify(action === 'move' && (kind === 'media' || kind === 'config') &&
+      Object.keys(req.body).length === 3 && !choosing);
+    choosing = true;
+    try {
+      const result = await requestMove(data,kind);
+      res.status(200).json({result});
+    } catch {
+      res.status(409).end();
+    } finally { choosing = false; }
+  }, {permission:false});
 }

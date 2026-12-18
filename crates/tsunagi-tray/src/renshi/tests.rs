@@ -33,7 +33,6 @@ fn photo_tile_keeps_setup_and_version_details_in_the_tooltip() {
         (State::Ready, "Running"),
         (State::Stopped, "Stopped"),
         (State::DatabaseRequired, "Setup required"),
-        (State::RequiresVpn, "Setup required"),
         (State::Failed, "Stopped"),
     ] {
         let frame = ctx.run(
@@ -93,27 +92,6 @@ fn progress_stays_in_its_profile_and_incomplete_updates_are_ignored() {
         std::fs::write(&path, bad).unwrap();
         assert!(progress(dir.path(), profile).is_none());
     }
-}
-
-#[test]
-fn network_bootstrap_preserves_existing_even_paused_networks_and_avoids_name_collisions() {
-    use tsunagi::ipc::{NetworkReport, StatusReport};
-    let mut group = tsunagi::identity::DeviceGroup::default();
-    let mut status = StatusReport::default();
-    let name = network_name(&group, &status, 0x004a).unwrap();
-    assert_eq!(name, "renshi-004a");
-    group
-        .networks
-        .push((tsunagi::NetworkId::from_bytes([1; 32]), name));
-    assert_eq!(
-        network_name(&group, &status, 0x004a).unwrap(),
-        "renshi-004b"
-    );
-    status.networks.push(NetworkReport::default());
-    assert_eq!(network_name(&group, &status, 0x004a), None);
-    status.networks.clear();
-    group.plugins.vpn = false;
-    assert_eq!(network_name(&group, &status, 0x004a), None);
 }
 
 #[test]

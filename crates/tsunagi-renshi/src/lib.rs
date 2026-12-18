@@ -67,10 +67,6 @@ pub enum State {
     Waiting,
     /// Explicitly paused for this profile.
     Stopped,
-    /// VPN is disabled on this device.
-    RequiresVpn,
-    /// Failed to create the initial VPN.
-    NetworkError,
     /// No database was assigned to the current profile.
     DatabaseRequired,
     /// The processes are starting or recovering.
@@ -137,12 +133,23 @@ struct Process {
 }
 
 impl Process {
-    fn launch(bundle: &Bundle, data: &Path, profile: [u8; 32], database: &str) -> io::Result<Self> {
+    fn launch(
+        bundle: &Bundle,
+        data: &Path,
+        profile: [u8; 32],
+        database: &str,
+        folder_key: &[u8; 32],
+        reuse_port: Option<u16>,
+    ) -> io::Result<Self> {
         let key = auth::secret().ok_or_else(|| io::Error::other("No session key"))?;
         let profile = hex::encode(profile);
         let dir = data.join(&profile);
-        fs::create_dir_all(&dir)?;
-        let port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
+        // The launcher must recover an interrupted folder switch before
+        // creating any directories. Keep the browser origin across a move.
+        let port = match reuse_port {
+            Some(port) => port,
+            None => TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port(),
+        };
         let mut command = Command::new(bundle.root.join("node.exe"));
         command
             .arg("launch.cjs")
@@ -153,6 +160,7 @@ impl Process {
             .env_clear()
             .env("RENSHI_PROFILE", profile)
             .env("RENSHI_AUTH_KEY", hex::encode(&key[..]))
+            .env("RENSHI_FOLDER_KEY", hex::encode(folder_key))
             .env("RENSHI_DATA_DIR", dir)
             .env("RENSHI_WAIT_FOR_START", "1")
             .env("IMMICH_HOST", "127.0.0.1")
@@ -236,6 +244,10 @@ enum Readiness {
     Ready,
 }
 
+fn move_requested(dir: &Path, health: &Readiness) -> bool {
+    *health == Readiness::Ready && dir.with_extension("move").is_file()
+}
+
 async fn http(port: u16, path: &str, body: Option<Vec<u8>>) -> Option<serde_json::Value> {
     use http_body_util::{BodyExt, Full, Limited};
     use hyper::body::Bytes;
@@ -306,6 +318,8 @@ async fn probe(port: u16) -> Readiness {
 pub struct Supervisor {
     bundle: Bundle,
     data: PathBuf,
+    folder_key: zeroize::Zeroizing<[u8; 32]>,
+    restart_port: Option<([u8; 32], u16)>,
     running: Option<([u8; 32], Process)>,
     failed: Option<[u8; 32]>,
     // Drop the lock only after any running child has been stopped.
@@ -326,6 +340,8 @@ impl Supervisor {
         Ok(Self {
             bundle,
             data,
+            folder_key: auth::secret().ok_or_else(|| io::Error::other("No folder key"))?,
+            restart_port: None,
             _lock: lock,
             running: None,
             failed: None,
@@ -335,6 +351,7 @@ impl Supervisor {
     /// Stop the whole bundle before any change of profile or loss of the agent.
     pub fn stop(&mut self) {
         self.running = None;
+        self.restart_port = None;
         self.failed = None;
     }
 
@@ -359,14 +376,36 @@ impl Supervisor {
             let Some(url) = database(&self.data, profile) else {
                 return (State::DatabaseRequired, None);
             };
-            match Process::launch(&self.bundle, &self.data, profile, &url) {
+            match Process::launch(
+                &self.bundle,
+                &self.data,
+                profile,
+                &url,
+                &self.folder_key,
+                self.restart_port
+                    .take()
+                    .filter(|(owner, _)| *owner == profile)
+                    .map(|(_, port)| port),
+            ) {
                 Ok(process) => self.running = Some((profile, process)),
                 Err(_) => self.failed = Some(profile),
             }
         }
         if let Some((_, process)) = self.running.as_mut() {
+            let dir = self.data.join(hex::encode(profile));
             let health = probe(process.port).await;
             if let Ok(None) = process.child.try_wait() {
+                if move_requested(&dir, &health) {
+                    // Dropping the job closes all writers before the next
+                    // bootstrap copies data, including background workers.
+                    self.restart_port = Some((profile, process.port));
+                    self.running = None;
+                    return (State::Starting, None);
+                }
+                if dir.with_extension("moving").is_file() {
+                    process.health.healthy(Instant::now());
+                    return (State::Starting, None);
+                }
                 match health {
                     Readiness::Ready => {
                         process.health.healthy(Instant::now());
@@ -382,9 +421,9 @@ impl Supervisor {
                         if process.bridge.is_none()
                             && std::env::var_os("RENSHI_PREVIEW_PEER").is_some()
                             && std::env::var_os("RENSHI_PREVIEW_FILE").is_some()
-                            && let Ok(Ok(identity)) = tokio::task::spawn_blocking({
+                            && let Ok(Ok((identity, library))) = tokio::task::spawn_blocking({
                                 let dir = self.data.join(hex::encode(profile));
-                                move || auth::preview_key(&dir)
+                                move || auth::preview_identity(&dir)
                             })
                             .await
                             && let Some(mut token) =
@@ -392,6 +431,7 @@ impl Supervisor {
                         {
                             process.bridge = Some(tokio::spawn(tsunagi_renshi_link::serve(
                                 identity,
+                                library,
                                 process.port,
                                 std::mem::take(&mut *token),
                             )));

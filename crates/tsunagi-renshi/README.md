@@ -13,11 +13,10 @@ database for each profile. The scoped variable takes precedence. Restart
 the tray after changing its environment. Keep these URLs out of arguments,
 logs, setup manifests and source control.
 
-The tray starts the bundle when it can reach the agent and VPN is enabled.
-The first launch for an empty VPN configuration requests a normal network
-named `renshi-xxxx` with four random hex digits and an independently generated
-secret. Existing networks, including paused ones, are left alone. **Pair
-device** uses Tsunagi's existing device-group invitation and approval flow.
+The tray starts the bundle when it can reach the agent and the active
+profile has a database. Renshi neither requires nor creates a VPN network.
+Existing networks, including paused ones, are left alone. **Pair device**
+uses Tsunagi's existing device-group invitation and approval flow.
 
 **Open Immich** becomes available after the local web API responds to ping
 and reports a non-maintenance configuration with registration closed. The
@@ -46,20 +45,30 @@ after the demonstration.
 
 Closing the manager window leaves the persistent tray running. **Stop**
 pauses the library for the active profile across tray restarts. On profile
-switch, loss of the agent or VPN deactivation the tray stops the bundle.
+switch or loss of the agent the tray stops the bundle.
 A per-user lock in `%LOCALAPPDATA%\tsunagi\renshi` prevents multiple
 supervisors. Each profile gets a separate subdirectory named by its public
 key. The tile reads optional download progress from `models-progress.json`
 in that directory, with `model`, integer `percent` and `bytes_per_second`.
+
+The Windows profile keeps a random 32-byte `library.id` alongside
+`preview.key`. Keep this identifier with the matching library and database
+during migration. The identifier is independent of the transport key.
+The v2 preview login returns it over the pinned Iroh connection. Android
+remembers the first authenticated library in `no_backup/renshi-library.id`.
+An unexpected ID or malformed binding prevents forwarding. The preview
+supports one explicitly pinned host and does not discover or replicate
+other libraries. Update both ends together when upgrading from v1.
 
 ## Local tests
 
 Run `cargo test --locked -p tsunagi-renshi` and
 `cargo test --locked -p tsunagi-tray renshi`. The opt-in Windows process
 test copies an existing standalone Node executable into a temporary directory
-and exercises stdin startup, HTTP probing and shutdown with a test server.
-Run `node --test immich/login.test.mjs` from this crate for the login and
-local upload checks.
+and exercises startup, HTTP probing, shutdown and folder migration on restart
+with a test server. Run `node --test immich/*.test.mjs` from this crate for
+the login, folder, settings and local upload checks. See
+[Windows storage](../../docs/renshi-windows.md) for move semantics.
 
 ```powershell
 $env:RENSHI_TEST_NODE = (Get-Command node.exe).Source

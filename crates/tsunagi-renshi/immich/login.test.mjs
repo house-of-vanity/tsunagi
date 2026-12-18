@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, createHmac, createDecipheriv } from 'node:crypto';
-import { Login } from './login.mjs';
+import { Login, install } from './login.mjs';
 import { createServer } from 'node:http';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -11,6 +11,49 @@ const key = randomBytes(32);
 const profile = randomBytes(32).toString('hex');
 const state = () => new Login(key, profile, '22111');
 const hmac = input => createHmac('sha256', key).update(input).digest();
+
+test('only a same-origin redeemed desktop ticket returns local folders', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sample-profile'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const media = join(dir,'library');
+  await mkdir(media);
+  const env = {RENSHI_AUTH_KEY:key.toString('hex'), RENSHI_FOLDER_KEY:randomBytes(32).toString('hex'), RENSHI_PROFILE:profile, IMMICH_PORT:'22111',
+    IMMICH_HOST:'127.0.0.1', IMMICH_MEDIA_LOCATION:media};
+  for (const [name,value] of Object.entries(env)) {
+    const old = process.env[name];
+    t.after(() => { if (old === undefined) delete process.env[name]; else process.env[name] = old; });
+    process.env[name] = value;
+  }
+  const decorator = () => () => {};
+  class Controller { service = store(); }
+  const cookies = {};
+  install(Controller, {Get:decorator, Post:decorator, Req:decorator, Res:decorator, Authenticated:decorator,
+    respondWithCookie(_,__,{values}){cookies.token=values[0].value;}, ImmichCookie:{AccessToken:'token'}, AuthType:{}});
+  const controller = new Controller();
+  const call = async (name, body, origin) => {
+    const res = {set(){}, status(code){this.code=code;return this;}, end(){}, json(data){this.data=data;}};
+    await controller[name]({socket:{remoteAddress:'127.0.0.1'},headers:{host:'127.0.0.1:22111',origin},
+      is:()=>true,cookies,body}, res);
+    return res;
+  };
+  const cmd = issue('desktop');
+  const grant = await call('renshiSession',cmd.body);
+  assert.deepEqual(Object.keys(grant.data), ['sealed']);
+  const ticket = cmd.open(grant.data);
+  const origin = 'http://127.0.0.1:22111';
+  assert.equal((await call('renshiRedeem',{ticket},'http://other.invalid')).code,403);
+  const reply = await call('renshiRedeem',{ticket},origin);
+  const {proof} = reply.data;
+  assert.match(proof,/^[a-f0-9]{64}$/);
+  assert.equal((await call('renshiFolders',{proof,action:'status'},origin)).code,200);
+  for (const body of [{proof,action:'move',kind:'media',path:'x'}, {action:'status'}, {proof,action:'delete'}]) {
+    assert.equal((await call('renshiFolders',body,origin)).code,403);
+  }
+  assert.equal((await call('renshiFolders',{proof,action:'status'},'http://other.invalid')).code,403);
+  cookies.token = 'Android';
+  assert.equal((await call('renshiFolders',{proof,action:'status'},origin)).code,403);
+  assert.equal((await call('renshiRedeem',{ticket},origin)).code,403);
+});
 
 function issue(kind, age = 0, port = '22111') {
   const nonce = randomBytes(32).toString('hex');

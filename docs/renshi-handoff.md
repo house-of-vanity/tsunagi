@@ -40,8 +40,14 @@ If ping succeeds but uploads remain queued, check the VPN's
 10 and later the VPN inherits upstream metering via `setMetered(false)`.
 Never override the user's mobile upload preference to work around this.
 
-Update the Preview host, VPN and Renshi APKs together. Verify the phone
-Settings page lists both the upstream cards and the Tsunagi pairing tile.
+Update the Windows tray, Android Preview host and Renshi companion together.
+The v2 preview binds the client to a stable library ID. The VPN APK is
+optional. If installed, update it as well for silent checks of existing
+consent. Verify **Settings → Tsunagi** on both phone and Windows.
+After a tray restart, open a fresh tab with **Open Immich** to see and
+change the profile and media folders in that desktop session. See
+`docs/renshi-windows.md` before moving a library. Only test moves with
+disposable data unless the owner explicitly confirms a real move.
 
 ## Source and build paths
 
@@ -67,6 +73,8 @@ Rebuild from the tracked sources above if needed.
 - The bundle is `target/renshi/bundle/`. The installer is under
   `target/renshi/setup/`. The four signed Preview APKs are in
   `target/renshi-preview/apk/` and `target/renshi-preview/Tsunagi-Preview-Android-arm64.zip`.
+  The two-APK preview without VPN or Airs is
+  `target/renshi-preview/Renshi-Preview-Android-arm64.zip`.
 - The isolated tray and agent run from `target/renshi-preview/`.
   Check existing processes before launching. Preserve the installed Windows
   service and release Android app. The preview agent uses `agent.sock`,
