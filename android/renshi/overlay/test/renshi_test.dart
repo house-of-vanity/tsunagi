@@ -7,6 +7,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:http/io_client.dart';
 import 'package:immich_mobile/infrastructure/repositories/network.repository.dart';
 import 'package:immich_mobile/pages/backup/backup.page.dart';
+import 'package:immich_mobile/pages/common/settings.page.dart';
 import 'package:immich_mobile/platform/network_api.g.dart';
 import 'package:immich_mobile/platform/renshi.g.dart';
 import 'package:immich_mobile/presentation/renshi/login.dart';
@@ -24,6 +25,19 @@ import 'widget_tester_extensions.dart';
 class _LoopbackHttp extends HttpOverrides {}
 
 void main() {
+  testWidgets('phone settings can mix Immich cards with the Tsunagi pairing tile', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpConsumerWidget(const SettingsPage());
+    expect(tester.takeException(), isNull);
+    await tester.scrollUntilVisible(find.byType(RenshiSettings), 250);
+    expect(find.text('Tsunagi'), findsOneWidget);
+    expect(find.text('Pair a device'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('the separate Remainder tile fits while remote sync is spinning', (tester) async {
     await tester.pumpConsumerWidget(
       const MediaQuery(

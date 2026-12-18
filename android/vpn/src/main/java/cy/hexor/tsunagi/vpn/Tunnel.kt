@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Network
 import android.net.VpnService
 import android.os.Binder
+import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
@@ -28,6 +29,9 @@ class Tunnel : VpnService() {
         events = callback
         val builder = Builder().setSession("tsunagi").setMtu(mtu).setBlocking(false)
         builder.setUnderlyingNetworks(networks(upstream))
+        // On Q+ the default forces even unmetered Wi-Fi to look metered.
+        // False inherits the cost of the current upstream, including cellular.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false)
         addresses.split(',').forEach { builder.addAddress(it.substringBefore('/'), it.substringAfter('/').toInt()) }
         routes.split(',').forEach { builder.addRoute(it.substringBefore('/'), it.substringAfter('/').toInt()) }
         if (dns.isNotEmpty()) builder.addDnsServer(dns)

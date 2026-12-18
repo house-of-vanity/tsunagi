@@ -3,6 +3,58 @@ use super::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
+async fn phone_keeps_its_loopback_socket_while_iroh_reconnects() {
+    timeout(Duration::from_secs(16), async {
+        let phone = local().await;
+        let bind = |port| preview_endpoint(&[19; 32], port, iroh::RelayMode::Disabled);
+        let host = bind(0).await.unwrap();
+        let port = host
+            .bound_sockets()
+            .iter()
+            .find(|a| a.is_ipv4())
+            .unwrap()
+            .port();
+        let addr = EndpointAddr::new(host.id()).with_ip_addr(([127, 0, 0, 1], port).into());
+        let proxy = Loopback::bind(0).await.unwrap();
+        let local = proxy.0.local_addr().unwrap();
+        assert!(local.ip().is_loopback());
+        assert!(Loopback::bind(local.port()).await.is_err());
+        let peer = phone.id();
+        let (login, mut session) = watch::channel(None);
+        let server = tokio::spawn(accept(host.clone(), peer, 1, Zeroizing::new("one".into())));
+        let client = tokio::spawn(proxy.connect(phone, addr, login));
+        session.changed().await.unwrap();
+        assert!(
+            session
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.as_str() == "one")
+        );
+        host.close().await;
+        server.await.unwrap();
+        drop(host);
+        session.changed().await.unwrap();
+        assert!(session.borrow().is_none());
+        assert!(Loopback::bind(local.port()).await.is_err());
+        let next = bind(port).await.unwrap();
+        let server = tokio::spawn(accept(next, peer, 1, Zeroizing::new("two".into())));
+        session.changed().await.unwrap();
+        assert!(
+            session
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.as_str() == "two")
+        );
+        drop(session);
+        client.await.unwrap();
+        assert!(Loopback::bind(local.port()).await.is_ok());
+        server.abort();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn pinned_phone_reconnects_to_a_restarted_preview_without_a_new_address() {
     timeout(Duration::from_secs(12), async {
         let phone = local().await;
@@ -76,7 +128,7 @@ async fn paired_requests_share_a_connection_and_an_unpaired_endpoint_gets_nothin
         assert_eq!(token.as_str(), "one-session");
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let local = listener.local_addr().unwrap();
-        let tunnel = tokio::spawn(forward(listener, connection));
+        let tunnel = tokio::spawn(async move { forward(&listener, connection).await });
         for n in 1..=2 {
             let mut socket = TcpStream::connect(local).await.unwrap();
             socket.write_all(&[n; 4096]).await.unwrap();

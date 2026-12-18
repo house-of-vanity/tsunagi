@@ -16,6 +16,8 @@ class VpnSourceTest {
         check(Addons.installed(context, Addons.VPN)) { "Install and authorize the VPN APK first" }
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
         val upstream = connectivity.activeNetwork
+        val unmetered = NetworkCapabilities.NET_CAPABILITY_NOT_METERED
+        val expected = connectivity.getNetworkCapabilities(upstream)?.hasCapability(unmetered)
         val vpn = VpnLink(context) { error("VPN service lost") }
         val hosts = listOf("198.18.234.1/24", "198.19.234.1/24")
         val routes = listOf("198.18.234.0/24", "198.19.234.0/24")
@@ -29,9 +31,13 @@ class VpnSourceTest {
             val deadline = SystemClock.elapsedRealtime() + 5000
             while (true) {
                 val active = connectivity.activeNetwork
-                if (connectivity.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
-                    && connectivity.getLinkProperties(active)?.linkAddresses?.size == count) break
-                check(SystemClock.elapsedRealtime() < deadline) { "Timed out waiting for VPN routes" }
+                val caps = connectivity.getNetworkCapabilities(active)
+                val inheritsCost = android.os.Build.VERSION.SDK_INT < 29 || expected == null ||
+                    caps?.hasCapability(unmetered) == expected
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+                    && connectivity.getLinkProperties(active)?.linkAddresses?.size == count
+                    && inheritsCost) break
+                check(SystemClock.elapsedRealtime() < deadline) { "Timed out waiting for VPN routes and upstream metering" }
                 SystemClock.sleep(25)
             }
             checkSockets(ParcelFileDescriptor.dup(fd.fileDescriptor).detachFd(), count)

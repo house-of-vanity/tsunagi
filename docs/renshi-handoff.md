@@ -24,6 +24,25 @@ To repeat with one new photo, copy it into `Pictures/RenshiTest` on the
 phone or use **Share → Upload to Renshi Preview** for a manual upload.
 Reopen the app after a force-stop before testing background uploads.
 
+## Troubleshooting with the VPN active
+
+The preview still uses its own pinned Iroh connection. Mesh membership
+and a cached timeline alone do not prove that the local API works.
+Check the phone's loopback ping below, then check Backup and its remainder.
+Keep the original desktop address list, including any relay addresses.
+
+On Pixel, starting the VPN before opening the loopback socket sometimes
+made socket creation fail with `EPERM` even after Iroh authentication.
+The host now reserves the listener before agent startup and keeps it
+through reconnects. Requests are forwarded only after authentication.
+If ping succeeds but uploads remain queued, check the VPN's
+`NET_CAPABILITY_NOT_METERED` against its physical upstream. On Android
+10 and later the VPN inherits upstream metering via `setMetered(false)`.
+Never override the user's mobile upload preference to work around this.
+
+Update the Preview host, VPN and Renshi APKs together. Verify the phone
+Settings page lists both the upstream cards and the Tsunagi pairing tile.
+
 ## Source and build paths
 
 - Windows build and installer instructions live in `docs/renshi-windows.md`,

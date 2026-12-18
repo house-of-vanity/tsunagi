@@ -127,7 +127,7 @@ async fn authorize(phone: &Endpoint, addr: EndpointAddr) -> io::Result<(Connecti
     Ok((conn, token))
 }
 
-async fn forward(listener: TcpListener, conn: Connection) {
+async fn forward(listener: &TcpListener, conn: Connection) {
     let mut streams = JoinSet::new();
     loop {
         tokio::select! {
@@ -147,23 +147,41 @@ async fn forward(listener: TcpListener, conn: Connection) {
     }
 }
 
-/// Keep the app's local port stable across reconnections. The hint is local
-/// configuration supplied by the user over ADB and contains no credentials.
-pub async fn connect(
-    phone: Endpoint,
-    addr: EndpointAddr,
-    port: u16,
-    session: watch::Sender<Option<Arc<Zeroizing<String>>>>,
-) {
-    while !session.is_closed() {
-        if let Ok(Ok((conn, key))) = timeout(CONNECT, authorize(&phone, addr.clone())).await
-            && let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await
-        {
-            session.send_replace(Some(Arc::new(key)));
-            tokio::select! { _=session.closed()=>return, _=forward(listener,conn)=>{} }
-            session.send_replace(None);
+/// Reserve the companion socket before Android brings up the VPN.
+/// Only an authenticated Iroh connection may forward requests.
+pub struct Loopback(TcpListener);
+
+impl Loopback {
+    /// An external address must never be selectable for this listener.
+    pub async fn bind(port: u16) -> io::Result<Self> {
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+            .await
+            .map(Self)
+    }
+
+    /// Retain the socket while offline. Android can deny creation of a new
+    /// socket on the physical network once the separate VPN app is active.
+    pub async fn connect(
+        self,
+        phone: Endpoint,
+        addr: EndpointAddr,
+        session: watch::Sender<Option<Arc<Zeroizing<String>>>>,
+    ) {
+        while !session.is_closed() {
+            let result = tokio::select! {
+                _ = session.closed() => return,
+                result = timeout(CONNECT, authorize(&phone, addr.clone())) => result,
+            };
+            if let Ok(Ok((conn, key))) = result {
+                session.send_replace(Some(Arc::new(key)));
+                tokio::select! { _=session.closed()=>return, _=forward(&self.0,conn)=>{} }
+                session.send_replace(None);
+            }
+            tokio::select! {
+                _ = session.closed() => return,
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {},
+            }
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }
 #[cfg(test)]

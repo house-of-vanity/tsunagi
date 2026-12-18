@@ -233,6 +233,14 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_start(
                         .await?;
                         let ai_path = paths.state_dir.join("ai.sqlite");
                         let installed = crate::plugins::Installed::from_mask(packages);
+                        // Agent startup can establish the Android VPN. Bind before
+                        // that transition, independently of desktop availability.
+                        let photos_enabled = installed.renshi && packages & 16 != 0;
+                        let mut proxy = if photos_enabled {
+                            tsunagi_renshi_link::Loopback::bind(28163).await.ok()
+                        } else {
+                            None
+                        };
                         let mut config = AgentConfig::new(paths)
                             .with_transport(TransportPolicy::N0Defaults)
                             .with_dht(MainlineDiscovery::default())
@@ -257,7 +265,7 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_start(
                                 .device_group(GroupAction::SetPlugin(Plugin::Vpn, true))
                                 .await?;
                         }
-                        if installed.renshi && packages & 16 != 0 {
+                        if photos_enabled {
                             let endpoint = agent.endpoint().clone();
                             tokio::spawn(async move {
                                 if tokio::fs::write(
@@ -270,15 +278,20 @@ extern "system" fn Java_cy_hexor_tsunagi_Native_start(
                                     return;
                                 }
                                 while !login.is_closed() {
+                                    if proxy.is_none() {
+                                        proxy =
+                                            tsunagi_renshi_link::Loopback::bind(28163).await.ok();
+                                    }
                                     let file = photo_root.join("renshi-host.json");
-                                    if let Ok(meta) = tokio::fs::metadata(&file).await
+                                    if proxy.is_some()
+                                        && let Ok(meta) = tokio::fs::metadata(&file).await
                                         && meta.len() <= 16384
                                         && let Ok(data) = tokio::fs::read(&file).await
                                         && let Ok(addr) =
                                             serde_json::from_slice::<iroh::EndpointAddr>(&data)
+                                        && let Some(listener) = proxy.take()
                                     {
-                                        tsunagi_renshi_link::connect(endpoint, addr, 28163, login)
-                                            .await;
+                                        listener.connect(endpoint, addr, login).await;
                                         break;
                                     }
                                     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
