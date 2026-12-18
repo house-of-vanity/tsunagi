@@ -7,6 +7,7 @@ import {
 } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { listSources } from './sources.mjs';
 
 const check = ok => { if (!ok) throw Error('Unsafe storage location'); };
 const inspect = path => lstat(path).catch(e => { if (e.code !== 'ENOENT') throw e; });
@@ -32,9 +33,10 @@ const dialog = [
   '$owner.Opacity = 0',
   '$owner.Show()',
   '$picker = New-Object System.Windows.Forms.FolderBrowserDialog',
-  '$picker.Description = "Choose an empty private folder for " + $env:RENSHI_LABEL',
+  '$picker.Description = if ($env:RENSHI_EXTERNAL) { "Choose a photo folder to index in place" } else { "Choose an empty private folder for " + $env:RENSHI_LABEL }',
   'if ($picker.ShowDialog($owner) -ne "OK") {exit 0}',
   '$prompt = "Move " + $env:RENSHI_LABEL + "?\n\nFrom\n" + $env:RENSHI_SOURCE + "\n\nTo\n" + $picker.SelectedPath + "\n\nRenshi will pause sync, verify the copy and remove the old files. Use a private folder."',
+  'if ($env:RENSHI_EXTERNAL) { $prompt = "Index this external folder?\n\n" + $picker.SelectedPath + "\n\nRenshi creates a .renshi index inside this folder and keeps previews on this PC. Originals stay in place." }',
   'if ([System.Windows.Forms.MessageBox]::Show($owner,$prompt,"Tsunagi - Renshi","YesNo","Warning","Button2") -eq "Yes") {',
   '  [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
   '  [Console]::Write($picker.SelectedPath)',
@@ -46,6 +48,7 @@ async function choose(kind,source,detached) {
   const label = kind === 'media' ? 'the photo and video library' :
     'the private profile including its keys' + (detached ? ' (separate media stays in place)' : ' and media');
   const env = {RENSHI_SOURCE:source,RENSHI_LABEL:label};
+  if (kind === 'external') env.RENSHI_EXTERNAL = '1';
   for (const k of ['SystemRoot','WINDIR','TEMP','TMP','USERPROFILE','LOCALAPPDATA','APPDATA','PATH']) {
     if (process.env[k]) env[k] = process.env[k];
   }
@@ -57,6 +60,10 @@ async function choose(kind,source,detached) {
   return stdout || null;
 }
 
+export function chooseExternal() {
+  return choose('external','',false);
+}
+
 async function validate(data,kind,source,target) {
   check(kind === 'media' || kind === 'config');
   check(isAbsolute(target) && (process.platform !== 'win32' || /^[a-z]:\\/i.test(target)));
@@ -64,7 +71,8 @@ async function validate(data,kind,source,target) {
   const dest = await realpath(target);
   const current = await folders(data);
   check(current[kind] === source && relative(dest,target) === '');
-  for (const dir of [await realpath(dirname(data)), current.config, current.media]) {
+  const external = await listSources(data);
+  for (const dir of [await realpath(dirname(data)), current.config, current.media, ...external.map(s=>s.path)]) {
     check(!contains(dir,dest) && !contains(dest,dir));
   }
 }

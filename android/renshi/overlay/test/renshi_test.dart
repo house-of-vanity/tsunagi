@@ -13,6 +13,7 @@ import 'package:immich_mobile/platform/renshi.g.dart';
 import 'package:immich_mobile/presentation/renshi/login.dart';
 import 'package:immich_mobile/presentation/renshi/session.dart';
 import 'package:immich_mobile/presentation/renshi/settings.dart';
+import 'package:immich_mobile/presentation/renshi/source.dart';
 import 'package:immich_mobile/providers/backup/backup.provider.dart';
 import 'package:immich_mobile/providers/sync_status.provider.dart';
 import 'package:immich_mobile/services/api.service.dart';
@@ -26,6 +27,20 @@ import 'widget_tester_extensions.dart';
 class _LoopbackHttp extends HttpOverrides {}
 
 void main() {
+  testWidgets('only offline tiles show their source and reveal the micro image on touch', (tester) async {
+    Widget tile(String? name) => MaterialApp(home: OfflineTile(name: name, child: const Text('image')));
+    await tester.pumpWidget(tile(null));
+    expect(find.byType(ImageFiltered), findsNothing);
+    await tester.pumpWidget(tile('Family'));
+    expect(find.text('Family'), findsOneWidget);
+    expect(find.byType(ImageFiltered), findsOneWidget);
+    final gesture = await tester.startGesture(tester.getCenter(find.text('image')));
+    await tester.pump();
+    expect(tester.widget<ImageFiltered>(find.byType(ImageFiltered)).enabled, isFalse);
+    await gesture.up();
+    await tester.pump();
+    expect(tester.widget<ImageFiltered>(find.byType(ImageFiltered)).enabled, isTrue);
+  });
   testWidgets('Tsunagi uses the standard phone settings card and subpage', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;

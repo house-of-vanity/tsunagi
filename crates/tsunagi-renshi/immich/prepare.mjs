@@ -1,6 +1,7 @@
 // A reproducible overlay on the compiled Immich controller. Fail closed if its contract changed.
 import { readFileSync, writeFileSync, copyFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { applyLibraries } from './libraries.mjs';
 
 if (!process.argv[2]) throw Error('Expected the Windows Renshi bundle path');
 const dist = resolve(process.argv[2], 'server', 'dist');
@@ -16,6 +17,8 @@ if (source.split(anchor).length !== 2 ||
 }
 copyFileSync(new URL('./login.mjs', import.meta.url), join(dist, 'controllers', 'renshi-login.mjs'));
 copyFileSync(new URL('./storage.mjs', import.meta.url), join(dist, 'controllers', 'storage.mjs'));
+copyFileSync(new URL('./sources.mjs', import.meta.url), join(dist, 'controllers', 'sources.mjs'));
+applyLibraries(dist);
 if (!source.includes(marker)) {
   source = source.replace(anchor, marker + '\ninstallRenshi(AuthController, {Get, Post, Req, Res, Authenticated, respondWithCookie, ImmichCookie, AuthType});\n' + anchor);
   writeFileSync(target, source);

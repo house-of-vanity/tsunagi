@@ -46,6 +46,9 @@ test('only a same-origin redeemed desktop ticket returns local folders', async t
   const {proof} = reply.data;
   assert.match(proof,/^[a-f0-9]{64}$/);
   assert.equal((await call('renshiFolders',{proof,action:'status'},origin)).code,200);
+  assert.equal((await call('renshiFolders',{proof,action:'attach',path:'x'},origin)).code,403);
+  assert.equal((await call('renshiFolders',{proof,action:'scan',id:'../file'},origin)).code,403);
+  assert.equal((await call('renshiAvailability',{ids:[]},origin)).code,403);
   for (const body of [{proof,action:'move',kind:'media',path:'x'}, {action:'status'}, {proof,action:'delete'}]) {
     assert.equal((await call('renshiFolders',body,origin)).code,403);
   }

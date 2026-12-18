@@ -4,7 +4,8 @@
   import { fade } from 'svelte/transition';
 
   type Kind = 'media' | 'config';
-  type Status = { media: string; config: string; result: string; generation: string };
+  type Source = { id: string; name: string; path: string; status: string; count: number };
+  type Status = { media: string; config: string; result: string; generation: string; sources: Source[] };
   const labels = { media: 'Photos and videos', config: 'Renshi profile' };
   const kinds: Kind[] = ['media', 'config'];
   const results: Record<string, string> = {
@@ -19,11 +20,11 @@
   let proof = '';
   let closed = false;
 
-  async function request(kind?: Kind): Promise<Status> {
+  async function request(kind?: Kind, action = kind ? 'move' : 'status', id?: string): Promise<Status> {
     const response = await fetch('/api/auth/renshi/folders', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ proof, action: kind ? 'move' : 'status', kind }),
+      body: JSON.stringify({ proof, action, kind, id }),
     });
     if (!response.ok) throw response.status;
     return response.json();
@@ -40,8 +41,28 @@
         message = 'Choose Open Immich in the Windows tray to manage local folders.';
       }
     })();
-    return () => { closed = true; };
+    const timer = setInterval(async () => {
+      if (busy || !folders || document.hidden) return;
+      try {
+        const next = await request();
+        if (!busy && !closed) folders = next;
+      } catch { /* Reconnect after the local worker restarts. */ }
+    }, 8000);
+    return () => { closed = true; clearInterval(timer); };
   });
+
+  async function external(id?: string) {
+    if (busy) return;
+    busy = true;
+    message = id ? 'Requesting scan…' : 'Choose a photo folder in Windows.';
+    try {
+      const { result } = await request(undefined, id ? 'scan' : 'attach', id);
+      folders = await request();
+      message = result === 'cancelled' ? '' : 'Scan requested. Your originals stay in place.';
+    } catch {
+      message = 'Could not open this folder. Choose a writable folder outside the profile and existing libraries.';
+    } finally { busy = false; }
+  }
 
   async function move(kind: Kind) {
     if (busy || !folders) return;
@@ -113,6 +134,25 @@
           {/if}
         </div>
       {/each}
+      <div class="flex flex-col gap-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="font-medium">External libraries</h3>
+          <Button shape="round" size="small" disabled={busy} onclick={() => external()}>Add external folder</Button>
+        </div>
+        <p class="text-sm opacity-80">Keep originals in place. Each folder gets a .renshi index. Small previews stay available offline.</p>
+        {#each folders.sources ?? [] as source (source.id)}
+          <div class="rounded-lg bg-current/5 px-3 py-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="break-all font-medium">{source.name}</span>
+              <span class="text-sm">{source.count.toLocaleString()} · {source.status}</span>
+              <button type="button" class="text-sm text-primary hover:underline disabled:opacity-50"
+                disabled={busy || source.status === 'Indexing' || source.status === 'Offline'}
+                onclick={() => external(source.id)}>Scan</button>
+            </div>
+            <p class="break-all text-sm opacity-80" dir="ltr">{source.path}</p>
+          </div>
+        {/each}
+      </div>
     {/if}
     {#if message}<p role="status" class="text-sm font-medium">{message}</p>{/if}
   </div>

@@ -229,6 +229,11 @@ import 'package:immich_mobile/providers/app_life_cycle.provider.dart';`],
     ['if (parsed.map { it.host } == serverUrls.map { it.host }) return', 'if (parsed == serverUrls) return'],
     ['      return store.filter { it.matches(url) }', `      if (serverUrls.none { it.host == url.host && it.port == url.port && it.scheme == url.scheme }) return emptyList()
       return store.filter { it.matches(url) }`]);
+  change('lib/presentation/widgets/images/thumbnail_tile.widget.dart',
+    ["import 'package:immich_mobile/presentation/widgets/images/thumbnail.widget.dart';",
+      "import 'package:immich_mobile/presentation/renshi/source.dart';\nimport 'package:immich_mobile/presentation/widgets/images/thumbnail.widget.dart';"],
+    ['child: Thumbnail.fromAsset(asset: asset, size: widget.size, remoteSize: widget.remoteSize),',
+      'child: SourceTile(id: asset?.remoteId, child: Thumbnail.fromAsset(asset: asset, size: widget.size, remoteSize: widget.remoteSize)),']);
   cpSync(join(here, 'overlay'), mobile, { recursive: true });
   return root;
 }

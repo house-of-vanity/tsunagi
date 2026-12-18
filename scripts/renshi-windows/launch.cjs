@@ -8,6 +8,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 
 const host = '127.0.0.1';
 const payload = [
+  'server/dist/controllers/sources.mjs',
   'server/dist/controllers/storage.mjs',
   'node.exe', 'server/dist/main.js', 'build/www/index.html', 'build/geodata/cities500.txt',
   'server/dist/controllers/renshi-login.mjs', 'build/plugins/immich-plugin-core/manifest.json',

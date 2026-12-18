@@ -27,6 +27,7 @@ test('pinned Android overlay is separate, signable and uses Tsunagi for pairing'
   assert.doesNotMatch(form, /serverEndpointController|passwordController/);
   assert.match(form, /syncLocal\(full: true\)/);
   const settings = read('lib/pages/common/settings.page.dart');
+  assert.match(read('lib/presentation/widgets/images/thumbnail_tile.widget.dart'), /SourceTile\(id: asset\?\.remoteId/);
   assert.match(settings, /visibleInRenshi/);
   assert.match(settings, /SettingSection\.tsunagi => const RenshiSettings\(\)/);
   assert.doesNotMatch(settings, /settings\.add\(const RenshiSettings|SliverToBoxAdapter\(child: RenshiSettings/);

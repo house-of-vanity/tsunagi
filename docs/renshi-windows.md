@@ -32,6 +32,59 @@ The optional photo component lives below the tray in the Inno Setup component tr
 Its files go under `{app}\renshi`. The tray owns a single process tree per active
 profile. The desktop agent retains its usual service lifetime.
 
+## External photo folders
+
+In the desktop tab opened from the tray, choose **Settings → Tsunagi →
+External libraries → Add external folder**. Select a writable folder on a
+local or removable drive. Choose the folder containing photos, not a drive
+root. Confirm the location in Windows. The folder name becomes its library
+label. Independent folders on the same drive have separate identities.
+Nested sources and folders overlapping Renshi storage are rejected.
+
+Renshi creates `.renshi/volume.json` and `.renshi/index.sqlite` inside the
+selected folder. Keep these files with the photos. The index stores relative
+names, sizes and modification times. It cannot replace the central PostgreSQL
+catalog or restore face data by itself. Keep a backup of the profile's
+adjacent `<profile>.sources` directory as well. This contains the local
+registry and stable Windows directory junctions. Exclude junction targets
+from recursive backups of the registry.
+
+One Immich library worker checks known locations about every ten seconds.
+It can rediscover the same marker and filesystem device at the same relative
+path under a different drive letter. If the folder itself moved, reselect
+it after the previous location goes offline. Use **Scan** to pick up new
+files between automatic scans. A completed directory scan can still have
+pending preview, metadata or machine learning jobs. Keep the disk connected
+until those finish for the first import.
+
+The managed scan skips dot-prefixed entries and links, submits new and
+changed photos to Immich and never interprets missing files as deletions.
+Moving a file within the archive leaves its old catalog entry offline.
+Metadata edits stay in Immich. The managed worker blocks sidecar writes
+and removal of original files. The ordinary Immich scanner still handles
+unmanaged libraries.
+
+External grid images use a WebP thumbnail at quality 40, up to 96 pixels
+on the long edge, plus the normal ThumbHash. Unavailable images keep their
+library label. Hover on web or touch and hold on Android to see the tiny
+image without blur. Asset availability requests are limited to 128 IDs
+per batch and scoped to the signed-in owner's timeline and archive.
+The desktop server must be reachable for current availability.
+
+The 512 MiB soft limit applies to generated, unedited large previews only.
+Once a minute the worker considers up to 512 least recently used previews.
+Pending ML jobs keep their inputs. Encoded videos, edits, faces and the
+permanent micro images are separate. A missing preview falls back to the
+thumbnail and can be regenerated when its original is online.
+
+Run the optional Windows check with the bundled Node runtime. It exercises
+the compiled library scanner and native codec with a synthetic frame and
+temporary folders. Database and queue sinks are local to the test.
+
+```powershell
+target/renshi/bundle/node.exe scripts/renshi-windows/test-external.mjs target/renshi/bundle
+```
+
 ## Building
 
 Use a local checkout of Immich with tag `v4.0.0-rc.0` at commit

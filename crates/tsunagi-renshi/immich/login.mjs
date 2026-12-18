@@ -3,7 +3,8 @@
 import { createCipheriv, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { opendir, open } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join } from 'node:path';
-import { folders, requestMove } from './storage.mjs';
+import { folders, requestMove, chooseExternal } from './storage.mjs';
+import { attach, folderStatus, listSources, visibleSources, uuid } from './sources.mjs';
 
 const HEX_32 = /^[a-f0-9]{64}$/;
 function verify(condition) {
@@ -163,7 +164,9 @@ export function install(controller, {Get, Post, Req, Res, Authenticated, respond
     Object.defineProperty(target, name, {value: async function(req, res) {
       res.set('Cache-Control', 'no-store');
       try {
-        verify(req.socket.remoteAddress === '127.0.0.1' && req.headers.host === host);
+        const mobile = name === 'renshiAvailability' && !req.headers.origin &&
+          /^127\.0\.0\.1:[1-9]\d{0,4}$/.test(req.headers.host) && req.headers.authorization?.startsWith('Bearer ');
+        verify(req.socket.remoteAddress === '127.0.0.1' && (req.headers.host === host || mobile));
         await handler(this.service, req, res);
       } catch {
         if (!res.headersSent) res.status(403).end();
@@ -197,15 +200,49 @@ export function install(controller, {Get, Post, Req, Res, Authenticated, respond
   });
   let choosing = false;
   const generation = randomBytes(12).toString('hex');
-  route(Post, 'renshiFolders', 'renshi/folders', async (_,req,res) => {
+  route(Post, 'renshiAvailability', 'renshi/availability', async (service,req,res) => {
+    const owner = req.user?.user?.id;
+    verify(enabled && req.is('application/json') && owner && req.user.session && !req.user.sharedLink);
+    res.status(200).json(await visibleSources(service,dirname(media),owner,req.body?.ids));
+  }, {permission:false});
+  route(Post, 'renshiFolders', 'renshi/folders', async (service,req,res) => {
     const token = req.cookies?.[ImmichCookie.AccessToken];
     const {proof,action,kind} = req.body ?? {};
     verify(enabled && req.headers.origin === origin && req.is('application/json') &&
       typeof token === 'string' && token && typeof proof === 'string' && HEX_32.test(proof) &&
       timingSafeEqual(folderProof(token),Buffer.from(proof,'hex')));
     const data = dirname(media);
+    const owner = req.user?.user?.id;
     if (action === 'status') {
-      res.status(200).json({...await folders(data),generation,result:process.env.RENSHI_MOVE_RESULT ?? 'ready'});
+      res.status(200).json({...await folders(data),sources:await folderStatus(data,owner),generation,result:process.env.RENSHI_MOVE_RESULT ?? 'ready'});
+      return;
+    }
+    if (action === 'attach' || action === 'scan') {
+      verify(!choosing && owner && req.user.session && Object.keys(req.body).length === (action==='attach'?2:3));
+      const {id} = req.body;
+      const user = await service.userRepository.getByOAuthId('urn:tsunagi:profile:'+profile);
+      verify(user?.id===owner && !user.isAdmin && (action==='attach' || (typeof id==='string' && uuid.test(id))));
+      choosing=true;
+      try {
+        let source;
+        if (action==='attach') {
+          const path=await chooseExternal();
+          if (!path) { res.status(200).json({result:'cancelled'});return; }
+          source=await attach(data,path,owner,service.libraryRepository);
+          // The monitor schedules the first pass when it observes the new
+          // junction. Avoid racing it with a duplicate upload/ML queue.
+          res.status(200).json({result:'queued'});
+          return;
+        } else {
+          source=(await listSources(data)).find(s=>s.id===id && s.ownerId===owner);
+          verify(source);
+        }
+        const {JobName}=await import('../enum.js');
+        await service.jobRepository.queue({name:JobName.LibrarySyncFilesQueueAll,data:{id:source.id}});
+        res.status(200).json({result:'queued'});
+      } catch {
+        res.status(409).end();
+      } finally { choosing=false; }
       return;
     }
     verify(action === 'move' && (kind === 'media' || kind === 'config') &&

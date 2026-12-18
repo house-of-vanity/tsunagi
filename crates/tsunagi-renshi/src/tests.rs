@@ -203,6 +203,11 @@ async fn launch_waits_for_job_and_closes_the_child_on_stop() {
         include_bytes!("../immich/storage.mjs"),
     )
     .unwrap();
+    std::fs::write(
+        root.join("sources.mjs"),
+        include_bytes!("../immich/sources.mjs"),
+    )
+    .unwrap();
     std::fs::write(root.join("launch.cjs"), r#"
 const env = process.env;
 if (env.IMMICH_HOST !== "127.0.0.1" || env.RENSHI_WAIT_FOR_START !== "1" ||
