@@ -56,6 +56,8 @@ test('pinned Android overlay is separate, signable and uses Tsunagi for pairing'
   assert.match(worker, /deferring background worker[\s\S]*"deferred", true/);
   assert.match(read('android/app/src/main/kotlin/app/alextran/immich/background/BackgroundEngineLock.kt'),
     /setLocked\(false\)[\s\S]*getBoolean\("deferred", false\)[\s\S]*enqueueBackgroundWorker\(ctx\)/);
+  assert.match(backupPage, /createState\(\) => RenshiBackupState\(\)/);
+  assert.match(read('lib/presentation/renshi/backup.dart'), /class RenshiBackupState extends ConsumerState<BackupPage>/);
   const observer = read('android/app/src/main/kotlin/app/alextran/immich/background/MediaObserver.kt');
   assert.doesNotMatch(observer, /triggeredContentUris.isNotEmpty/);
   assert.match(observer, /enqueueBackgroundWorkerWhenConnected/);

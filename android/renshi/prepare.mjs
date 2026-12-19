@@ -217,6 +217,11 @@ import 'package:immich_mobile/providers/app_life_cycle.provider.dart';`],
       '      return Futures.immediateFuture(Result.retry())'],
     ['private fun complete(success: Result) {', 'private fun complete(success: Result) {\n    if (isComplete) return'],
     ['onFailure = { _ -> onStopped() }', 'onFailure = { _ -> complete(Result.retry()) }']);
+  // Backup is one Renshi screen that reads local state on entry. The upstream
+  // page stays in the tree, unused, so version bumps still show its changes.
+  change('lib/pages/backup/backup.page.dart',
+    ["import 'dart:async';\n", "// ignore_for_file: unused_element\nimport 'dart:async';\n\nimport 'package:immich_mobile/presentation/renshi/backup.dart';\n"],
+    ['ConsumerState<BackupPage> createState() => _BackupPageState();', 'ConsumerState<BackupPage> createState() => RenshiBackupState();']);
   // A media change seen while the app is open is skipped by design. Remember
   // it and run the worker once the app leaves the foreground, otherwise the
   // new photo waits for the next change or the next manual resume.
