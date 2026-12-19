@@ -217,6 +217,21 @@ import 'package:immich_mobile/providers/app_life_cycle.provider.dart';`],
       '      return Futures.immediateFuture(Result.retry())'],
     ['private fun complete(success: Result) {', 'private fun complete(success: Result) {\n    if (isComplete) return'],
     ['onFailure = { _ -> onStopped() }', 'onFailure = { _ -> complete(Result.retry()) }']);
+  // A media change seen while the app is open is skipped by design. Remember
+  // it and run the worker once the app leaves the foreground, otherwise the
+  // new photo waits for the next change or the next manual resume.
+  change('android/app/src/main/kotlin/app/alextran/immich/background/BackgroundWorker.kt',
+    ['      Log.i(TAG, "Foreground engine active, skipping background worker")',
+      '      Log.i(TAG, "Foreground engine active, deferring background worker")\n      ctx.getSharedPreferences("renshi_background", Context.MODE_PRIVATE).edit().putBoolean("deferred", true).apply()']);
+  change('android/app/src/main/kotlin/app/alextran/immich/background/BackgroundEngineLock.kt',
+    ['    BackgroundWorkerPreferences(ctx).setLocked(false)\n',
+      `    BackgroundWorkerPreferences(ctx).setLocked(false)
+    val deferred = ctx.getSharedPreferences("renshi_background", Context.MODE_PRIVATE)
+    if (deferred.getBoolean("deferred", false)) {
+      deferred.edit().putBoolean("deferred", false).apply()
+      BackgroundWorkerApiImpl.enqueueBackgroundWorker(ctx)
+    }
+`]);
   change('android/app/src/main/kotlin/app/alextran/immich/background/MediaObserver.kt',
     [/    \/\/ Enqueue backup worker only if there are new media changes[\s\S]*?    return Result.success\(\)/,
       `    if (BackgroundWorkerApiImpl.isBackgroundWorkerRunning()) {

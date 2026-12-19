@@ -53,6 +53,9 @@ test('pinned Android overlay is separate, signable and uses Tsunagi for pairing'
   assert.match(worker, /private fun complete\(success: Result\) \{\s+if \(isComplete\) return/);
   assert.match(worker, /onFailure = \{ _ -> complete\(Result.retry\(\)\) \}/);
   assert.match(worker, /if \(!activeWorker.compareAndSet\(null, this\)\) \{\s+return Futures.immediateFuture\(Result.retry\(\)\)/);
+  assert.match(worker, /deferring background worker[\s\S]*"deferred", true/);
+  assert.match(read('android/app/src/main/kotlin/app/alextran/immich/background/BackgroundEngineLock.kt'),
+    /setLocked\(false\)[\s\S]*getBoolean\("deferred", false\)[\s\S]*enqueueBackgroundWorker\(ctx\)/);
   const observer = read('android/app/src/main/kotlin/app/alextran/immich/background/MediaObserver.kt');
   assert.doesNotMatch(observer, /triggeredContentUris.isNotEmpty/);
   assert.match(observer, /enqueueBackgroundWorkerWhenConnected/);
